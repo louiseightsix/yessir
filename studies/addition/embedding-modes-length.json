@@ -1,8 +1,53 @@
 {
   "title": "Embedding modes, explicit base-B addressing, and length extrapolation",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "ablation",
   "question": "Across the step-harnessed variants (`cls`, `step_fork`, `step_ar`, `addressed_step_ar`) and pure-LM `ar` / `addressed_ar` (`input_ids` only), how do section-coupled sinusoidal `position_ids` (`token_type_pe`), `token_type_ids` alone (`token_type_nope`), causal masking alone (`nope`), and explicit base-B column addresses (`addressed_step_ar`, `addressed_ar`, both defaulting to `nope`) compare on in-domain convergence speed vs. zero-shot extrapolation to longer operands (`L = 21..40`)? (Note: after `max_length = 20` training—addresses `0..19` plus overflow `20`—every base on `extrap_len` introduces unseen address widths or MSD slots: 6-bit `32..40` and `2^3 = 1` in `B = 2`; `4^1` in `{s_2, s_3}` and `4^2 = s_2` in `B = 4`; `8^1` in `{s_3..s_5}` in `B = 8`; `10^1` in `{s_3, s_4}` and operand `s_2` in `B = 10`; and `12^1` in `{s_2, s_3}` in `B = 12`—compare `extrap_len_base{b}` and `address_accuracy` in `eval_splits.json`.)",
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-11-18-3a69456-wondrous-kodiak",
+      "label": "cls, token_type_pe (100k)"
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-rational-grub",
+      "label": "cls, token_type_nope (200k, seed 83624)"
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-accepted-condor",
+      "label": "cls, token_type_nope (200k, seed 44)"
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-picked-husky",
+      "label": "cls, nope (200k)"
+    },
+    {
+      "run_name": "2026-11-18-3a69456-adjusted-heron",
+      "label": "step_ar, token_type_pe (qt, 100k)"
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-robust-squid",
+      "label": "step_ar, token_type_nope (sum_first, qt, 200k)"
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-glowing-amoeba",
+      "label": "step_ar, token_type_nope (carry_first, qt, 200k)"
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-fluent-duckling",
+      "label": "step_ar, nope (carry_first, qt, 200k)"
+    },
+    {
+      "run_name": "2026-11-18-3a69456-fond-albacore",
+      "label": "ar (100k)"
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-deciding-dodo",
+      "label": "addressed_step_ar, nope (carry_first, qt, 200k)"
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-enough-orca",
+      "label": "addressed_ar (min_length=12, 200k)"
+    }
+  ],
   "conclusion": null
 }
