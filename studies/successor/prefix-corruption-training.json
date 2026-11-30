@@ -1,0 +1,8 @@
+{
+  "title": "Training with corrupted or uninformative output prefixes",
+  "status": "draft",
+  "kind": "comparison",
+  "question": "Compared to standard teacher forcing (ground-truth `o_0 .. o_{k-1}`), how do convergence speed and robustness to prefix corruption at evaluation change when training instead uses (a) corrupted/random output prefixes, (b) a constant placeholder prefix of length k (preserving step count without output values), or (c) in `cls` (`token_type_pe`), no output prefix at all (querying by `position_id = k` alone)?",
+  "runs": [],
+  "conclusion": null
+}
