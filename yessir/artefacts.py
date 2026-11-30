@@ -277,7 +277,7 @@ class StudyRun:
         return cls(run_name=run_name_val, label=label_val)
 
 
-# Keep the JSON schema in sync with `StudyFile` / `loadStudies` in `web/src/pages/index.astro`.
+# Keep the JSON schema in sync with `StudyFile` / `loadStudies` in `web/src/lib/data.ts`.
 @dataclass(frozen=True, kw_only=True)
 class Study:
     """A many-to-many grouping of runs around a research question, ablation, comparison, or sweep."""
@@ -286,6 +286,7 @@ class Study:
     status: StudyStatus = StudyStatus.DRAFT
     kind: StudyKind | None = None
     question: str | None = None
+    notes: Sequence[str] = ()
     runs: Sequence[StudyRun] = ()
     conclusion: str | None = None
 
@@ -305,6 +306,21 @@ class Study:
             raise TypeError(
                 f"Study.question must be a str or None, got {type(self.question).__name__}"
             )
+        if isinstance(self.notes, (str, bytes)):
+            raise TypeError(
+                f"Study.notes must be a sequence of str, got {type(self.notes).__name__}"
+            )
+        notes_tuple = tuple(self.notes)
+        for note in notes_tuple:
+            if not isinstance(note, str):
+                raise TypeError(
+                    f"Study.notes elements must be str, got {type(note).__name__}"
+                )
+            if not note.strip():
+                raise ValueError(
+                    f"Study.notes elements must be non-empty strings, got {note!r}"
+                )
+        object.__setattr__(self, "notes", notes_tuple)
         if self.conclusion is not None and not isinstance(self.conclusion, str):
             raise TypeError(
                 f"Study.conclusion must be a str or None, got {type(self.conclusion).__name__}"
@@ -319,14 +335,17 @@ class Study:
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-compatible dictionary."""
-        return {
+        payload: dict[str, Any] = {
             "title": self.title,
             "status": self.status.value,
             "kind": self.kind.value if self.kind is not None else None,
             "question": self.question,
-            "runs": [r.to_dict() for r in self.runs],
-            "conclusion": self.conclusion,
         }
+        if self.notes:
+            payload["notes"] = list(self.notes)
+        payload["runs"] = [r.to_dict() for r in self.runs]
+        payload["conclusion"] = self.conclusion
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -341,6 +360,13 @@ class Study:
         raw_kind = data.get("kind")
         kind = StudyKind(raw_kind) if raw_kind is not None else None
         question = data.get("question")
+        raw_notes = data.get("notes")
+        if raw_notes is None:
+            notes: tuple[str, ...] = ()
+        elif not isinstance(raw_notes, Sequence) or isinstance(raw_notes, (str, bytes)):
+            raise TypeError("Study 'notes' field must be a list of strings")
+        else:
+            notes = tuple(raw_notes)
         conclusion = data.get("conclusion")
         raw_runs = data.get("runs", [])
         if not isinstance(raw_runs, Sequence) or isinstance(raw_runs, (str, bytes)):
@@ -351,6 +377,7 @@ class Study:
             status=status,
             kind=kind,
             question=question,
+            notes=notes,
             runs=runs,
             conclusion=conclusion,
         )

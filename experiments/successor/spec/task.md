@@ -31,7 +31,7 @@ A natural circuit for this task combines positional indexing (attending to `x_k`
 - **Example 2 (`n = 1`, `include_offset = False`)**: `alphabet = ['q', '#', '7']`, `x = ['#', '7', 'q', '7']` -> `o = ['7', 'q', '#', 'q']` (`'#' -> '7'`, `'7' -> 'q'` wrapping around, `'q' -> '#'`, `'7' -> 'q'` wrapping around).
 - **Example 3 (`n = 2`, `include_offset = True`, `s_n = '2'`)**: `alphabet = ['0', '1', '2', '3', '4']`, `offset = '2'`, `x = ['1', '3', '4']` -> `o = ['3', '0', '1']` (`'1' -> '3'`, `'3' -> '0'` wrapping around, `'4' -> '1'` wrapping around).
 
-### Alphabets, Bases & Offsets (`yessir.alphabet`, `SuccessorConfig`)
+### Alphabets & Offsets (`yessir.alphabet`, `SuccessorConfig`)
 
 If every problem uses the same fixed alphabet (e.g. `'0', '1', '2', '3'`), a model can ignore the prompt's alphabet section altogether and memorise static token-to-token transitions (`'0' -> '1'`, `'1' -> '2'`, ...) in its weights. Randomising the alphabet order from problem to problem makes static memorisation impossible for `B >= 3` and forces the model to look up `x_k` in context (at the `B = 2` boundary, `[a, b]` and `[b, a]` define the same swap `a <-> b`, so a restricted 2-symbol pool still permits static swap memorisation while sampling from the 240-byte pool tests unordered 2-symbol partner lookup rather than alphabet order).
 
@@ -40,12 +40,12 @@ Alphabets are constructed with `create_alphabet(symbols, *, sample_size=None, rn
 - **Canonical order** (`symbol_set=decimal` or `hex`, `resample_alphabet=False`): `create_alphabet(SymbolSet.DECIMAL[:B])` or `create_alphabet(SymbolSet.HEX[:B])` — conventional ASCII characters in fixed order (`'0'`–`'9'` (`DECIMAL`) or `'0'`–`'9'`, `'A'`–`'F'` (`HEX`)), where static memorisation is possible.
 - **Canonical permuted** (`symbol_set=decimal` or `hex`, `symbol_pool_size=B`, `resample_alphabet=True`): `create_alphabet(SymbolSet.DECIMAL[:B], sample_size=B, rng=rng)` — the same `B` canonical glyphs shuffled into a random order per problem, isolating whether a model relies on in-context lookup vs. memorised glyph order. (Leaving `symbol_pool_size=None` when `B < len(symbol_set)` instead samples from the full 10- or 16-glyph pool rather than matching the `B`-glyph vocabulary of `resample_alphabet=False`.)
 
-Multi-base and `+n` offset distributions are controlled by five additive fields on `SuccessorConfig` (whose defaults preserve exact backwards compatibility with single-base `+1` runs):
-- **`alphabet_sizes`** (`str | None`, default `None`): optional comma-separated list of distinct training bases `>= 2` (e.g. `"5,6,8,10"`). When `None`, every problem uses `(alphabet_size,)` (default `4`). When set, `alphabet_size` must remain at its default `4` and every base must be `<= len(symbol_pool)`. Each problem samples `B` uniformly from the active bases.
-- **`offsets`** (`str`, default `"1"`): training offsets `n`, given as a comma-separated list of distinct non-negative integers (e.g. `"1"`, `"2"`, `"1,2,4,5"`) or a per-base shorthand: `"all"` (`0 .. B - 1`) or `"nonzero"` (`1 .. B - 1`). Explicit integer lists must satisfy `0 <= n < min(active_bases)`. Each problem samples `n` uniformly from the valid offsets for its base `B`.
+Variable alphabet-size and `+n` offset distributions are controlled by five additive fields on `SuccessorConfig` (whose defaults preserve exact backwards compatibility with single-alphabet-size `+1` runs):
+- **`alphabet_sizes`** (`str | None`, default `None`): optional comma-separated list of distinct training alphabet sizes `>= 2` (e.g. `"5,6,8,10"`). When `None`, every problem uses `(alphabet_size,)` (default `4`). When set, `alphabet_size` must remain at its default `4` and every size must be `<= len(symbol_pool)`. Each problem samples `B` uniformly from the active alphabet sizes.
+- **`offsets`** (`str`, default `"1"`): training offsets `n`, given as a comma-separated list of distinct non-negative integers (e.g. `"1"`, `"2"`, `"1,2,4,5"`) or a per-alphabet-size shorthand: `"all"` (`0 .. B - 1`) or `"nonzero"` (`1 .. B - 1`). Explicit integer lists must satisfy `0 <= n < min(active_alphabet_sizes)`. Each problem samples `n` uniformly from the valid offsets for its alphabet size `B`.
 - **`include_offset`** (`bool`, default `False`): whether to include `[SEP] s_n` in the prompt. Must be `True` whenever `offsets` specifies more than one offset (including `"all"` / `"nonzero"`) or `eval_ood_offsets` is set; when `False`, `offsets` must be a single integer and `eval_ood_offsets` must be `None`.
-- **`eval_ood_alphabet_sizes`** (`str | None`, default `None`): optional comma-separated list of unseen evaluation bases `>= 2` (disjoint from training bases, `<= len(symbol_pool)`, and `> max(offsets)` when `offsets` is an explicit list), evaluated zero-shot under the training offset distribution.
-- **`eval_ood_offsets`** (`str | None`, default `None`): optional comma-separated list of unseen evaluation offsets `>= 0` (disjoint from training `offsets`, `< min(train_bases)`, requiring `include_offset = True` and explicit training `offsets`), evaluated zero-shot under the training base distribution.
+- **`eval_ood_alphabet_sizes`** (`str | None`, default `None`): optional comma-separated list of unseen evaluation alphabet sizes `>= 2` (disjoint from training alphabet sizes, `<= len(symbol_pool)`, and `> max(offsets)` when `offsets` is an explicit list), evaluated zero-shot under the training offset distribution.
+- **`eval_ood_offsets`** (`str | None`, default `None`): optional comma-separated list of unseen evaluation offsets `>= 0` (disjoint from training `offsets`, `< min(train_alphabet_sizes)`, requiring `include_offset = True` and explicit training `offsets`), evaluated zero-shot under the training alphabet-size distribution.
 
 ## 2. Shared Sequence Layout & Embedding Modes (`experiments/successor/inputs.py`)
 
@@ -99,9 +99,9 @@ Evaluation over a set of problems runs **free-running greedy rollout** (with `KV
 
 ### Evaluation splits
 
-Every run evaluates the in-distribution **`id`** split (using the training bases and training offsets, seeded from `eval_seed`). When OOD evaluation settings are configured, additional splits are evaluated on the same periodic schedule and logged alongside `id` in `eval.jsonl`, `eval.json`, and `eval_splits.json` (mirroring [`addition`](../../addition/spec/task.md)):
-- **`ood_base`** *(when `eval_ood_alphabet_sizes` is set)*: unseen alphabet sizes evaluated with the training offset distribution, plus per-base diagnostic slices (`ood_base_b{B}`) in `splits`.
-- **`ood_offset`** *(when `eval_ood_offsets` is set)*: unseen offsets evaluated with the training base distribution, plus per-offset diagnostic slices (`ood_offset_n{n}`) in `splits`.
+Every run evaluates the in-distribution **`id`** split (using the training alphabet sizes and training offsets, seeded from `eval_seed`). When OOD evaluation settings are configured, additional splits are evaluated on the same periodic schedule and logged alongside `id` in `eval.jsonl`, `eval.json`, and `eval_splits.json` (mirroring [`addition`](../../addition/spec/task.md)):
+- **`ood_alphabet_size`** *(when `eval_ood_alphabet_sizes` is set)*: unseen alphabet sizes evaluated with the training offset distribution, plus per-size diagnostic slices (`ood_alphabet_size_b{B}`) in `splits`.
+- **`ood_offset`** *(when `eval_ood_offsets` is set)*: unseen offsets evaluated with the training alphabet-size distribution, plus per-offset diagnostic slices (`ood_offset_n{n}`) in `splits`.
 
 When neither `eval_ood_alphabet_sizes` nor `eval_ood_offsets` is set, `eval.json` and `eval.jsonl` report only the `id` split, matching existing runs.
 

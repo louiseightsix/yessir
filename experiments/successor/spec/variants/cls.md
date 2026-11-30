@@ -58,7 +58,6 @@ Using the shared sequence layout ([`task.md` §2](../task.md#2-shared-sequence-l
   - At `k == 0`, the query sits at index `P - 1` (the final `[SEP]` of the prefix at `position_id = 0`) and predicts `(o_0, flag_0)`.
   - At `k >= 1`, the query sits at index `P - 1 + k` (`o_{k-1}` at `position_id = k`) and predicts `(o_k, flag_k)`.
   Because the attention mask is causal, the hidden state at the query for step `k` sees the exact same prefix as the step-`k` input in the examples above, giving the same `L` predictions as `L` separate forward passes. The loss averages over all `L` steps of every problem, matching the one-pass supervision of [`ar`](ar.md).
-- **`all_steps` (`build_cls_step_labelled_example`)**: emits `L` consecutive single-step examples per problem (`k = 0 .. L - 1`), each reading the final unpadded position `lengths - 1` to predict `(o_k, flag_k)`. At fixed `batch_size`, each optimiser step supervises `batch_size` steps drawn from `~batch_size / L` distinct problems (with consecutive rows sharing `(alphabet, x)`), compared to `batch_size` distinct problems (`L * batch_size` supervised steps) in `single_pass` and `batch_size` independent problems (`batch_size` supervised steps) in `random_step`.
 - **`random_step` (`build_cls_step_labelled_example`)**: emits one randomly sampled single-step example `k` (`0 <= k < L`) per problem, reading `lengths - 1` to predict `(o_k, flag_k)` so every row in a mini-batch comes from an independent `(alphabet, x)`.
 
 ## 3. Inference

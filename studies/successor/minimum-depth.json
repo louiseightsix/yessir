@@ -1,0 +1,14 @@
+{
+  "title": "Minimum depth across variants and embedding modes",
+  "status": "draft",
+  "kind": "sweep",
+  "question": "What is the minimum number of layers needed to solve in-context successor lookup across cls embedding modes (token_type_pe, token_type_nope, nope) and ar?",
+  "notes": [
+    "Hypothesis: token_type_pe has a 2-layer floor (Layer 1 shifts the alphabet and fetches x_k via position coupling in parallel; Layer 2 performs induction), whereas dropping position_ids (token_type_nope, nope, ar) raises the floor to 3 layers because Layer 1 must first infer positions from the causal mask.",
+    "Hold d_model = 512 (fixed_d_model = true), n_heads = 8, d_ff = 1376, and task settings (resample_alphabet = true, B >= 3, L >= 3 so token_type_nope cannot take an L = 1 shortcut) fixed across all runs.",
+    "Start from a task config and step budget where all four conditions reliably converge at n_layers = 6, then test n_layers = 1, 2, 3, 4 per condition (giving extra steps at the failing boundary to separate a structural floor from slow convergence).",
+    "Comparing ar against cls (nope) isolates the parameter-free SubspaceLMHead vs. the untied ParallelClassificationHead under identical nope inputs."
+  ],
+  "runs": [],
+  "conclusion": null
+}

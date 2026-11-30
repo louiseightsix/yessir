@@ -113,20 +113,15 @@ def test_dataset_canonical_order_when_resample_alphabet_is_false():
         assert alphabet == tuple(pool)
 
 
-def test_cls_dataset_all_steps_and_random_step_modes():
-    ds_all = SuccessorClsDataset(
+def test_cls_dataset_random_step_mode():
+    prefix_len = 1 + 4 + 1 + 3 + 1
+    ds_single = SuccessorClsDataset(
         alphabet_size=4,
         x_length=3,
-        supervision=ClsSupervision.ALL_STEPS,
+        supervision=ClsSupervision.SINGLE_PASS,
         seed=11,
     )
-    step_items = list(itertools.islice(ds_all, 3))
-    # All 3 step examples come from the same problem and have 1D (o_k, flag_k) labels.
-    prefix_len = 1 + 4 + 1 + 3 + 1
-    for k, step_item in enumerate(step_items):
-        assert len(step_item.example) == prefix_len + k
-        assert len(step_item.labels) == 2
-        assert isinstance(step_item.labels[0], int)
+    single_item = next(iter(ds_single))
 
     ds_rand = SuccessorClsDataset(
         alphabet_size=4,
@@ -135,13 +130,16 @@ def test_cls_dataset_all_steps_and_random_step_modes():
         seed=11,
     )
     rand_item = next(iter(ds_rand))
-    # First problem's alphabet and x match ds_all's first problem.
+    # First problem's alphabet and x match ds_single's first problem.
     assert (
         rand_item.example.input_ids[:prefix_len]
-        == (step_items[0].example.input_ids[:prefix_len])
+        == single_item.example.input_ids[:prefix_len]
     )
+    k = len(rand_item.example) - prefix_len
+    assert 0 <= k < 3
     assert len(rand_item.labels) == 2
     assert isinstance(rand_item.labels[0], int)
+    assert rand_item.labels == single_item.labels[prefix_len - 1 + k]
 
     # Verify `step_rng` is decoupled from `iter_problems` on problem 0 (when B == L and
     # resample_alphabet=False, sharing the same seed would force k == index(x[0]) for every seed).

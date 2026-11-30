@@ -2,7 +2,12 @@
   "title": "Prefix corruption sensitivity at evaluation",
   "status": "draft",
   "kind": "exploratory",
-  "question": "On a converged `successor` model (with `x_length = L` large enough to vary offset n >= 1, across `ar` and `cls` embedding modes), when evaluating prediction at step k, does replacing an earlier output token at position k - n—with a wrong in-alphabet symbol, an out-of-alphabet byte, or a stray `[SEP]`—degrade accuracy at k, and how does sensitivity differ between n = 1 (the query token itself in `SubspaceEmbedding`) and n >= 2 (earlier output positions reached via attention)?",
+  "question": "On a converged model, does corrupting earlier output tokens hurt accuracy at a later step k?",
+  "notes": [
+    "Does the position (e.g. immediately preceding step k - 1, which alters the query token's own embedding, vs. earlier positions that only act through attention) or the number of corrupted output tokens make a difference?",
+    "Does the type of corruption make a difference: a wrong in-alphabet symbol, an out-of-alphabet byte, or a stray [SEP]?",
+    "Compare across ar and cls embedding modes (token_type_pe, token_type_nope, nope)."
+  ],
   "runs": [],
   "conclusion": null
 }

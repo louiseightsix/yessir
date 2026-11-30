@@ -188,6 +188,7 @@ def test_study_draft_defaults_and_roundtrip(tmp_path: Path):
     )
     assert draft.status == StudyStatus.DRAFT
     assert draft.kind is None
+    assert draft.notes == ()
     assert draft.runs == ()
     assert draft.conclusion is None
 
@@ -248,6 +249,28 @@ def test_study_with_runs_and_many_to_many_reuse(tmp_path: Path):
     ]
     # Non-existent experiment directory returns [].
     assert load_studies("nonexistent", studies_root=tmp_path) == []
+
+
+def test_study_notes_roundtrip_and_validation(tmp_path: Path):
+    study = Study(
+        title="Alphabet size sweep",
+        question="How does accuracy scale with alphabet size B?",
+        notes=[
+            "At B = 2, [a, b] and [b, a] define the same swap.",
+            "Small B and L have train/eval overlap on a B-symbol pool.",
+        ],
+    )
+    path = write_study_json("successor", "alphabet-size", study, studies_root=tmp_path)
+    assert json.loads(path.read_text())["notes"] == [
+        "At B = 2, [a, b] and [b, a] define the same swap.",
+        "Small B and L have train/eval overlap on a B-symbol pool.",
+    ]
+    assert read_study_json(path) == study
+
+    with pytest.raises(TypeError, match="Study.notes"):
+        Study(title="Bad notes", notes="not a list")
+    with pytest.raises(ValueError, match="Study.notes"):
+        Study(title="Blank note", notes=["  "])
 
 
 def test_study_validation_errors(tmp_path: Path):

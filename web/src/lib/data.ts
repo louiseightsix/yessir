@@ -60,6 +60,7 @@ interface StudyFile {
   status?: string;
   kind?: string | null;
   question?: string | null;
+  notes?: string[] | null;
   runs?: StudyRunEntry[];
   conclusion?: string | null;
 }
@@ -111,6 +112,7 @@ export interface StudyData {
   status: string;
   kind: string | null;
   question: string | null;
+  notes: string[];
   runs: Array<{ run_name: string; label: string | null }>;
   conclusion: string | null;
   /** The study file's modification date (YYYY-MM-DD), for studies with no runs yet. */
@@ -303,6 +305,9 @@ export function loadStudies(expStudiesDir: string): StudyData[] {
               label: typeof r.label === "string" ? r.label : null,
             }))
         : [];
+      const notes = Array.isArray(raw.notes)
+        ? raw.notes.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
+        : [];
       return [
         {
           slug,
@@ -310,6 +315,7 @@ export function loadStudies(expStudiesDir: string): StudyData[] {
           status: typeof raw.status === "string" ? raw.status : "draft",
           kind: typeof raw.kind === "string" ? raw.kind : null,
           question: typeof raw.question === "string" ? raw.question : null,
+          notes,
           runs,
           conclusion: typeof raw.conclusion === "string" ? raw.conclusion : null,
           fileModified: localDate(fileMtimeMs(resolve(expStudiesDir, entry.name))),

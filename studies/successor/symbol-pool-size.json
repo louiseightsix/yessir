@@ -1,0 +1,11 @@
+{
+  "title": "Impact of symbol pool size",
+  "status": "draft",
+  "kind": "sweep",
+  "question": "At a fixed in-context alphabet length B, how do convergence speed and accuracy scale as the symbol pool size grows from B up to the full 240-byte pool?",
+  "notes": [
+    "Hold alphabet_size B fixed (e.g. B = 4) and sweep symbol_pool_size (e.g. 4, 8, 16, 32, 64, 128, 240), with symbol_set = all and resample_alphabet = true."
+  ],
+  "runs": [],
+  "conclusion": null
+}

@@ -1,0 +1,11 @@
+{
+  "title": "Fixed +n offset with unseen alphabet sizes",
+  "status": "draft",
+  "kind": "sweep",
+  "question": "With a fixed cyclic offset +n trained across several alphabet sizes, can a transformer generalise zero-shot to unseen alphabet sizes by learning boundary-relative wrap-around rather than hardcoding slot positions?",
+  "notes": [
+    "Sweep n = 1, 2, 3, 4 across ar and cls embedding modes: n >= 2 is the key test because n = 1 wrap-around can be solved by always falling back to s_0."
+  ],
+  "runs": [],
+  "conclusion": null
+}
