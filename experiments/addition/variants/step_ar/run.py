@@ -28,7 +28,6 @@ def run_addition_step_ar(
         p_prior=config.p_prior,
         p_chain=config.p_chain,
         p_terminal=config.p_terminal,
-        all_steps=config.all_steps,
         step_order=config.step_order,
         use_query_tokens=config.use_query_tokens,
         embedding_mode=config.embedding_mode,

@@ -46,7 +46,6 @@ class AdditionStepForkDataset:
         permuted_canonical: bool = False,
         p_chain: float = 0.25,
         p_terminal: float = 0.2,
-        all_steps: bool = False,
         embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
         seed: int = 42,
     ) -> None:
@@ -69,7 +68,6 @@ class AdditionStepForkDataset:
         self._permuted_canonical = permuted_canonical
         self._p_chain = p_chain
         self._p_terminal = p_terminal
-        self._all_steps = all_steps
         self._embedding_mode = EmbeddingMode(embedding_mode)
         self._seed = seed
 
@@ -83,7 +81,6 @@ class AdditionStepForkDataset:
             permuted_canonical=self._permuted_canonical,
             p_chain=self._p_chain,
             p_terminal=self._p_terminal,
-            all_steps=self._all_steps,
             seed=self._seed,
         ):
             yield from build_step_fork_step_labelled_examples(
@@ -105,12 +102,6 @@ def _add_cli_args(parser: argparse.ArgumentParser) -> None:
         default=0.2,
         help="Probability of sampling the terminal step k = K (default: 0.2)",
     )
-    parser.add_argument(
-        "--all-steps",
-        action="store_true",
-        default=False,
-        help="Yield all K + 1 steps of each problem sequentially (default: False)",
-    )
 
 
 def _build_from_args(args: argparse.Namespace) -> AdditionStepForkDataset:
@@ -123,7 +114,6 @@ def _build_from_args(args: argparse.Namespace) -> AdditionStepForkDataset:
         permuted_canonical=args.permuted_canonical,
         p_chain=args.p_chain,
         p_terminal=args.p_terminal,
-        all_steps=args.all_steps,
         embedding_mode=args.embedding_mode,
         seed=args.seed,
     )

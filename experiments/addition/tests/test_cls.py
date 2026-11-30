@@ -195,17 +195,18 @@ def test_addition_cls_dataset_and_cli(
     items2 = list(itertools.islice(ds2, 6))
     assert items1 == items2
 
-    # With all_steps=True on a fixed problem stream, steps start at k=0 (ending in SEP)
-    # and end with FLAG_FINISHED before the next problem begins.
-    ds_all = AdditionClsDataset(
-        bases=(3,), min_length=2, max_length=2, all_steps=True, seed=11
+    # With p_terminal=1.0 on a fixed problem stream, each problem yields its terminal step k = K.
+    ds_term = AdditionClsDataset(
+        bases=(3,), min_length=2, max_length=2, p_terminal=1.0, seed=11
     )
     first_prob = next(iter_problems(bases=(3,), min_length=2, max_length=2, seed=11))
     oracle = reference_add(first_prob.alphabet, first_prob.a, first_prob.b)
-    all_items = list(itertools.islice(ds_all, len(oracle)))
-    assert [it.labels for it in all_items] == [
-        (s.sum_digit, s.carry_out, int(s.flag)) for s in oracle
-    ]
+    term_item = next(iter(ds_term))
+    assert term_item.labels == (
+        oracle[-1].sum_digit,
+        oracle[-1].carry_out,
+        int(oracle[-1].flag),
+    )
 
     dump_path = tmp_path / "cls_dump.jsonl"
     cls_dataset_main(

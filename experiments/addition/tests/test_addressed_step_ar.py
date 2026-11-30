@@ -486,7 +486,7 @@ def test_addition_addressed_step_ar_dataset_and_cli(
         bases=(3,),
         min_length=1,
         max_length=4,
-        all_steps=True,
+        p_terminal=1.0,
         step_order=StepOrder.CARRY_FIRST,
         use_query_tokens=True,
         include_alphabet=False,
@@ -499,18 +499,20 @@ def test_addition_addressed_step_ar_dataset_and_cli(
     )
     assert len(first_prob.a) >= 3 and len(first_prob.b) >= 3
     oracle = reference_add(first_prob.alphabet, first_prob.a, first_prob.b)
-    items = list(itertools.islice(ds, len(oracle)))
-    for st, item in zip(oracle, items, strict=True):
-        assert item.example.token_type_ids is None
-        assert item.example.position_ids is None
-        non_ignored = [lbl for lbl in item.labels if lbl != IGNORE_INDEX]
-        assert non_ignored == [st.carry_out, st.sum_digit, int(st.flag)]
+    item = next(iter(ds))
+    assert item.example.token_type_ids is None
+    assert item.example.position_ids is None
+    non_ignored = [lbl for lbl in item.labels if lbl != IGNORE_INDEX]
+    assert non_ignored == [
+        oracle[-1].carry_out,
+        oracle[-1].sum_digit,
+        int(oracle[-1].flag),
+    ]
 
     ds_pe = AdditionAddressedStepArDataset(
         bases=(3,),
         min_length=1,
         max_length=4,
-        all_steps=True,
         include_alphabet=False,
         embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
         seed=11,

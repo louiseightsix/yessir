@@ -38,7 +38,6 @@ class AdditionAddressedStepArDataset:
         permuted_canonical: bool = False,
         p_chain: float = 0.25,
         p_terminal: float = 0.2,
-        all_steps: bool = False,
         step_order: StepOrder = StepOrder.SUM_FIRST,
         use_query_tokens: bool = False,
         include_alphabet: bool = True,
@@ -65,7 +64,6 @@ class AdditionAddressedStepArDataset:
         self._permuted_canonical = permuted_canonical
         self._p_chain = p_chain
         self._p_terminal = p_terminal
-        self._all_steps = all_steps
         self._step_order = StepOrder(step_order)
         self._use_query_tokens = use_query_tokens
         self._include_alphabet = include_alphabet
@@ -83,7 +81,6 @@ class AdditionAddressedStepArDataset:
             p_chain=self._p_chain,
             include_alphabet=self._include_alphabet,
             p_terminal=self._p_terminal,
-            all_steps=self._all_steps,
             seed=self._seed,
         ):
             yield build_addressed_step_ar_step_labelled_example(
@@ -107,12 +104,6 @@ def _add_cli_args(parser: argparse.ArgumentParser) -> None:
         type=float,
         default=0.2,
         help="Probability of sampling the terminal step k = K (default: 0.2)",
-    )
-    parser.add_argument(
-        "--all-steps",
-        action="store_true",
-        default=False,
-        help="Yield all K + 1 steps of each problem sequentially (default: False)",
     )
     parser.add_argument(
         "--step-order",
@@ -145,7 +136,6 @@ def _build_from_args(args: argparse.Namespace) -> AdditionAddressedStepArDataset
         permuted_canonical=args.permuted_canonical,
         p_chain=args.p_chain,
         p_terminal=args.p_terminal,
-        all_steps=args.all_steps,
         step_order=args.step_order,
         use_query_tokens=args.use_query_tokens,
         include_alphabet=args.include_alphabet,

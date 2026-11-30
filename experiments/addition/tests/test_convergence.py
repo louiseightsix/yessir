@@ -85,7 +85,6 @@ def test_addition_cls_cpu_convergence():
         min_length=min_length,
         max_length=max_length,
         symbols=symbols,
-        all_steps=True,
         seed=42,
     )
     eval_problems = iter_problems(
@@ -96,7 +95,7 @@ def test_addition_cls_cpu_convergence():
         seed=999,
     )
 
-    train(model, train_dataset, max_steps=750, batch_size=24, lr=8e-4)
+    train(model, train_dataset, max_steps=1200, batch_size=24, lr=8e-4)
 
     metrics = evaluate_cls(model, eval_problems, num_problems=100)
     assert metrics.exact_match > 0.98
@@ -150,7 +149,6 @@ def test_addition_step_fork_cpu_convergence():
         min_length=min_length,
         max_length=max_length,
         symbols=symbols,
-        all_steps=True,
         seed=42,
     )
     eval_problems = iter_problems(
@@ -162,7 +160,7 @@ def test_addition_step_fork_cpu_convergence():
     )
 
     # `batch_size = 3 * 12 = 36` collates `[S], [C], [F]` branches for 12 column transitions per step.
-    train(model, train_dataset, max_steps=900, batch_size=3 * 12, lr=8e-4)
+    train(model, train_dataset, max_steps=1800, batch_size=3 * 12, lr=6e-4)
 
     metrics = evaluate_step_fork(model, eval_problems, num_problems=100)
     assert metrics.exact_match >= 0.98

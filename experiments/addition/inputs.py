@@ -525,24 +525,17 @@ def iter_problem_steps(
     p_chain: float = 0.25,
     include_alphabet: bool = True,
     p_terminal: float = 0.2,
-    all_steps: bool = False,
     seed: int | str = 42,
 ) -> Iterator[tuple[AdditionProblem, tuple[ColumnStep, ...], int]]:
     """Yield `(problem, steps, k)` items for step-by-step harnessed variants.
 
-    Step-index selection uses a separate PRNG stream (`f"{seed}:step"`) decoupled
-    from `iter_problems(seed=seed)`, so changing `p_terminal` or `all_steps`
-    keeps the underlying sequence of generated `AdditionProblem`s identical.
-
-    Note on mini-batch diversity (`spec/task.md` §1): when `all_steps=False`
-    (default), each yielded item comes from a fresh independent `AdditionProblem`
-    (`batch_size` distinct alphabets/operand pairs per optimiser step). When
-    `all_steps=True`, all `K + 1` column steps of each problem are yielded
-    consecutively (`k = 0 .. K`), so at fixed `batch_size` each optimiser step
-    sees only `~batch_size / E[K + 1]` distinct problems (`~18` on `L = 1..20`
-    at `batch_size = 256`), correlates consecutive batch rows on the same prompt
-    prefix, and ignores `p_terminal` (`FLAG_FINISHED` appears once per `K + 1`
-    steps).
+    Each yielded item comes from a fresh independent `AdditionProblem`
+    (`batch_size` distinct alphabets/operand pairs per optimiser step;
+    `spec/task.md` §1), sampling `k = K` with probability `p_terminal` and a
+    uniform `k in 0..K` otherwise. Step-index selection uses a separate PRNG
+    stream (`f"{seed}:step"`) decoupled from `iter_problems(seed=seed)`, so
+    changing `p_terminal` keeps the underlying sequence of generated
+    `AdditionProblem`s identical.
     """
     if not (0.0 <= p_terminal <= 1.0):
         raise ValueError(f"p_terminal must be in 0.0..1.0, got {p_terminal}")
@@ -563,17 +556,13 @@ def iter_problem_steps(
         step_rng = random.Random(f"{seed}:step")
         for problem in problems:
             steps = _reference_add_trusted(problem.alphabet, problem.a, problem.b)
-            if all_steps:
-                for k in range(len(steps)):
-                    yield problem, steps, k
-            else:
-                last_k = len(steps) - 1
-                k = (
-                    last_k
-                    if step_rng.random() < p_terminal
-                    else step_rng.randint(0, last_k)
-                )
-                yield problem, steps, k
+            last_k = len(steps) - 1
+            k = (
+                last_k
+                if step_rng.random() < p_terminal
+                else step_rng.randint(0, last_k)
+            )
+            yield problem, steps, k
 
     return _stream()
 

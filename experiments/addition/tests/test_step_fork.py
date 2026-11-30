@@ -228,16 +228,17 @@ def test_addition_step_fork_dataset_branch_grouping_and_cli(
             == triple[2].example.input_ids[:-1]
         )
 
-    ds_all = AdditionStepForkDataset(
-        bases=(3,), min_length=2, max_length=2, all_steps=True, seed=11
+    ds_term = AdditionStepForkDataset(
+        bases=(3,), min_length=2, max_length=2, p_terminal=1.0, seed=11
     )
     first_prob = next(iter_problems(bases=(3,), min_length=2, max_length=2, seed=11))
     oracle = reference_add(first_prob.alphabet, first_prob.a, first_prob.b)
-    all_items = list(itertools.islice(ds_all, 3 * len(oracle)))
-    expected_targets = [
-        tok for s in oracle for tok in (s.sum_digit, s.carry_out, int(s.flag))
+    term_items = list(itertools.islice(ds_term, 3))
+    assert [it.labels[-1] for it in term_items] == [
+        oracle[-1].sum_digit,
+        oracle[-1].carry_out,
+        int(oracle[-1].flag),
     ]
-    assert [it.labels[-1] for it in all_items] == expected_targets
 
     dump_path = tmp_path / "step_fork_dump.jsonl"
     step_fork_dataset_main(
