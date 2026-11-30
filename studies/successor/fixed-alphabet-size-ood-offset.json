@@ -1,0 +1,11 @@
+{
+  "title": "In-context +n offset generalisation at fixed alphabet size",
+  "status": "draft",
+  "kind": "exploratory",
+  "question": "At a fixed alphabet size B, when the cyclic offset n is given in context as a symbol s_n from the alphabet, can a transformer generalise zero-shot to held-out offsets (both interpolation and extrapolation) rather than memorising a static (i, n) position-pair lookup table?",
+  "notes": [
+    "Because shifts are cyclic mod B, n = B - 1 is equivalent to -1 (distance 1 backwards), so forward-rank extrapolation to larger n differs from cyclic-distance extrapolation when choosing held-out offsets."
+  ],
+  "runs": [],
+  "conclusion": null
+}
