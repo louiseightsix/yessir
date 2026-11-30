@@ -7,8 +7,6 @@
     "Hold symbol_pool_size fixed across the entire sweep (>= max B tested) so only alphabet_size varies; a smaller fixed pool (e.g. symbol_pool_size = 32) speeds up convergence compared to the full 240-byte pool without confounding pool size with B.",
     "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3."
   ],
-  "runs": [
-
-  ],
+  "runs": [],
   "conclusion": null
 }
