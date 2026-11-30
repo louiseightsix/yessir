@@ -1,25 +1,12 @@
 {
-  "title": "Memorisation vs. in-context lookup (canonical vs. random order)",
-  "status": "in_progress",
+  "title": "Memorisation vs. in-context lookup (fixed vs. permuted order)",
+  "status": "draft",
   "kind": "comparison",
-  "question": "How do sample efficiency and minimum required depth differ between a fixed canonical alphabet (where weight memorisation is possible), shuffled canonical glyphs per problem, and random 240-byte alphabets?",
+  "question": "At a matched B-symbol vocabulary (symbol_pool_size = B), can a 1-layer transformer solve fixed-order successor via weight memorisation (resample_alphabet = false) while failing on permuted-order in-context lookup (resample_alphabet = true), where 2 layers succeed?",
   "notes": [
-    "For the shuffled canonical condition, cap symbol_pool_size at B so the vocabulary matches the fixed-order baseline rather than widening to all 10 or 16 glyphs.",
-    "In the fixed canonical condition, small B and L cause train/eval overlap."
+    "Compare the 2x2 grid of resample_alphabet in {false, true} and n_layers in {1, 2} at a fixed alphabet_size B >= 3 (e.g. B = 4), setting symbol_pool_size = B when resample_alphabet = true so both conditions share the exact same B-symbol vocabulary (leave symbol_pool_size = null when resample_alphabet = false, which uses symbol_set[:B]).",
+    "In the fixed-order condition, small B and L cause train/eval overlap (total universe B^L)."
   ],
-  "runs": [
-    {
-      "run_name": "2026-11-17-99e8172-harmless-alien",
-      "label": "decimal, fixed order"
-    },
-    {
-      "run_name": "2026-11-17-99e8172-heroic-catfish",
-      "label": "decimal (pool=4), resampled"
-    },
-    {
-      "run_name": "2026-11-17-99e8172-guided-malamute",
-      "label": "240-byte pool, resampled"
-    }
-  ],
+  "runs": [],
   "conclusion": null
 }

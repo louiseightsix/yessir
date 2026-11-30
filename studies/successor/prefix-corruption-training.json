@@ -1,10 +1,12 @@
 {
-  "title": "Training with corrupted or uninformative output prefixes",
+  "title": "Training with corrupted output prefixes",
   "status": "draft",
   "kind": "comparison",
-  "question": "Compared to standard teacher forcing, how do convergence speed and robustness to corrupted evaluation prefixes change when training uses corrupted, constant-placeholder, or omitted output prefixes?",
+  "question": "Starting from a converging teacher-forced baseline, how does corrupting the output prefix during training affect convergence and steps to converge?",
   "notes": [
-    "Compare teacher forcing against random/corrupted prefixes, a constant placeholder prefix of length k (preserving step count only), and no output prefix at all in cls with token_type_pe."
+    "Keep target labels ground-truth and corrupt only the output prefix tokens fed as input (testing corruption rate and type: wrong in-alphabet symbol, out-of-alphabet byte, stray [SEP]).",
+    "Compare across ar and cls embedding modes (token_type_pe, token_type_nope, nope).",
+    "Optionally evaluate converged models under the prefix-corruption-eval protocol to check whether noisy training improves robustness."
   ],
   "runs": [],
   "conclusion": null
