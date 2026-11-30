@@ -1,0 +1,11 @@
+{
+  "title": "Convergence speed across variants and embedding modes",
+  "status": "draft",
+  "kind": "comparison",
+  "question": "On a task configuration where each variant converges, how do cls (token_type_pe, token_type_nope, nope) and ar compare in steps to convergence and wall-clock time?",
+  "notes": [
+    "Compare on optimiser steps (problems seen) and wall-clock time rather than tokens_seen: at fixed batch_size, both variants see the same problems per step, whereas cls logs 2 * L supervised targets per problem (symbol + halt flag) vs. L + 1 in ar."
+  ],
+  "runs": [],
+  "conclusion": null
+}
