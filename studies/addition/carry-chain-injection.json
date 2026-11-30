@@ -1,8 +1,11 @@
 {
-  "title": "Carry-chain injection (p_chain) and multi-column carry propagation",
+  "title": "Carry-chain injection",
   "status": "draft",
   "kind": "ablation",
-  "question": "Because uniform random digits in base B rarely produce long carry ripples (~(1/B)^m), how much does injecting synthetic carry chains during training (p_chain = 0.25 vs. p_chain = 0.0) improve carry_accuracy and exact_match on problems with multi-column carry propagation?",
+  "question": "How much does injecting synthetic carry chains during training (p_chain > 0 vs. p_chain = 0.0) speed up convergence and improve exact match on multi-column carry ripples?",
+  "notes": [
+    "Uniform random digits in base B rarely produce long carry chains (~(1/B)^m), so compare p_chain = 0.0 against p_chain = 0.25 (and higher rates if helpful) while holding eval_p_chain fixed."
+  ],
   "runs": [],
   "conclusion": null
 }
