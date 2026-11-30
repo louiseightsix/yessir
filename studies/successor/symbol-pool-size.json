@@ -4,9 +4,7 @@
   "kind": "sweep",
   "question": "At a fixed in-context alphabet length B, how do convergence speed and accuracy scale as the symbol pool size grows from B up to the full 240-byte pool?",
   "notes": [
-    "Hold alphabet_size B fixed (e.g. B = 4) and sweep symbol_pool_size with symbol_set = all and resample_alphabet = true (e.g. 4, 8, 16, 32, 64, 128, 240).",
-    "Each symbol appears in roughly B / symbol_pool_size of problems, so larger pools reduce per-symbol update frequency across Layer 0's 240 one-hot input coordinates and increase the effective output vocabulary.",
-    "When symbol_pool_size is close to B and L is small, the problem universe (P(pool, B) * B^L) is small enough to cause train/eval overlap."
+    "Hold alphabet_size B fixed (e.g. B = 4) and sweep symbol_pool_size (e.g. 4, 8, 16, 32, 64, 128, 240), with symbol_set = all and resample_alphabet = true."
   ],
   "runs": [],
   "conclusion": null

@@ -1,6 +1,6 @@
 {
   "title": "Impact of alphabet length",
-  "status": "in_progress",
+  "status": "draft",
   "kind": "sweep",
   "question": "How do convergence speed, step accuracy, and wrap-around accuracy scale as the in-context alphabet length (B) grows?",
   "notes": [
