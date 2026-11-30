@@ -1,21 +1,12 @@
 {
   "title": "Prior override on permuted canonical alphabets",
-  "status": "in_progress",
+  "status": "draft",
   "kind": "sweep",
-  "question": "As the fraction of training problems using conventional canonical numerals ('0'..'9' in order) increases, does the model still follow a permuted canonical alphabet in context at evaluation time, or does it fall back to the memorised canonical order? (Evaluated on the `permuted` split over `B >= 3` bases—with `permuted_base{b}` slices in `eval_splits.json` so `prior_intrusion` can be compared against each base's `1 / (B - 1)` chance share of in-alphabet value errors.)",
-  "runs": [
-    {
-      "run_name": "2026-11-18-3a69456-wondrous-kodiak",
-      "label": "p_prior = 0.0"
-    },
-    {
-      "run_name": "2026-11-19-ff075f9-neat-kite",
-      "label": "p_prior = 0.5"
-    },
-    {
-      "run_name": "2026-11-19-ff075f9-prepared-mudfish",
-      "label": "p_prior = 0.9"
-    }
+  "question": "As the share of training problems using canonical numerals ('0'..'9' in order) increases, does the model still follow a permuted canonical alphabet at evaluation time or fall back to memorised canonical arithmetic?",
+  "notes": [
+    "Sweep p_prior (e.g. 0.0, 0.5, 0.9, 0.99) and evaluate on the permuted split over B >= 3 bases.",
+    "Compare per-base prior_intrusion against each base's 1 / (B - 1) chance share of in-alphabet value errors alongside permuted exact_match."
   ],
+  "runs": [],
   "conclusion": null
 }

@@ -1,0 +1,12 @@
+{
+  "title": "Zero-shot base interpolation",
+  "status": "draft",
+  "kind": "comparison",
+  "question": "Which variants and training setups generalise zero-shot to unseen bases inside the trained range (e.g. B = 3, 5, 6, 7, 9 when training on {2, 4, 8, 10}) rather than memorising per-base tables?",
+  "notes": [
+    "Key levers to test: training base set size and density (e.g. {2, 10} vs. {2, 4, 8, 10} vs. denser sets), variant and embedding mode, sum_first vs. carry_first emission order, and weight decay.",
+    "Watch for OOD overtraining decay: zero-shot base accuracy often peaks mid-training and drops as in-domain loss approaches zero, so evaluate across checkpoints rather than only at the final step."
+  ],
+  "runs": [],
+  "conclusion": null
+}
