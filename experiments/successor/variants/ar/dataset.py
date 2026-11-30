@@ -1,0 +1,78 @@
+"""Data generator (`SuccessorArDataset`) for the `ar` variant of `successor`."""
+
+import argparse
+from collections.abc import Iterator, Sequence
+
+from experiments.successor.inputs import (
+    add_common_dataset_args,
+    iter_problems,
+    resolve_symbol_pool,
+)
+from experiments.successor.variants.ar.inputs import build_ar_labelled_example
+from yessir.alphabet import SymbolSet, resolve_symbol_pool_slice
+from yessir.dataset import LabelledExample
+from yessir.inspect_data import run_inspect_cli
+from yessir.vocab import TokenSequence
+
+
+class SuccessorArDataset:
+    """Infinite deterministic stream of pure-LM (`input_ids`-only) `ar` `LabelledExample`s for `successor`.
+
+    Each yielded `LabelledExample` is one complete problem `(alphabet, x)` with
+    `(o_0, ..., o_{L-1})` appended to the prompt prefix and next-token `labels`
+    `(IGNORE_INDEX,) * (P - 1) + (o_0, ..., o_{L-1}, EOS)`.
+    """
+
+    def __init__(
+        self,
+        *,
+        alphabet_size: int = 4,
+        x_length: int = 3,
+        symbols: TokenSequence = SymbolSet.ALL,
+        resample_alphabet: bool = True,
+        seed: int = 42,
+    ) -> None:
+        self._symbol_pool = resolve_symbol_pool(alphabet_size, x_length, symbols)
+        self._alphabet_size = alphabet_size
+        self._x_length = x_length
+        self._resample_alphabet = resample_alphabet
+        self._seed = seed
+
+    def __iter__(self) -> Iterator[LabelledExample]:
+        """Yield one per-position `LabelledExample` per problem from `self._seed`."""
+        for alphabet, x in iter_problems(
+            alphabet_size=self._alphabet_size,
+            x_length=self._x_length,
+            symbol_pool=self._symbol_pool,
+            seed=self._seed,
+            resample_alphabet=self._resample_alphabet,
+        ):
+            yield build_ar_labelled_example(alphabet, x)
+
+
+def _add_cli_args(parser: argparse.ArgumentParser) -> None:
+    add_common_dataset_args(parser, include_embedding_mode=False)
+
+
+def _build_from_args(args: argparse.Namespace) -> SuccessorArDataset:
+    return SuccessorArDataset(
+        alphabet_size=args.alphabet_size,
+        x_length=args.x_length,
+        symbols=resolve_symbol_pool_slice(args.symbol_set, args.symbol_pool_size),
+        resample_alphabet=args.resample_alphabet,
+        seed=args.seed,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """Generate, print, or dump `successor` (`ar`) training examples."""
+    run_inspect_cli(
+        description="Generate, print, or dump successor (ar) training examples.",
+        add_dataset_args=_add_cli_args,
+        build_dataset=_build_from_args,
+        argv=argv,
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,261 @@
+"""Tests for `experiments.successor.config` (`SuccessorConfig`, `SuccessorClsConfig`)."""
+
+import json
+import subprocess
+import sys
+
+import pytest
+
+from experiments.successor.config import (
+    ClsSupervision,
+    SuccessorArConfig,
+    SuccessorClsConfig,
+    SuccessorConfig,
+    SymbolSetName,
+)
+from experiments.successor.inputs import EmbeddingMode
+from yessir.alphabet import SymbolSet
+
+
+def test_default_config_is_valid():
+    ar_cfg = SuccessorArConfig()
+    assert ar_cfg.alphabet_size == 4
+    assert ar_cfg.x_length == 3
+    assert ar_cfg.symbol_set == SymbolSetName.ALL
+    assert ar_cfg.symbol_pool_size is None
+    assert ar_cfg.symbol_pool == bytes(SymbolSet.ALL)
+    assert ar_cfg.resample_alphabet is True
+    assert not hasattr(ar_cfg, "embedding_mode")
+    assert not hasattr(ar_cfg, "d_position")
+    assert not hasattr(ar_cfg, "fixed_d_model")
+    assert ar_cfg.use_token_type is False
+    assert ar_cfg.effective_d_position == 0
+    assert ar_cfg.effective_d_scratch == 256
+    assert ar_cfg.d_model == 256 + 256 == 512
+    assert ar_cfg.batch_size == 64
+    assert ar_cfg.grad_accum_steps == 1
+    assert ar_cfg.weight_decay == 0.1
+    assert ar_cfg.warmup_steps == 50
+    assert ar_cfg.min_lr_ratio == 0.1
+    assert ar_cfg.max_grad_norm == 1.0
+    assert ar_cfg.log_every == 10
+    assert ar_cfg.eval_every is None
+    assert ar_cfg.effective_eval_every == 50
+    assert (
+        ar_cfg.derived_summary()
+        == "d_model=512 (d_pos=0, d_scratch=256), symbol_pool_size=240, eval_every=50"
+    )
+
+    cls_cfg = SuccessorClsConfig()
+    assert cls_cfg.embedding_mode == EmbeddingMode.TOKEN_TYPE_PE
+    assert cls_cfg.use_token_type is True
+    assert cls_cfg.fixed_d_model is True
+    assert cls_cfg.effective_d_position == 32
+    assert cls_cfg.effective_d_scratch == 208
+    assert cls_cfg.d_model == 256 + 16 + 32 + 208 == 512
+    assert SuccessorConfig(max_steps=200).effective_eval_every == 50
+    assert SuccessorConfig(max_steps=2_000).effective_eval_every == 100
+    assert SuccessorConfig(max_steps=100_000).effective_eval_every == 5_000
+    assert SuccessorConfig(max_steps=500_000).effective_eval_every == 25_000
+    assert SuccessorConfig(eval_every=200).effective_eval_every == 200
+    assert SuccessorConfig(eval_every=0).effective_eval_every is None
+    assert (
+        SuccessorConfig(eval_every=0).derived_summary()
+        == "d_model=512 (d_pos=0, d_scratch=256), symbol_pool_size=240, eval_every=final"
+    )
+
+
+def test_embedding_mode_and_d_position_combinations():
+    # Default fixed_d_model=True keeps d_model=512 across modes by growing effective_d_scratch.
+    cfg_tt_nope = SuccessorClsConfig(embedding_mode=EmbeddingMode.TOKEN_TYPE_NOPE)
+    assert cfg_tt_nope.use_token_type is True
+    assert cfg_tt_nope.effective_d_position == 0
+    assert cfg_tt_nope.effective_d_scratch == 208 + 32 == 240
+    assert cfg_tt_nope.d_model == 256 + 16 + 0 + 240 == 512
+
+    cfg_nope = SuccessorClsConfig(embedding_mode=EmbeddingMode.NOPE)
+    assert cfg_nope.use_token_type is False
+    assert cfg_nope.effective_d_position == 0
+    assert cfg_nope.effective_d_scratch == 208 + 16 + 32 == 256
+    assert cfg_nope.d_model == 256 + 0 + 0 + 256 == 512
+
+    # With fixed_d_model=False, omitted slices shrink d_model instead of growing d_scratch.
+    cfg_tt_nope_shrink = SuccessorClsConfig(
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_NOPE,
+        fixed_d_model=False,
+    )
+    assert cfg_tt_nope_shrink.effective_d_position == 0
+    assert cfg_tt_nope_shrink.effective_d_scratch == 208
+    assert cfg_tt_nope_shrink.d_model == 256 + 16 + 0 + 208 == 480
+
+    cfg_nope_shrink = SuccessorClsConfig(
+        embedding_mode=EmbeddingMode.NOPE,
+        fixed_d_model=False,
+    )
+    assert cfg_nope_shrink.effective_d_position == 0
+    assert cfg_nope_shrink.effective_d_scratch == 208
+    assert cfg_nope_shrink.d_model == 256 + 0 + 0 + 208 == 464
+
+    # TOKEN_TYPE_PE rejects d_position < 4 (including d_position == 2 single-wavelength trap).
+    with pytest.raises(ValueError, match="d_position must be >= 4"):
+        SuccessorClsConfig(embedding_mode=EmbeddingMode.TOKEN_TYPE_PE, d_position=0)
+    with pytest.raises(ValueError, match="d_position must be >= 4"):
+        SuccessorClsConfig(embedding_mode=EmbeddingMode.TOKEN_TYPE_PE, d_position=2)
+
+    # Non-PE modes reject non-default d_position != 32 under both fixed_d_model=True and False.
+    for non_pe_mode in (EmbeddingMode.NOPE, EmbeddingMode.TOKEN_TYPE_NOPE):
+        for fixed in (True, False):
+            with pytest.raises(ValueError, match="d_position is unused"):
+                SuccessorClsConfig(
+                    embedding_mode=non_pe_mode, d_position=0, fixed_d_model=fixed
+                )
+            with pytest.raises(ValueError, match="d_position is unused"):
+                SuccessorClsConfig(
+                    embedding_mode=non_pe_mode, d_position=8, fixed_d_model=fixed
+                )
+
+    # Odd or negative d_position is rejected.
+    with pytest.raises(ValueError, match="non-negative even int"):
+        SuccessorClsConfig(d_position=15)
+    with pytest.raises(ValueError, match="non-negative even int"):
+        SuccessorClsConfig(d_position=-2)
+
+
+def test_symbol_pool_and_alphabet_size_validation():
+    cfg = SuccessorConfig(
+        symbol_set=SymbolSetName.DECIMAL,
+        symbol_pool_size=3,
+        alphabet_size=3,
+    )
+    assert cfg.symbol_pool == b"012"
+
+    # alphabet_size cannot exceed symbol_pool_size or symbol_set length.
+    with pytest.raises(ValueError, match="alphabet_size must be in 2..3"):
+        SuccessorConfig(
+            symbol_set=SymbolSetName.DECIMAL,
+            symbol_pool_size=3,
+            alphabet_size=4,
+        )
+    with pytest.raises(ValueError, match="alphabet_size must be in 2..10"):
+        SuccessorConfig(symbol_set=SymbolSetName.DECIMAL, alphabet_size=11)
+    with pytest.raises(ValueError, match="alphabet_size must be in 2.."):
+        SuccessorConfig(alphabet_size=1)
+
+    # symbol_pool_size itself must be in 2..len(symbol_set), and None when resample_alphabet=False.
+    with pytest.raises(ValueError, match="symbol_pool_size must be in 2..10"):
+        SuccessorConfig(symbol_set=SymbolSetName.DECIMAL, symbol_pool_size=1)
+    with pytest.raises(ValueError, match="symbol_pool_size must be in 2..10"):
+        SuccessorConfig(symbol_set=SymbolSetName.DECIMAL, symbol_pool_size=11)
+    with pytest.raises(
+        ValueError, match="symbol_pool_size is unused when resample_alphabet=False"
+    ):
+        SuccessorConfig(
+            symbol_set=SymbolSetName.DECIMAL,
+            symbol_pool_size=6,
+            resample_alphabet=False,
+        )
+
+
+def test_model_and_training_bounds():
+    with pytest.raises(ValueError, match="x_length must be >= 1"):
+        SuccessorConfig(x_length=0)
+    with pytest.raises(ValueError, match="d_scratch must be >= 0"):
+        SuccessorConfig(d_scratch=-1)
+    with pytest.raises(ValueError, match="n_layers must be > 0"):
+        SuccessorConfig(n_layers=0)
+    with pytest.raises(ValueError, match="n_heads must be > 0"):
+        SuccessorConfig(n_heads=0)
+    with pytest.raises(ValueError, match="divisible by n_heads"):
+        SuccessorConfig(n_heads=7)
+    with pytest.raises(ValueError, match="d_ff must be > 0"):
+        SuccessorConfig(d_ff=0)
+    with pytest.raises(ValueError, match="max_steps must be >= 1"):
+        SuccessorConfig(max_steps=0)
+    with pytest.raises(ValueError, match="batch_size must be >= 1"):
+        SuccessorConfig(batch_size=0)
+    with pytest.raises(ValueError, match="grad_accum_steps must be >= 1"):
+        SuccessorConfig(grad_accum_steps=0)
+    with pytest.raises(ValueError, match="must be divisible by grad_accum_steps"):
+        SuccessorConfig(batch_size=64, grad_accum_steps=3)
+    for bad_lr in (0.0, -1e-4, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="lr must be > 0"):
+            SuccessorConfig(lr=bad_lr)
+    for bad_wd in (-0.05, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="weight_decay must be >= 0"):
+            SuccessorConfig(weight_decay=bad_wd)
+    with pytest.raises(ValueError, match="warmup_steps must be >= 0"):
+        SuccessorConfig(warmup_steps=-1)
+    for bad_ratio in (-0.1, 1.1, float("nan")):
+        with pytest.raises(ValueError, match="min_lr_ratio must be in 0.0..1.0"):
+            SuccessorConfig(min_lr_ratio=bad_ratio)
+    for bad_norm in (0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="max_grad_norm must be > 0"):
+            SuccessorConfig(max_grad_norm=bad_norm)
+    assert SuccessorConfig(weight_decay=0.0, max_grad_norm=None).max_grad_norm is None
+    with pytest.raises(ValueError, match="log_every must be >= 1"):
+        SuccessorConfig(log_every=0)
+    with pytest.raises(ValueError, match="eval_every must be an int >= 0 or None"):
+        SuccessorConfig(eval_every=-1)
+    with pytest.raises(ValueError, match="eval_every must be an int >= 0 or None"):
+        SuccessorConfig(eval_every=True)
+    with pytest.raises(ValueError, match="num_eval_problems must be >= 1"):
+        SuccessorConfig(num_eval_problems=0)
+    with pytest.raises(ValueError, match="eval_batch_size must be >= 1"):
+        SuccessorConfig(eval_batch_size=0)
+    with pytest.raises(ValueError, match="eval_seed .* must differ from training seed"):
+        SuccessorConfig(seed=42, eval_seed=42)
+
+
+def test_json_round_trip():
+    original = SuccessorClsConfig(
+        alphabet_size=3,
+        x_length=4,
+        symbol_set=SymbolSetName.HEX,
+        symbol_pool_size=6,
+        resample_alphabet=True,
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
+        n_layers=2,
+        n_heads=4,
+        d_ff=64,
+        d_position=8,
+        d_scratch=16,
+        fixed_d_model=False,
+        max_steps=600,
+        batch_size=24,
+        grad_accum_steps=2,
+        lr=1e-3,
+        weight_decay=0.05,
+        warmup_steps=20,
+        min_lr_ratio=0.2,
+        max_grad_norm=None,
+        seed=7,
+        num_eval_problems=50,
+        eval_batch_size=32,
+        eval_seed=100,
+        supervision=ClsSupervision.RANDOM_STEP,
+    )
+    payload = json.dumps(original.to_dict())
+    restored = SuccessorClsConfig.from_dict(json.loads(payload))
+    assert restored == original
+    assert isinstance(restored.symbol_set, SymbolSetName)
+    assert isinstance(restored.embedding_mode, EmbeddingMode)
+    assert isinstance(restored.supervision, ClsSupervision)
+
+    ar_fixed = SuccessorArConfig(
+        symbol_set=SymbolSetName.DECIMAL, resample_alphabet=False
+    )
+    assert (
+        SuccessorArConfig.from_dict(json.loads(json.dumps(ar_fixed.to_dict())))
+        == ar_fixed
+    )
+
+
+def test_config_import_does_not_load_torch():
+    # Runs in a fresh interpreter: in this pytest process other tests have
+    # already imported torch, so checking `sys.modules` here would prove nothing.
+    code = (
+        "import sys\n"
+        "import experiments.successor.config\n"
+        "assert 'torch' not in sys.modules, 'importing the config loaded torch'\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

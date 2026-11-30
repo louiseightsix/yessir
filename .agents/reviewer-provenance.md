@@ -24,7 +24,7 @@ This persona asks one question: **does the reported number trace back to an arte
 ### Reproduction
 
 - Because `results/` stores metrics and config rather than model weights, evaluation cannot be re-run without training.
-- For small runs (such as `sir_yes_sir` or short CPU runs), re-run the claimed config from the recorded commit with the recorded `seed` and `eval_seed`. Note how close you get, and on what device (the original `device` is in `config.json`).
+- For small runs (such as `successor` or short CPU runs), re-run the claimed config from the recorded commit with the recorded `seed` and `eval_seed`. Note how close you get, and on what device (the original `device` is in `config.json`).
 - For long training runs where full retraining isn't practical during review, run a short smoke test (a few steps) from the recorded commit to confirm the config executes cleanly, and verify that problem/split generation from `seed` and `eval_seed` is deterministic. State plainly when full training was not re-run.
 
 ### Selection

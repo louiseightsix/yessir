@@ -57,7 +57,7 @@ def _make_sample_experiment() -> Experiment:
         }
 
     return Experiment(
-        name="sir_yes_sir",
+        name="successor",
         description="Sample experiment.",
         variants=(
             ExperimentVariant(
@@ -146,7 +146,7 @@ def test_build_custom_job_spec_writes_locally_and_syncs_to_gcs():
     settings = _sample_settings()
     spec = build_custom_job_spec(
         settings=settings,
-        experiment_name="sir_yes_sir",
+        experiment_name="successor",
         variant_name="cls",
         run_name="2026-11-12-953e4d9-amber-falcon",
         git_commit_sha="953e4d9abe8aaa741cb41ecb831b173f59b30f8a",
@@ -160,7 +160,7 @@ def test_build_custom_job_spec_writes_locally_and_syncs_to_gcs():
     container = pool["containerSpec"]
     assert container["imageUri"] == settings.image_uri
     fuse_dir = (
-        "/gcs/test-yessir-bucket/results/sir_yes_sir/2026-11-12-953e4d9-amber-falcon"
+        "/gcs/test-yessir-bucket/results/successor/2026-11-12-953e4d9-amber-falcon"
     )
     assert container["env"] == [
         {
@@ -181,7 +181,7 @@ def test_build_custom_job_spec_writes_locally_and_syncs_to_gcs():
         },
     ]
     assert container["args"] == [
-        "sir_yes_sir",
+        "successor",
         "cls",
         "--config",
         f"{fuse_dir}/config.json",
@@ -202,7 +202,7 @@ def test_build_custom_job_spec_writes_locally_and_syncs_to_gcs():
             image_uri="us-central1-docker.pkg.dev/test-gcp-project/yessir/runner:latest",
             scheduling="flex_start",
         ),
-        experiment_name="sir_yes_sir",
+        experiment_name="successor",
         variant_name="cls",
         run_name="2026-11-12-953e4d9-amber-falcon",
         git_commit_sha="953e4d9abe8aaa741cb41ecb831b173f59b30f8a",
@@ -226,7 +226,7 @@ def test_get_git_info_ignores_untracked_files_in_results(tmp_path: Path):
     subprocess.run(["git", "commit", "-m", "init", "--quiet"], cwd=tmp_path, check=True)
 
     # New run files under results/ do not make the tree dirty.
-    new_run = tmp_path / "results" / "sir_yes_sir" / "2026-11-12-abcdef0-amber-falcon"
+    new_run = tmp_path / "results" / "successor" / "2026-11-12-abcdef0-amber-falcon"
     new_run.mkdir(parents=True)
     (new_run / "config.json").write_text("{}\n", encoding="utf-8")
     assert get_git_info(tmp_path).dirty is False
@@ -316,7 +316,7 @@ def test_cmd_submit_writes_local_config_and_vertex_json(
             "gs://yessir-results-asia/",
             "--scheduling",
             "flex_start",
-            "sir_yes_sir",
+            "successor",
             "cls",
             "--max-steps",
             "42",
@@ -337,9 +337,9 @@ def test_cmd_submit_writes_local_config_and_vertex_json(
     assert record.region == "us-east4"
     # --bucket overrides vertex.toml for this run only, and is recorded in vertex.json.
     assert record.gcs_run_uri == (
-        f"gs://yessir-results-asia/results/sir_yes_sir/{record.run_name}"
+        f"gs://yessir-results-asia/results/successor/{record.run_name}"
     )
-    assert "/gcs/yessir-results-asia/results/sir_yes_sir/" in json.dumps(
+    assert "/gcs/yessir-results-asia/results/successor/" in json.dumps(
         submitted_specs[0]
     )
     assert record.scheduling == "flex_start"
@@ -347,11 +347,11 @@ def test_cmd_submit_writes_local_config_and_vertex_json(
         "strategy": "FLEX_START",
         "maxWaitDuration": "86400s",
     }
-    assert record.experiment == "sir_yes_sir"
+    assert record.experiment == "successor"
     assert record.variant == "cls"
     assert record.run_name.startswith("2026-11-12-953e4d9-")
 
-    run_dir = tmp_path / "sir_yes_sir" / record.run_name
+    run_dir = tmp_path / "successor" / record.run_name
     assert (run_dir / "config.json").is_file()
     assert (run_dir / "vertex.json").is_file()
 
@@ -395,7 +395,7 @@ def test_cmd_submit_runs_git_checks_before_interactive_editor(
     with pytest.raises(RuntimeError, match="uncommitted code changes"):
         cmd_submit(
             [exp],
-            ["sir_yes_sir", "cls", "-i"],
+            ["successor", "cls", "-i"],
             settings=settings,
             results_root=tmp_path,
             git_info=dirty_git,
@@ -429,7 +429,7 @@ image_uri = "us-central1-docker.pkg.dev/test-gcp-project/yessir/runner:latest"
     monkeypatch.setattr(
         sys,
         "argv",
-        ["yessir.vertex", "submit", "sir_yes_sir", "--allow-dirty", "--allow-unpushed"],
+        ["yessir.vertex", "submit", "successor", "--allow-dirty", "--allow-unpushed"],
     )
 
     run_vertex_cli(
@@ -438,7 +438,7 @@ image_uri = "us-central1-docker.pkg.dev/test-gcp-project/yessir/runner:latest"
         settings_path=settings_file,
         results_root=tmp_path,
     )
-    assert editor_calls == ["sir_yes_sir"]
+    assert editor_calls == ["successor"]
 
 
 def test_cmd_submit_leaves_no_local_files_and_surfaces_stderr_when_gcloud_fails(
@@ -476,7 +476,7 @@ def test_cmd_submit_leaves_no_local_files_and_surfaces_stderr_when_gcloud_fails(
     with pytest.raises(RuntimeError, match="PERMISSION_DENIED"):
         cmd_submit(
             [exp],
-            ["sir_yes_sir", "cls", "--max-steps", "10"],
+            ["successor", "cls", "--max-steps", "10"],
             settings=settings,
             results_root=tmp_path,
             git_info=fake_git,
@@ -495,7 +495,7 @@ def test_cmd_submit_rejects_out_dir_and_no_save(tmp_path: Path):
         cmd_submit(
             [exp],
             [
-                "sir_yes_sir",
+                "successor",
                 "cls",
                 "--max-steps",
                 "10",
@@ -509,7 +509,7 @@ def test_cmd_submit_rejects_out_dir_and_no_save(tmp_path: Path):
     with pytest.raises(ValueError, match="Cannot submit a Vertex job with --no-save"):
         cmd_submit(
             [exp],
-            ["sir_yes_sir", "cls", "--max-steps", "10", "--no-save"],
+            ["successor", "cls", "--max-steps", "10", "--no-save"],
             settings=settings,
             results_root=tmp_path,
             interactive=False,
@@ -521,7 +521,7 @@ def test_cmd_submit_rejects_out_dir_and_no_save(tmp_path: Path):
         ):
             cmd_submit(
                 [exp],
-                ["sir_yes_sir", "cls", "--max-steps", "10", *bad_device],
+                ["successor", "cls", "--max-steps", "10", *bad_device],
                 settings=settings,
                 results_root=tmp_path,
                 interactive=False,
@@ -533,7 +533,7 @@ def test_cmd_submit_rejects_out_dir_and_no_save(tmp_path: Path):
         ):
             cmd_submit(
                 [exp],
-                ["sir_yes_sir", "cls", "--max-steps", "10", *bad_dtype],
+                ["successor", "cls", "--max-steps", "10", *bad_dtype],
                 settings=settings,
                 results_root=tmp_path,
                 interactive=False,
@@ -546,20 +546,20 @@ def test_cmd_list_and_cmd_pull(
     capsys: pytest.CaptureFixture[str],
 ):
     settings = _sample_settings()
-    run_dir = tmp_path / "sir_yes_sir" / "2026-11-12-953e4d9-amber-falcon"
+    run_dir = tmp_path / "successor" / "2026-11-12-953e4d9-amber-falcon"
     rec = VertexJobRecord(
         job_name="projects/123/locations/us-central1/customJobs/987654321",
         job_id="987654321",
-        display_name="sir_yes_sir-2026-11-12-953e4d9-amber-falcon",
+        display_name="successor-2026-11-12-953e4d9-amber-falcon",
         project=settings.project,
         region=settings.region,
-        experiment="sir_yes_sir",
+        experiment="successor",
         variant="cls",
         run_name="2026-11-12-953e4d9-amber-falcon",
         git_commit_sha="953e4d9abe8aaa741cb41ecb831b173f59b30f8a",
         repo_url=settings.repo_url,
         image_uri=settings.image_uri,
-        gcs_run_uri="gs://test-yessir-bucket/results/sir_yes_sir/2026-11-12-953e4d9-amber-falcon",
+        gcs_run_uri="gs://test-yessir-bucket/results/successor/2026-11-12-953e4d9-amber-falcon",
         machine_type="g2-standard-4",
         accelerator_type="NVIDIA_L4",
         accelerator_count=1,
@@ -567,20 +567,20 @@ def test_cmd_list_and_cmd_pull(
     )
     write_vertex_json(run_dir, rec)
 
-    other_dir = tmp_path / "sir_yes_sir" / "2026-11-12-953e4d9-east-otter"
+    other_dir = tmp_path / "successor" / "2026-11-12-953e4d9-east-otter"
     other_rec = VertexJobRecord(
         job_name="projects/123/locations/us-east4/customJobs/222222222",
         job_id="222222222",
-        display_name="sir_yes_sir-2026-11-12-953e4d9-east-otter",
+        display_name="successor-2026-11-12-953e4d9-east-otter",
         project=settings.project,
         region="us-east4",
-        experiment="sir_yes_sir",
+        experiment="successor",
         variant="cls",
         run_name="2026-11-12-953e4d9-east-otter",
         git_commit_sha="953e4d9abe8aaa741cb41ecb831b173f59b30f8a",
         repo_url=settings.repo_url,
         image_uri=settings.image_uri,
-        gcs_run_uri="gs://test-yessir-bucket/results/sir_yes_sir/2026-11-12-953e4d9-east-otter",
+        gcs_run_uri="gs://test-yessir-bucket/results/successor/2026-11-12-953e4d9-east-otter",
         machine_type="g2-standard-4",
         accelerator_type="NVIDIA_L4",
         accelerator_count=1,
@@ -981,7 +981,7 @@ def test_find_runs_accepts_full_or_short_names():
     )
     other_mammal = (
         Path("c"),
-        _rec("sir_yes_sir", "2026-11-12-1eb53a1-ultimate-mammal", "3"),
+        _rec("successor", "2026-11-12-1eb53a1-ultimate-mammal", "3"),
     )
     runs = [escargot, first_mammal, other_mammal]
 
@@ -994,4 +994,4 @@ def test_find_runs_accepts_full_or_short_names():
         find_runs(runs, "escargo")
     with pytest.raises(RunNotFoundError, match="more than one run") as excinfo:
         find_runs(runs, "ultimate-mammal")
-    assert "sir_yes_sir/2026-11-12-1eb53a1-ultimate-mammal" in str(excinfo.value)
+    assert "successor/2026-11-12-1eb53a1-ultimate-mammal" in str(excinfo.value)

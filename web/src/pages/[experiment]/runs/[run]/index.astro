@@ -43,7 +43,7 @@ const secondsLeft =
 const metricNames = run.evalMetrics ? Object.keys(run.evalMetrics) : exp.metricNames;
 
 // Diagnostics table: every metric for every split at the end of the run, from
-// eval_splits.json (addition). Without it (sir_yes_sir, or a run still in
+// eval_splits.json (addition). Without it (successor, or a run still in
 // progress) fall back to the latest eval.jsonl checkpoint.
 const lastCheckpoint = run.evalPoints.at(-1);
 const diagSplits = run.evalSplits ?? lastCheckpoint?.splits ?? null;

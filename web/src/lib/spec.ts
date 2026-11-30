@@ -9,7 +9,7 @@ interface MarkdownModule {
 
 // Vite imports every spec file at build time (and watches them under `astro dev`,
 // so editing one reloads the page). Keys look like
-// "../../../experiments/sir_yes_sir/spec/variants/ar.md".
+// "../../../experiments/successor/spec/variants/ar.md".
 const specModules = import.meta.glob<MarkdownModule>("../../../experiments/*/spec/**/*.md", {
   eager: true,
 });
