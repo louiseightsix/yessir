@@ -1,8 +1,8 @@
 {
-  "title": "Minimum model capacity (layers, heads, FFN width, scratchpad)",
+  "title": "Minimum model capacity (layers, heads, FFN width)",
   "status": "in_progress",
   "kind": "sweep",
-  "question": "What is the smallest transformer (layers, heads, FFN width, and scratchpad) that can solve in-context successor lookup with random alphabets, and is two layers a hard minimum for induction-head lookup?",
+  "question": "What is the smallest transformer (layers, heads, and FFN width) that can solve in-context successor lookup with random alphabets, and is two layers a hard minimum for induction-head lookup?",
   "notes": [
     "When comparing parameter counts across variants, note that cls adds a large untied classification head whereas ar has a parameter-free output head."
   ],
