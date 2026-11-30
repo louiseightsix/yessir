@@ -23,3 +23,5 @@ Prototype results are not in `results/`. They live with their prototype under `.
 ## Studies (`studies/`)
 
 `studies/<experiment>/<slug>.json` files group zero or more runs from `results/<experiment>/` around a research question (`Study` in `yessir/artefacts.py`). A study has a `status` (`draft`, `in_progress`, or `concluded`) and an optional `kind` (`exploratory`, `ablation`, `comparison`, or `sweep`). Because studies reference run directory names rather than containing them, a single run can belong to multiple studies, and a `draft` study can be recorded before any runs exist.
+
+Keep `question` to 1–2 plain sentences stating what we hope to learn — it appears on the studies overview index. Use the optional `notes` list only for non-obvious caveats, confounds, or draft design rationale (not details easily derived from the implementation or run configs); `notes` is omitted when empty and shown only on the study detail page.

@@ -2,7 +2,10 @@
   "title": "Fixed +n offset with unseen alphabet lengths (ood_base)",
   "status": "draft",
   "kind": "sweep",
-  "question": "With a fixed cyclic offset `+n` (`include_offset=False`, no offset token in the prompt) trained across multiple alphabet sizes (e.g. `alphabet_sizes=\"5,6,8,10\"`) and evaluated zero-shot on unseen alphabet sizes (`eval_ood_alphabet_sizes=\"4,7,12\"` for `n <= 3`, or `B >= n + 1`), can a transformer learn dynamic boundary-relative wrap-around (`s_{B-n+r} -> s_r` for `r = 0 .. n - 1`) rather than hardcoding fixed slot positions in its weights? How do `ood_base` `exact_match` and `wrap_around_accuracy` scale as `n` increases (`n = 1` vs. `2` vs. `3` vs. `4`, where `n >= 2` breaks the single-element fallback to `s_0`), and how does transfer differ across `ar` and `cls` embedding modes (`token_type_pe`, `token_type_nope`, `nope`)?",
+  "question": "With a fixed cyclic offset +n trained across several alphabet sizes, can a transformer generalise zero-shot to unseen alphabet sizes by learning boundary-relative wrap-around rather than hardcoding slot positions?",
+  "notes": [
+    "Sweep n = 1, 2, 3, 4 across ar and cls embedding modes: n >= 2 is the key test because n = 1 wrap-around can be solved by always falling back to s_0."
+  ],
   "runs": [],
   "conclusion": null
 }

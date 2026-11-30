@@ -2,7 +2,11 @@
   "title": "In-context +n offset and modular shift generalisation",
   "status": "draft",
   "kind": "exploratory",
-  "question": "When the cyclic offset `n` is supplied per problem in context as a symbol `s_n = alphabet[n]` (`include_offset=True`, `[BOS] alphabet [SEP] s_n [SEP] x [SEP] o`), does a transformer learn a genuine modular-shift algorithm `(rank(x_k) + rank(s_n)) mod B` rather than memorising a static `B x B` lookup table? Tested across `ar` and `cls` embedding modes along two zero-shot OOD axes: (1) held-out offsets (`eval_ood_offsets`), covering both interpolation (e.g. training `offsets=\"1,2,4,5\"` and evaluating on `3`) and extrapolation (e.g. training `offsets=\"0,1,2,3\"` and evaluating on `4,5,6`); and (2) unseen alphabet sizes with varying offsets (e.g. `alphabet_sizes=\"4,6,8,10\"`, `offsets=\"nonzero\"` or `\"all\"`, `eval_ood_alphabet_sizes=\"5,7,12\"`), isolating pure carry-free modular addition for direct comparison against `addition`'s OOD base transfer.",
+  "question": "When the cyclic offset n is given in context as a symbol from the alphabet, does the model learn a general modular-shift algorithm rather than memorising a static lookup table?",
+  "notes": [
+    "Test two zero-shot OOD axes across ar and cls embedding modes: held-out offsets (both interpolation and extrapolation) and unseen alphabet sizes with varying offsets.",
+    "Isolates pure carry-free modular addition for direct comparison with OOD base transfer in addition."
+  ],
   "runs": [],
   "conclusion": null
 }

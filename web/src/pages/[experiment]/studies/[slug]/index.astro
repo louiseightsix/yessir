@@ -123,6 +123,19 @@ if (study.kind === "sweep" && swept && metric) {
     }
   </div>
 
+  {
+    study.notes.length > 0 && (
+      <section class="panel notes-card" aria-labelledby="study-notes-heading">
+        <h2 id="study-notes-heading" class="eyebrow">Notes</h2>
+        <ul class="study-notes">
+          {study.notes.map((note) => (
+            <li>{note}</li>
+          ))}
+        </ul>
+      </section>
+    )
+  }
+
   <section class="panel study-runs" aria-labelledby="study-runs-heading">
     <div class="study-runs-head">
       <h2 id="study-runs-heading" class="section-heading">Runs</h2>
@@ -297,6 +310,23 @@ if (study.kind === "sweep" && swept && metric) {
   /* Not drawn in the mock: a dashed box where the conclusion will go. */
   .conclusion-placeholder {
     border: 1px dashed var(--c-border-strong);
+  }
+
+  .notes-card {
+    padding: 14px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .study-notes {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: var(--fs-body);
+    line-height: 1.55;
+    color: var(--c-ink-3);
   }
 
   .study-runs {
