@@ -29,7 +29,7 @@ def rollout_step_ar(
     """Run free-running greedy `step_ar` execution step by step on `(alphabet, a, b)`.
 
     Starts at `k = 0` with `carry = alphabet[0]` (`s_0`) and `output = []`. At each
-    column step `k` (up to `max(len(a), len(b)) + 1` steps; `spec/variants/step_ar.md` §3),
+    column step `k` (up to `max(len(a), len(b)) + 1` steps; `spec/variants/step_ar.md` §4),
     runs 3 sequential greedy `argmax` passes (inserting `Q_0, Q_1, Q_2` when
     `use_query_tokens=True`) to decode `(t_0, t_1, flag_k)`, unpacks `(o_k, c_{k+1})`
     according to `step_order`, and stops as soon as `flag_k == SpecialToken.FLAG_FINISHED`.

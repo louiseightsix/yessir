@@ -261,7 +261,7 @@ def evaluate_cls(
     into `KVCache`, runs unassisted step-by-step execution starting from `carry = s_0`
     and `output = ()` (stopping per problem on `FLAG_FINISHED` or `max(L_a, L_b) + 1`),
     and computes `oracle_step_accuracy` across any reference columns not already
-    visited on the ground-truth prefix during rollout (`spec/variants/cls.md` §3–§4).
+    visited on the ground-truth prefix during rollout (`spec/variants/cls.md` §4–§5).
     """
     if num_problems < 1:
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")

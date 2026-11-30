@@ -24,7 +24,7 @@ def rollout_cls(
     """Run free-running greedy `cls` execution step by step on `(alphabet, a, b)`.
 
     Starts at `k = 0` with `carry = alphabet[0]` (`s_0`) and `output = []`, and
-    runs up to `max(len(a), len(b)) + 1` steps (`spec/variants/cls.md` §3),
+    runs up to `max(len(a), len(b)) + 1` steps (`spec/variants/cls.md` §4),
     stopping as soon as `flag_k == SpecialToken.FLAG_FINISHED`.
     """
     alphabet_tokens, a_tokens, b_tokens = validate_problem(alphabet, a, b)

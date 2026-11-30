@@ -74,18 +74,24 @@ k = 1:  in ([S]):  [BOS] q # 7 [SEP] 7 # [SEP] # [SEP] # [SEP] q [S]  ->  out: 7
         in ([F]):  [BOS] q # 7 [SEP] 7 # [SEP] # [SEP] # [SEP] q [F]  ->  out: [FLAG_FINISHED]
 ```
 
-## 3. Supervision & Rollout
+## 3. Training
 
-- **Teacher-forced step examples**: at column `k` (`0 <= k <= K`), let `P_k` be the length of each branched query sequence ending in `[S]`, `[C]`, or `[F]`. Each column transition yields 3 `LabelledExample`s:
-  - Sum query (`[S]`): `labels = (IGNORE_INDEX,) * (P_k - 1) + (o_k,)`
-  - Carry query (`[C]`): `labels = (IGNORE_INDEX,) * (P_k - 1) + (c_{k+1},)`
-  - Flag query (`[F]`): `labels = (IGNORE_INDEX,) * (P_k - 1) + (flag_k,)`
-  Each branch supervises only the final query position (`P_k - 1`) via `SubspaceLMHead` + `next_token_cross_entropy`. During training, each column step is drawn by generating a fresh problem and sampling a single column index `k` with terminal-step oversampling `p_terminal` ([`task.md` §1](../task.md#alphabets-problem-sampling--generalisation-yessiralphabet)), and a batch of `batch_size` column steps collates all `3 * batch_size` branched sequences (`[S]`, `[C]`, `[F]` per step) so every training batch supervises `batch_size` transitions and `3 * batch_size` target tokens (matching [`cls`](cls.md) and [`step_ar`](step_ar.md)); during evaluation, all `K + 1` steps of each problem are evaluated.
-- **Rollout (`rollout_step_fork`)**: Free-running greedy execution starts at `k = 0` with `carry = s_0` and `output = ()`. At each step `k` (up to `max(L_a, L_b) + 1` steps):
-  1. The harness collates the 3 branched queries (`[S]`, `[C]`, `[F]`) into a 3-row batch, runs one batched forward pass through the model, and takes the greedy `argmax` of `SubspaceLMHead` at the final token (`-1`) of each row to obtain `(o_k, c_{k+1}, flag_k)`.
-  2. If `flag_k == FLAG_FINISHED`, rollout stops and returns the emitted `(o_k, c_{k+1}, flag_k)` step tuples; otherwise the harness updates `carry = c_{k+1}`, appends `o_k` to `output`, and advances to `k + 1`.
+Training uses teacher-forced step examples: at column `k` (`0 <= k <= K`), let `P_k` be the length of each branched query sequence ending in `[S]`, `[C]`, or `[F]`. Each column transition yields 3 `LabelledExample`s:
 
-## 4. Evaluation Metrics (`evaluate_step_fork`)
+- Sum query (`[S]`): `labels = (IGNORE_INDEX,) * (P_k - 1) + (o_k,)`
+- Carry query (`[C]`): `labels = (IGNORE_INDEX,) * (P_k - 1) + (c_{k+1},)`
+- Flag query (`[F]`): `labels = (IGNORE_INDEX,) * (P_k - 1) + (flag_k,)`
+
+Each branch supervises only the final query position (`P_k - 1`) via `SubspaceLMHead` + `next_token_cross_entropy`. During training, each column step is drawn by generating a fresh problem and sampling a single column index `k` with terminal-step oversampling `p_terminal` ([`task.md` §1](../task.md#alphabets-problem-sampling--generalisation-yessiralphabet)), and a batch of `batch_size` column steps collates all `3 * batch_size` branched sequences (`[S]`, `[C]`, `[F]` per step) so every training batch supervises `batch_size` transitions and `3 * batch_size` target tokens (matching [`cls`](cls.md) and [`step_ar`](step_ar.md)); during evaluation, all `K + 1` steps of each problem are evaluated.
+
+## 4. Inference
+
+At inference time, `rollout_step_fork` runs free-running greedy execution starting at `k = 0` with `carry = s_0` and `output = ()`. At each step `k` (up to `max(L_a, L_b) + 1` steps):
+
+1. The harness collates the 3 branched queries (`[S]`, `[C]`, `[F]`) into a 3-row batch, runs one batched forward pass through the model, and takes the greedy `argmax` of `SubspaceLMHead` at the final token (`-1`) of each row to obtain `(o_k, c_{k+1}, flag_k)`.
+2. If `flag_k == FLAG_FINISHED`, rollout stops and returns the emitted `(o_k, c_{k+1}, flag_k)` step tuples; otherwise the harness updates `carry = c_{k+1}`, appends `o_k` to `output`, and advances to `k + 1`.
+
+## 5. Evaluation Metrics (`evaluate_step_fork`)
 
 `evaluate_step_fork` runs batched free-running greedy rollout across all evaluated problems (starting at `carry = s_0` and `output = ()`, decoding the `[S]`, `[C]`, and `[F]` branches at each step until `FLAG_FINISHED` or `max(L_a, L_b) + 1`) and scores the emitted `(pred_o[k], pred_c[k], pred_flag[k])` trajectory against the `K + 1` reference columns defined in [`task.md` §3](../task.md#3-evaluation-metrics-experimentsadditionevaluationpy):
 

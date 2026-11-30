@@ -400,7 +400,7 @@ def evaluate_step_ar(
     column `k`, feeds the model's own `(o_k, c_{k+1})` into column `k + 1` until
     `FLAG_FINISHED` or `max(L_a, L_b) + 1`, and computes `oracle_step_accuracy` across
     any reference columns not already visited on the ground-truth prefix
-    (`spec/variants/step_ar.md` §3–§4).
+    (`spec/variants/step_ar.md` §4–§5).
     """
     if num_problems < 1:
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")

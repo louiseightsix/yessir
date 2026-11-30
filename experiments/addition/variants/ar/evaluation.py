@@ -258,7 +258,7 @@ def evaluate_ar(
     Decodes each problem autoregressively (`input_ids` only) from its `[BOS] ... [SEP]`
     prompt until `SpecialToken.EOS` or
     `(4 if use_query_tokens else 2) * (max(L_a, L_b) + 1) + 1` tokens
-    (`spec/variants/ar.md` §3–§4), unpacks emitted columns into `StepPrediction`s,
+    (`spec/variants/ar.md` §4–§5), unpacks emitted columns into `StepPrediction`s,
     and records single-pass teacher-forced `oracle_step_accuracy` alongside rollout
     metrics via `score_predictions`.
     """

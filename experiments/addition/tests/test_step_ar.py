@@ -120,7 +120,7 @@ class _PrefixLookupLMModel:
 
 
 def test_step_ar_spec_example_1_all_modes_and_prefix_consistency():
-    """Verify `spec/variants/step_ar.md` §1–§3 Example 1 (`987 + 25 = 1012`) across all 4 modes."""
+    """Verify `spec/variants/step_ar.md` §1–§4 Example 1 (`987 + 25 = 1012`) across all 4 modes."""
     alphabet = b"0123456789"
     a = b"789"
     b = b"52"

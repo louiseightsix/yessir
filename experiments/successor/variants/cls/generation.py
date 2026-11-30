@@ -29,7 +29,7 @@ def greedy_generate_cls(
     model's own previously generated outputs `output = [o_0, ..., o_{k-1}]`, runs
     one forward pass through `model` (reading the final position `lengths - 1`),
     and decodes `(o_k, flag_k)` by greedy `argmax` across the two heads of
-    `ParallelClassificationHead` (`experiments/successor/spec/variants/cls.md` §2).
+    `ParallelClassificationHead` (`experiments/successor/spec/variants/cls.md` §3).
 
     Stops and returns the list of generated `(o_k, flag_k)` step tuples as soon as
     `flag_k == SpecialToken.FLAG_FINISHED` or after `len(x)` steps.

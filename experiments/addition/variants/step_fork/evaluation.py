@@ -282,7 +282,7 @@ def evaluate_step_fork(
     into `KVCache`, encodes column `k`'s `c_k [SEP] o_0 ... o_{k-1}` tail once per
     step before querying `[S]`, `[C]`, and `[F]` via 1-token `KVCache.truncate`
     rewinds, and computes `oracle_step_accuracy` across any reference columns not
-    already visited on the ground-truth prefix (`spec/variants/step_fork.md` §3–§4).
+    already visited on the ground-truth prefix (`spec/variants/step_fork.md` §4–§5).
     """
     if num_problems < 1:
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")

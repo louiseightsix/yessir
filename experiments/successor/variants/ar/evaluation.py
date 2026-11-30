@@ -133,7 +133,7 @@ def evaluate_ar(
 
     Starting from each problem's `[BOS] alphabet [SEP] x [SEP]` prompt, generates up
     to `L + 1` tokens autoregressively (`KVCache`-accelerated) and stops per problem
-    as soon as `SpecialToken.EOS` is emitted (`experiments/successor/spec/variants/ar.md` §2–§3),
+    as soon as `SpecialToken.EOS` is emitted (`experiments/successor/spec/variants/ar.md` §3–§4),
     matching `greedy_generate_ar`.
     """
     if num_problems < 1:

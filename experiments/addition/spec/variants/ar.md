@@ -44,16 +44,18 @@ out (sum_first):     q #  7 q  [EOS]
 out (carry_first):   # q  q 7  [EOS]
 ```
 
-## 3. Supervision & Rollout
+## 3. Training
 
-Let `P = B + L_a + L_b + 4` be the length of the problem prefix `[BOS] alphabet [SEP] a [SEP] b [SEP]`, let `trace` be the column tokens across `k = 0 .. K` ordered by `step_order` (`2 * (K + 1)` tokens when `use_query_tokens=False`, or `4 * (K + 1)` tokens including `[S]` and `[C]` when `use_query_tokens=True`), and let `targets = (*trace, EOS)` (length `len(trace) + 1`):
+Let `P = B + L_a + L_b + 4` be the length of the problem prefix `[BOS] alphabet [SEP] a [SEP] b [SEP]`, let `trace` be the column tokens across `k = 0 .. K` ordered by `step_order` (`2 * (K + 1)` tokens when `use_query_tokens=False`, or `4 * (K + 1)` tokens including `[S]` and `[C]` when `use_query_tokens=True`), and let `targets = (*trace, EOS)` (length `len(trace) + 1`). During training, `build_ar_labelled_example` constructs teacher-forced sequence labels:
 
-- **Teacher-forced sequence labels (`build_ar_labelled_example`)**:
-  - `example` appends `trace` to the problem prefix (length `P + len(trace)`).
-  - `labels` is pre-shifted (`(IGNORE_INDEX,) * (P - 1) + targets`, length `P + len(trace)`), so `SubspaceLMHead` + `next_token_cross_entropy` supervise all `len(trace) + 1` predictions of the problem (including `[S]` and `[C]` when `use_query_tokens=True`) in a single forward pass from index `P - 1` (the third `[SEP]`, predicting `trace[0]`) through index `P + len(trace) - 1` (`trace[-1]`, predicting `[EOS]`), while masking earlier prompt positions and right-padding with `IGNORE_INDEX = -100`.
-- **Rollout (`rollout_ar`)**: Free-running greedy generation starts with an empty trace after the third `[SEP]`, appends `argmax` tokens from `SubspaceLMHead` directly to `input_ids` one by one (up to `(4 if use_query_tokens else 2) * (max(L_a, L_b) + 1) + 1` tokens, with no side-channel metadata), and stops as soon as `[EOS]` is emitted.
+- `example` appends `trace` to the problem prefix (length `P + len(trace)`).
+- `labels` is pre-shifted (`(IGNORE_INDEX,) * (P - 1) + targets`, length `P + len(trace)`), so `SubspaceLMHead` + `next_token_cross_entropy` supervise all `len(trace) + 1` predictions of the problem (including `[S]` and `[C]` when `use_query_tokens=True`) in a single forward pass from index `P - 1` (the third `[SEP]`, predicting `trace[0]`) through index `P + len(trace) - 1` (`trace[-1]`, predicting `[EOS]`), while masking earlier prompt positions and right-padding with `IGNORE_INDEX = -100`.
 
-## 4. Evaluation Metrics (`evaluate_ar`)
+## 4. Inference
+
+At inference time, `rollout_ar` runs free-running greedy generation: starting with an empty trace after the third `[SEP]`, it appends `argmax` tokens from `SubspaceLMHead` directly to `input_ids` one by one (up to `(4 if use_query_tokens else 2) * (max(L_a, L_b) + 1) + 1` tokens, with no side-channel metadata) and stops as soon as `[EOS]` is emitted.
+
+## 5. Evaluation Metrics (`evaluate_ar`)
 
 `evaluate_ar` runs batched KV-cached free-running greedy rollout from each problem's `[BOS] ... [SEP]` prompt until `[EOS]` or `(4 if use_query_tokens else 2) * (max(L_a, L_b) + 1) + 1` tokens, unpacks emitted columns into `StepPrediction`s (`pred_o[k]`, `pred_c[k]`, `syntax_ok`, `halt_ok`), and computes the rollout metrics, single-pass teacher-forced `oracle_step_accuracy`, and 4-way first-error taxonomy defined in [`task.md` §3](../task.md#3-evaluation-metrics-experimentsadditionevaluationpy):
 

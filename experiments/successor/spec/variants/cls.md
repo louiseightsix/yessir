@@ -37,20 +37,22 @@ k = 3:  in:  [BOS] q # 7 [SEP] # 7 q 7 [SEP] 7 q #
         out: ('q', [FLAG_FINISHED])
 ```
 
-## 2. Supervision & Greedy Generation
+## 2. Training
 
-Using the shared `[BOS] alphabet [SEP] x [SEP] output` sequence layout ([`task.md` §2](../task.md#2-shared-sequence-layout--embedding-modes-experimentssuccessorinputspy)), let `P = B + L + 3` be the length of the prompt prefix `[BOS] alphabet [SEP] x [SEP]`:
+Using the shared `[BOS] alphabet [SEP] x [SEP] output` sequence layout ([`task.md` §2](../task.md#2-shared-sequence-layout--embedding-modes-experimentssuccessorinputspy)), let `P = B + L + 3` be the length of the prompt prefix `[BOS] alphabet [SEP] x [SEP]`. Training examples use teacher-forced prefixes according to `ClsSupervision` (`supervision`):
 
-- **Supervision (`ClsSupervision` / `supervision`)**:
-  - **`single_pass` (default, `build_cls_labelled_example`)**: the model reads the full teacher-forced sequence `build_example(alphabet, x, output=(o_0, ..., o_{L-2}))` (`prefix + (o_0, ..., o_{L-2})`, length `P + L - 1`) in a single forward pass, and `heads[0..1]` read the hidden states at every query position `P - 1, ..., P + L - 2` (`lengths=None`):
-    - At `k == 0`, the query sits at index `P - 1` (the second `[SEP]` at `position_id = 0`) and predicts `(o_0, flag_0)`.
-    - At `k >= 1`, the query sits at index `P - 1 + k` (`o_{k-1}` at `position_id = k`) and predicts `(o_k, flag_k)`.
-    Because the attention mask is causal, the hidden state at the query for step `k` sees the exact same prefix as the step-`k` input in the examples above, giving the same `L` predictions as `L` separate forward passes. The loss averages over all `L` steps of every problem, matching the one-pass supervision of [`ar`](ar.md).
-  - **`all_steps` (`build_cls_step_labelled_example`)**: emits `L` consecutive single-step examples per problem (`k = 0 .. L - 1`), each reading the final unpadded position `lengths - 1` to predict `(o_k, flag_k)`. At fixed `batch_size`, each optimiser step supervises `batch_size` steps drawn from `~batch_size / L` distinct problems (with consecutive rows sharing `(alphabet, x)`), compared to `batch_size` distinct problems (`L * batch_size` supervised steps) in `single_pass` and `batch_size` independent problems (`batch_size` supervised steps) in `random_step`.
-  - **`random_step` (`build_cls_step_labelled_example`)**: emits one randomly sampled single-step example `k` (`0 <= k < L`) per problem, reading `lengths - 1` to predict `(o_k, flag_k)` so every row in a mini-batch comes from an independent `(alphabet, x)`.
-- **Greedy generation (`greedy_generate_cls`)**: Free-running greedy generation starts with `output = ()` at `k = 0`, reads `(o_k, flag_k) = (argmax(heads[0]), argmax(heads[1]))` at the final token, appends `o_k` to `output`, and stops when `flag_k == FLAG_FINISHED` (or after `L` steps).
+- **`single_pass` (default, `build_cls_labelled_example`)**: the model reads the full teacher-forced sequence `build_example(alphabet, x, output=(o_0, ..., o_{L-2}))` (`prefix + (o_0, ..., o_{L-2})`, length `P + L - 1`) in a single forward pass, and `heads[0..1]` read the hidden states at every query position `P - 1, ..., P + L - 2` (`lengths=None`):
+  - At `k == 0`, the query sits at index `P - 1` (the second `[SEP]` at `position_id = 0`) and predicts `(o_0, flag_0)`.
+  - At `k >= 1`, the query sits at index `P - 1 + k` (`o_{k-1}` at `position_id = k`) and predicts `(o_k, flag_k)`.
+  Because the attention mask is causal, the hidden state at the query for step `k` sees the exact same prefix as the step-`k` input in the examples above, giving the same `L` predictions as `L` separate forward passes. The loss averages over all `L` steps of every problem, matching the one-pass supervision of [`ar`](ar.md).
+- **`all_steps` (`build_cls_step_labelled_example`)**: emits `L` consecutive single-step examples per problem (`k = 0 .. L - 1`), each reading the final unpadded position `lengths - 1` to predict `(o_k, flag_k)`. At fixed `batch_size`, each optimiser step supervises `batch_size` steps drawn from `~batch_size / L` distinct problems (with consecutive rows sharing `(alphabet, x)`), compared to `batch_size` distinct problems (`L * batch_size` supervised steps) in `single_pass` and `batch_size` independent problems (`batch_size` supervised steps) in `random_step`.
+- **`random_step` (`build_cls_step_labelled_example`)**: emits one randomly sampled single-step example `k` (`0 <= k < L`) per problem, reading `lengths - 1` to predict `(o_k, flag_k)` so every row in a mini-batch comes from an independent `(alphabet, x)`.
 
-## 3. Evaluation Metrics (`evaluate_cls`)
+## 3. Inference
+
+At inference time, `greedy_generate_cls` runs free-running greedy generation: starting with `output = ()` at `k = 0`, it reads `(o_k, flag_k) = (argmax(heads[0]), argmax(heads[1]))` at the final token, appends `o_k` to `output`, and stops when `flag_k == FLAG_FINISHED` (or after `L` steps).
+
+## 4. Evaluation Metrics (`evaluate_cls`)
 
 `evaluate_cls` runs batched KV-cached free-running greedy rollout from each problem's `[BOS] alphabet [SEP] x [SEP]` prompt, feeding predicted `o_k` tokens forward and stopping per problem as soon as `pred_flag[k] == FLAG_FINISHED` or `L` steps have been emitted (`emitted_steps`, matching `greedy_generate_cls`):
 

@@ -112,7 +112,7 @@ def rollout_addressed_ar(
     side-channel `token_type_ids` or `position_ids`), appends greedy `argmax`
     tokens from `SubspaceLMHead` up to the maximum well-formed target length for
     `max(len(a), len(b)) + 1` addressed columns plus `[EOS]`
-    (`spec/variants/addressed_ar.md` §3), and stops as soon as `SpecialToken.EOS`
+    (`spec/variants/addressed_ar.md` §4), and stops as soon as `SpecialToken.EOS`
     is emitted (including `EOS` as the final element of the returned list when emitted).
     """
     alphabet_tokens, a_tokens, b_tokens = validate_problem(

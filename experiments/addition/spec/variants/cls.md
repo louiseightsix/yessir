@@ -60,17 +60,21 @@ k = 1:  in:  [BOS] q # 7 [SEP] 7 # [SEP] # [SEP] # [SEP] q
         out: ('7', 'q', [FLAG_FINISHED])
 ```
 
-## 3. Supervision & Rollout
+## 3. Training
 
-Because the incoming carry slot `c_k` is updated in place from step to step (`c_0` at `k = 0`, `c_1` at `k = 1`, ...), each step `k` has a distinct input sequence rather than extending step `k - 1` as a prefix:
+Because the incoming carry slot `c_k` is updated in place from step to step (`c_0` at `k = 0`, `c_1` at `k = 1`, ...), each step `k` has a distinct input sequence rather than extending step `k - 1` as a prefix.
 
-- **Teacher-forced step examples**: at step `k` (`0 <= k <= K`), `example` is built from the ground-truth incoming carry `c_k` and ground-truth prefix `output = (o_0, ..., o_{k-1})`, and `labels = (o_k, c_{k+1}, flag_k)` supervises `heads[0..2]` at the final token (`lengths - 1`) via `parallel_classification_cross_entropy`. During training, each batch item is drawn by generating a fresh problem and sampling a single column index `k` (choosing `k = K` with probability `p_terminal` and a uniform `k in 0 .. K` otherwise; see [`task.md` §1](../task.md#alphabets-problem-sampling--generalisation-yessiralphabet)); during evaluation, all `K + 1` steps of each problem are evaluated.
-- **Rollout (`rollout_cls`)**: Free-running greedy execution starts at `k = 0` with `carry = s_0` and `output = ()`. At each step `k` (up to `max(L_a, L_b) + 1` steps):
-  1. The harness builds the step-`k` `Example` with the current `carry` and `output` and runs one forward pass through `model`.
-  2. It decodes `(o_k, c_{k+1}, flag_k) = (argmax(heads[0]), argmax(heads[1]), argmax(heads[2]))` at the final token (`lengths - 1`).
-  3. If `flag_k == FLAG_FINISHED`, rollout stops and returns the emitted `(o_k, c_{k+1}, flag_k)` step tuples; otherwise the harness updates `carry = c_{k+1}`, appends `o_k` to `output`, and advances to `k + 1`.
+Training uses teacher-forced step examples: at step `k` (`0 <= k <= K`), `example` is built from the ground-truth incoming carry `c_k` and ground-truth prefix `output = (o_0, ..., o_{k-1})`, and `labels = (o_k, c_{k+1}, flag_k)` supervises `heads[0..2]` at the final token (`lengths - 1`) via `parallel_classification_cross_entropy`. During training, each batch item is drawn by generating a fresh problem and sampling a single column index `k` (choosing `k = K` with probability `p_terminal` and a uniform `k in 0 .. K` otherwise; see [`task.md` §1](../task.md#alphabets-problem-sampling--generalisation-yessiralphabet)); during evaluation, all `K + 1` steps of each problem are evaluated.
 
-## 4. Evaluation Metrics (`evaluate_cls`)
+## 4. Inference
+
+At inference time, `rollout_cls` runs free-running greedy execution starting at `k = 0` with `carry = s_0` and `output = ()`. At each step `k` (up to `max(L_a, L_b) + 1` steps):
+
+1. The harness builds the step-`k` `Example` with the current `carry` and `output` and runs one forward pass through `model`.
+2. It decodes `(o_k, c_{k+1}, flag_k) = (argmax(heads[0]), argmax(heads[1]), argmax(heads[2]))` at the final token (`lengths - 1`).
+3. If `flag_k == FLAG_FINISHED`, rollout stops and returns the emitted `(o_k, c_{k+1}, flag_k)` step tuples; otherwise the harness updates `carry = c_{k+1}`, appends `o_k` to `output`, and advances to `k + 1`.
+
+## 5. Evaluation Metrics (`evaluate_cls`)
 
 `evaluate_cls` runs batched free-running greedy rollout across all evaluated problems (starting at `carry = s_0` and `output = ()`, stopping per problem on `FLAG_FINISHED` or `max(L_a, L_b) + 1`) and scores the emitted `(pred_o[k], pred_c[k], pred_flag[k])` trajectory against the `K + 1` reference columns defined in [`task.md` §3](../task.md#3-evaluation-metrics-experimentsadditionevaluationpy):
 

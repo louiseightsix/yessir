@@ -24,7 +24,7 @@ def rollout_step_fork(
     """Run free-running greedy `step_fork` execution step by step on `(alphabet, a, b)`.
 
     Starts at `k = 0` with `carry = alphabet[0]` (`s_0`) and `output = []`. At each
-    column step `k` (up to `max(len(a), len(b)) + 1` steps; `spec/variants/step_fork.md` §3),
+    column step `k` (up to `max(len(a), len(b)) + 1` steps; `spec/variants/step_fork.md` §4),
     collates the 3 branched queries (`[S]`, `[C]`, `[F]`) into a 3-row batch, decodes
     `(o_k, c_{k+1}, flag_k)` at the final token (`-1`) of each row, and stops as soon
     as `flag_k == SpecialToken.FLAG_FINISHED`.

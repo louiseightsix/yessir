@@ -384,7 +384,7 @@ def evaluate_addressed_ar(
 
     Decodes each problem autoregressively (`input_ids` only) from its addressed
     prompt until `SpecialToken.EOS` or the maximum well-formed trace length for
-    `max(L_a, L_b) + 1` columns (`spec/variants/addressed_ar.md` §3–§4), segments
+    `max(L_a, L_b) + 1` columns (`spec/variants/addressed_ar.md` §4–§5), segments
     `[IDX] addr(k) ...` entries into `StepPrediction`s (recording per-step
     `address_accuracy` alongside `syntax_ok`-gated `step_accuracy`), and records
     single-pass teacher-forced `oracle_step_accuracy`.

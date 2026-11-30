@@ -78,19 +78,23 @@ k = 3:  in:                [BOS] 0 1 2 3 4 5 6 7 8 9 [SEP] [IDX] 0 7 [IDX] 1 8 [
 k = 0:  in (sum_first):    [BOS] [IDX] q 7 [IDX] # # [IDX] 7 q [SEP] [IDX] q # [IDX] # q [IDX] 7 # [SEP] [IDX] q q [SEP] [SEP] [IDX] q [S] -> q, [C] -> #, [F] -> [FLAG_CONTINUE]
 ```
 
-## 3. Supervision & Rollout
+## 3. Training
 
-Let `(t_0, t_1, flag_k)` be `(o_k, c_{k+1}, flag_k)` when `step_order == SUM_FIRST`, or `(c_{k+1}, o_k, flag_k)` when `step_order == CARRY_FIRST`, and let `(Q_0, Q_1, Q_2)` be `([S], [C], [F])` when `step_order == SUM_FIRST` or `([C], [S], [F])` when `step_order == CARRY_FIRST`:
+Let `(t_0, t_1, flag_k)` be `(o_k, c_{k+1}, flag_k)` when `step_order == SUM_FIRST`, or `(c_{k+1}, o_k, flag_k)` when `step_order == CARRY_FIRST`, and let `(Q_0, Q_1, Q_2)` be `([S], [C], [F])` when `step_order == SUM_FIRST` or `([C], [S], [F])` when `step_order == CARRY_FIRST`. Training uses teacher-forced step examples: at step `k` (`0 <= k <= K`), let `P_k` be the length of the step-`k` prompt ending at `[IDX] addr(k)`:
 
-- **Teacher-forced step examples**: at step `k` (`0 <= k <= K`), let `P_k` be the length of the step-`k` prompt ending at `[IDX] addr(k)`:
-  - When `use_query_tokens=False`: `example` appends `(t_0, t_1)` to the step-`k` prompt (length `P_k + 2`), and `labels` is `(IGNORE_INDEX,) * (P_k - 1) + (t_0, t_1, flag_k)`.
-  - When `use_query_tokens=True`: `example` appends `(Q_0, t_0, Q_1, t_1, Q_2)` to the step-`k` prompt (length `P_k + 5`), and `labels` has `t_0` at `P_k` (the position of `Q_0`), `t_1` at `P_k + 2` (the position of `Q_1`), `flag_k` at `P_k + 4` (the position of `Q_2`), and `IGNORE_INDEX = -100` everywhere else (harness-inserted query tokens `Q_0, Q_1, Q_2` are never prediction targets).
-  During training, each batch item is drawn by generating a fresh problem and sampling a single column index `k` with terminal-step oversampling `p_terminal` ([`task.md` §1](../task.md#alphabets-problem-sampling--generalisation-yessiralphabet)); during evaluation, all `K + 1` steps of each problem are evaluated.
-- **Rollout (`rollout_addressed_step_ar`)**: Free-running greedy execution starts at `k = 0` with `carry = s_0` and `output = ()`. At each step `k` (up to `max(L_a, L_b) + 1` steps):
-  1. Starting from the step-`k` prompt ending at `[IDX] addr(k)`, the harness runs 3 greedy `argmax` forward passes through the model, reading each next token from `SubspaceLMHead` (inserting `Q_0`, `Q_1`, `Q_2` before each pass when `use_query_tokens=True`) to decode `t_0`, `t_1`, and `flag_k`, and unpacks `(o_k, c_{k+1})` according to `step_order`.
-  2. If `flag_k == FLAG_FINISHED`, rollout stops and returns the emitted `(o_k, c_{k+1}, flag_k)` step tuples; otherwise the harness discards the transient step tokens, updates `carry = c_{k+1}`, appends `o_k` to `output`, and advances to `k + 1`.
+- When `use_query_tokens=False`: `example` appends `(t_0, t_1)` to the step-`k` prompt (length `P_k + 2`), and `labels` is `(IGNORE_INDEX,) * (P_k - 1) + (t_0, t_1, flag_k)`.
+- When `use_query_tokens=True`: `example` appends `(Q_0, t_0, Q_1, t_1, Q_2)` to the step-`k` prompt (length `P_k + 5`), and `labels` has `t_0` at `P_k` (the position of `Q_0`), `t_1` at `P_k + 2` (the position of `Q_1`), `flag_k` at `P_k + 4` (the position of `Q_2`), and `IGNORE_INDEX = -100` everywhere else (harness-inserted query tokens `Q_0, Q_1, Q_2` are never prediction targets).
 
-## 4. Evaluation Metrics (`evaluate_addressed_step_ar`)
+During training, each batch item is drawn by generating a fresh problem and sampling a single column index `k` with terminal-step oversampling `p_terminal` ([`task.md` §1](../task.md#alphabets-problem-sampling--generalisation-yessiralphabet)); during evaluation, all `K + 1` steps of each problem are evaluated.
+
+## 4. Inference
+
+At inference time, `rollout_addressed_step_ar` runs free-running greedy execution starting at `k = 0` with `carry = s_0` and `output = ()` (using the `(t_0, t_1, flag_k)` and `(Q_0, Q_1, Q_2)` ordering defined in §3). At each step `k` (up to `max(L_a, L_b) + 1` steps):
+
+1. Starting from the step-`k` prompt ending at `[IDX] addr(k)`, the harness runs 3 greedy `argmax` forward passes through the model, reading each next token from `SubspaceLMHead` (inserting `Q_0`, `Q_1`, `Q_2` before each pass when `use_query_tokens=True`) to decode `t_0`, `t_1`, and `flag_k`, and unpacks `(o_k, c_{k+1})` according to `step_order`.
+2. If `flag_k == FLAG_FINISHED`, rollout stops and returns the emitted `(o_k, c_{k+1}, flag_k)` step tuples; otherwise the harness discards the transient step tokens, updates `carry = c_{k+1}`, appends `o_k` to `output`, and advances to `k + 1`.
+
+## 5. Evaluation Metrics (`evaluate_addressed_step_ar`)
 
 `evaluate_addressed_step_ar` runs batched free-running greedy rollout across all evaluated problems—decoding `(t_0, t_1, flag_k)` autoregressively in 3 passes per active column (so `t_1` and `flag_k` condition on the model's own `t_0` rather than oracle tokens) and feeding the unpacked `(pred_o[k], pred_c[k])` into column `k + 1` until `FLAG_FINISHED` or `max(L_a, L_b) + 1`—and scores the rollout against the `K + 1` reference columns defined in [`task.md` §3](../task.md#3-evaluation-metrics-experimentsadditionevaluationpy):
 

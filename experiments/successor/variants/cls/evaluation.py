@@ -226,7 +226,7 @@ def evaluate_cls(
     Starting from each problem's `[BOS] alphabet [SEP] x [SEP]` prompt, feeds the
     model's own predicted `o_k` tokens forward step by step (`KVCache`-accelerated)
     and stops per problem as soon as `pred_flag == FLAG_FINISHED` or `L` steps have
-    been emitted (`experiments/successor/spec/variants/cls.md` §2–§3), matching
+    been emitted (`experiments/successor/spec/variants/cls.md` §3–§4), matching
     `greedy_generate_cls` and preventing unreached post-halt steps from scoring in
     `step_accuracy`.
     """

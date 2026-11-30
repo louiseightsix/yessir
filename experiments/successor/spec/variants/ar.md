@@ -20,16 +20,18 @@ in:   [BOS] q # 7 [SEP] # 7 q 7 [SEP]
 out:  7 q # q [EOS]
 ```
 
-## 2. Supervision & Greedy Generation
+## 2. Training
 
-Using the shared `[BOS] alphabet [SEP] x [SEP] output` sequence layout ([`task.md` §2](../task.md#2-shared-sequence-layout--embedding-modes-experimentssuccessorinputspy)), let `P = B + L + 3` be the length of the prompt prefix `[BOS] alphabet [SEP] x [SEP]` and `targets = (o_0, ..., o_{L-1}, EOS)` be the ground-truth target sequence of length `L + 1`:
+Using the shared `[BOS] alphabet [SEP] x [SEP] output` sequence layout ([`task.md` §2](../task.md#2-shared-sequence-layout--embedding-modes-experimentssuccessorinputspy)), let `P = B + L + 3` be the length of the prompt prefix `[BOS] alphabet [SEP] x [SEP]` and `targets = (o_0, ..., o_{L-1}, EOS)` be the ground-truth target sequence of length `L + 1`. During training, `build_ar_labelled_example` constructs teacher-forced per-position labels:
 
-- **Teacher-forced per-position labels (`build_ar_labelled_example`)**:
-  - `example` is `Example(input_ids=prefix + (o_0, ..., o_{L-1}))` (length `P + L`, with `token_type_ids=None` and `position_ids=None`).
-  - `labels` is pre-shifted (`(IGNORE_INDEX,) * (P - 1) + targets`, length `P + L`), so `SubspaceLMHead` + `next_token_cross_entropy` supervise predictions in a single forward pass from index `P - 1` (the second `[SEP]`, predicting `o_0`) through index `P + L - 1` (`o_{L-1}`, predicting `EOS`), while masking earlier prompt positions and right-padding with `IGNORE_INDEX = -100`.
-- **Greedy generation (`greedy_generate_ar`)**: Free-running greedy generation starts with `output = ()` after the second `[SEP]`, appends `argmax` tokens from `SubspaceLMHead` directly to `input_ids` one by one (up to `L + 1` tokens), and stops as soon as `EOS` is emitted.
+- `example` is `Example(input_ids=prefix + (o_0, ..., o_{L-1}))` (length `P + L`, with `token_type_ids=None` and `position_ids=None`).
+- `labels` is pre-shifted (`(IGNORE_INDEX,) * (P - 1) + targets`, length `P + L`), so `SubspaceLMHead` + `next_token_cross_entropy` supervise predictions in a single forward pass from index `P - 1` (the second `[SEP]`, predicting `o_0`) through index `P + L - 1` (`o_{L-1}`, predicting `EOS`), while masking earlier prompt positions and right-padding with `IGNORE_INDEX = -100`.
 
-## 3. Evaluation Metrics (`evaluate_ar`)
+## 3. Inference
+
+At inference time, `greedy_generate_ar` runs free-running greedy generation: starting with `output = ()` after the second `[SEP]`, it appends `argmax` tokens from `SubspaceLMHead` directly to `input_ids` one by one (up to `L + 1` tokens) and stops as soon as `[EOS]` is emitted.
+
+## 4. Evaluation Metrics (`evaluate_ar`)
 
 `evaluate_ar` runs batched KV-cached free-running greedy rollout from each problem's `[BOS] alphabet [SEP] x [SEP]` prompt up to `L + 1` tokens, stopping per problem as soon as `[EOS]` is emitted (`emitted`, matching `greedy_generate_ar`):
 

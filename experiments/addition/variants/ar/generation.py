@@ -28,7 +28,7 @@ def rollout_ar(
     side-channel `token_type_ids` or `position_ids`), appends greedy `argmax`
     tokens from `SubspaceLMHead` up to
     `(4 if use_query_tokens else 2) * (max(len(a), len(b)) + 1) + 1` tokens
-    (`spec/variants/ar.md` §3), and stops as soon as `SpecialToken.EOS` is emitted
+    (`spec/variants/ar.md` §4), and stops as soon as `SpecialToken.EOS` is emitted
     (including `EOS` as the final element of the returned list when emitted).
     """
     alphabet_tokens, a_tokens, b_tokens = validate_problem(alphabet, a, b)

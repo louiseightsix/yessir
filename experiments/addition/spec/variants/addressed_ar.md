@@ -73,16 +73,18 @@ out (sum_first):     [IDX] q q #  [IDX] # 7 q  [EOS]
 out (carry_first):   [IDX] q # q  [IDX] # q 7  [EOS]
 ```
 
-## 3. Supervision & Rollout
+## 3. Training
 
-Let `P` be the length of the addressed problem prefix ending at the third `[SEP]`, let `trace` be the concatenation of the `K + 1` column entries (`[IDX] addr(k) o_k c_{k+1}` or `[IDX] addr(k) c_{k+1} o_k` when `use_query_tokens=False`, and `[IDX] addr(k) [S] o_k [C] c_{k+1}` or `[IDX] addr(k) [C] c_{k+1} [S] o_k` when `use_query_tokens=True`), and let `targets = (*trace, EOS)`:
+Let `P` be the length of the addressed problem prefix ending at the third `[SEP]`, let `trace` be the concatenation of the `K + 1` column entries (`[IDX] addr(k) o_k c_{k+1}` or `[IDX] addr(k) c_{k+1} o_k` when `use_query_tokens=False`, and `[IDX] addr(k) [S] o_k [C] c_{k+1}` or `[IDX] addr(k) [C] c_{k+1} [S] o_k` when `use_query_tokens=True`), and let `targets = (*trace, EOS)`. During training, `build_addressed_ar_labelled_example` constructs teacher-forced sequence labels:
 
-- **Teacher-forced sequence labels (`build_addressed_ar_labelled_example`)**:
-  - `example` appends `trace` to the addressed problem prefix (length `P + len(trace)`).
-  - `labels` is pre-shifted (`(IGNORE_INDEX,) * (P - 1) + targets`, length `P + len(trace)`), supervising every trace token (`[IDX]`, `addr(k)`, optional `[S]` / `[C]`, `o_k`, `c_{k+1}`) and the terminating `[EOS]` in a single forward pass via `SubspaceLMHead` + `next_token_cross_entropy`, while masking earlier prompt positions and right-padding with `IGNORE_INDEX = -100`.
-- **Rollout (`rollout_addressed_ar`)**: Free-running greedy generation starts after the third `[SEP]`, appends `argmax` tokens from `SubspaceLMHead` one by one until `[EOS]` (or the maximum well-formed trace length for `max(L_a, L_b) + 1` columns is reached), and parses each `[IDX] addr(k) ...` segment into column predictions.
+- `example` appends `trace` to the addressed problem prefix (length `P + len(trace)`).
+- `labels` is pre-shifted (`(IGNORE_INDEX,) * (P - 1) + targets`, length `P + len(trace)`), supervising every trace token (`[IDX]`, `addr(k)`, optional `[S]` / `[C]`, `o_k`, `c_{k+1}`) and the terminating `[EOS]` in a single forward pass via `SubspaceLMHead` + `next_token_cross_entropy`, while masking earlier prompt positions and right-padding with `IGNORE_INDEX = -100`.
 
-## 4. Evaluation Metrics (`evaluate_addressed_ar`)
+## 4. Inference
+
+At inference time, `rollout_addressed_ar` runs free-running greedy generation: starting after the third `[SEP]`, it appends `argmax` tokens from `SubspaceLMHead` one by one until `[EOS]` (or the maximum well-formed trace length for `max(L_a, L_b) + 1` columns is reached) and parses each `[IDX] addr(k) ...` segment into column predictions.
+
+## 5. Evaluation Metrics (`evaluate_addressed_ar`)
 
 `evaluate_addressed_ar` runs batched KV-cached free-running greedy rollout from each problem's addressed prompt until `[EOS]` or the maximum well-formed trace length for `max(L_a, L_b) + 1` columns, segments the emitted stream on `[IDX]` into per-column `StepPrediction`s (`pred_o[k]`, `pred_c[k]`, `address_ok`, `syntax_ok`, `halt_ok`), and computes the rollout metrics, `address_accuracy`, single-pass teacher-forced `oracle_step_accuracy`, and 4-way first-error taxonomy defined in [`task.md` §3](../task.md#3-evaluation-metrics-experimentsadditionevaluationpy):
 

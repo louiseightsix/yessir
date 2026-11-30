@@ -28,7 +28,7 @@ def greedy_generate_ar(
     side-channel `token_type_ids` or `position_ids`) and greedily appends one
     `argmax` token per forward pass from `SubspaceLMHead` (up to `len(x) + 1`
     tokens), stopping as soon as `SpecialToken.EOS` is emitted
-    (`experiments/successor/spec/variants/ar.md` §2).
+    (`experiments/successor/spec/variants/ar.md` §3).
 
     Args:
         model: `Transformer` configured with `SubspaceLMHead`.
