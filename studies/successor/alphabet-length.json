@@ -1,29 +1,14 @@
 {
-  "title": "Impact of alphabet length B",
+  "title": "Impact of alphabet length",
   "status": "in_progress",
   "kind": "sweep",
-  "question": "How do convergence speed, step accuracy, and wrap-around accuracy scale as the in-context alphabet size B grows, both with a B-symbol pool and with symbols drawn from the full 240-byte pool?",
+  "question": "How do convergence speed, step accuracy, and wrap-around accuracy scale as the in-context alphabet length (B) grows?",
   "notes": [
-    "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3.",
-    "With a restricted B-symbol pool, small B and L cause train/eval overlap."
+    "Hold symbol_pool_size fixed across the entire sweep (>= max B tested) so only alphabet_size varies; a smaller fixed pool (e.g. symbol_pool_size = 32) speeds up convergence compared to the full 240-byte pool without confounding pool size with B.",
+    "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3."
   ],
   "runs": [
-    {
-      "run_name": "2026-11-17-99e8172-known-hen",
-      "label": "B = 2"
-    },
-    {
-      "run_name": "2026-11-17-99e8172-guided-malamute",
-      "label": "B = 4 (default)"
-    },
-    {
-      "run_name": "2026-11-17-99e8172-musical-lamprey",
-      "label": "B = 8"
-    },
-    {
-      "run_name": "2026-11-17-99e8172-harmless-firefly",
-      "label": "B = 16"
-    }
+
   ],
   "conclusion": null
 }
