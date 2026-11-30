@@ -31,9 +31,6 @@ class ClsSupervision(StrEnum):
     SINGLE_PASS = (
         "single_pass"  # 1 per-position example supervising all L query positions
     )
-    ALL_STEPS = (
-        "all_steps"  # L separate single-step examples (k = 0 .. L - 1) per problem
-    )
     RANDOM_STEP = "random_step"  # 1 randomly sampled single-step example k per problem
 
 

@@ -29,10 +29,6 @@ class SuccessorClsDataset:
       `LabelledExample` per problem (`build_cls_labelled_example`) supervising all
       `L` query positions (`2 * L` targets across the two heads) in a single
       teacher-forced forward pass (`batch_size` distinct problems per optimiser step).
-    - `ClsSupervision.ALL_STEPS`: yields `L` consecutive single-step `LabelledExample`s
-      per problem (`k = 0 .. L - 1`) reading the final position `lengths - 1`. At
-      fixed `batch_size`, each mini-batch sees `~batch_size / L` distinct problems
-      and groups correlated steps of the same `(alphabet, x)` together.
     - `ClsSupervision.RANDOM_STEP`: yields one randomly sampled single-step
       `LabelledExample` (`k` in `0 .. L - 1`) per problem (`batch_size` independent
       problems per optimiser step).
@@ -74,14 +70,6 @@ class SuccessorClsDataset:
                     x,
                     embedding_mode=self._embedding_mode,
                 )
-            elif self._supervision == ClsSupervision.ALL_STEPS:
-                for k in range(self._x_length):
-                    yield build_cls_step_labelled_example(
-                        alphabet,
-                        x,
-                        k,
-                        embedding_mode=self._embedding_mode,
-                    )
             else:
                 k = step_rng.randrange(self._x_length)
                 yield build_cls_step_labelled_example(
