@@ -1,10 +1,11 @@
 {
   "title": "Fixed +n offset with unseen alphabet sizes",
   "status": "draft",
-  "kind": "sweep",
-  "question": "With a fixed cyclic offset +n trained across several alphabet sizes, can a transformer generalise zero-shot to unseen alphabet sizes by learning boundary-relative wrap-around rather than hardcoding slot positions?",
+  "kind": "exploratory",
+  "question": "With a fixed cyclic offset +n trained across several alphabet sizes, can a transformer generalise zero-shot to unseen alphabet sizes (both interpolation and extrapolation) by learning boundary-relative wrap-around rather than memorising wrap-around positions for seen sizes?",
   "notes": [
-    "Sweep n = 1, 2, 3, 4 across ar and cls embedding modes: n >= 2 is the key test because n = 1 wrap-around can be solved by always falling back to s_0."
+    "Test n = 1, 2, 3, 4 (all training and OOD alphabet sizes >= 5) across cls embedding modes (token_type_pe, token_type_nope, nope) and ar: n >= 2 is the key test because n = 1 wrap-around can be solved by always falling back to s_0.",
+    "Inspect interpolated unseen sizes (within the training range) separately from extrapolated larger sizes via ood_alphabet_size_b{B} and wrap_around_accuracy: larger B_ood introduces unseen sinusoidal alphabet position_ids in token_type_pe and unseen prefix lengths in NoPE/ar, and overall step_accuracy masks wrap-around failure when n / B is small."
   ],
   "runs": [],
   "conclusion": null
