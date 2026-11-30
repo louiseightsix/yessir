@@ -15,44 +15,356 @@ const exp = getExperiment(experiment);
 const variants =
   exp.schema?.variants.map((v) => v.name) ??
   Array.from(new Set(exp.runs.map((r) => r.variant).filter((v): v is string => v !== null)));
-const sections = await loadSpec(experiment, variants);
+const spec = await loadSpec(experiment, variants);
 ---
 
 <Shell title="Spec" experiment={experiment} section="spec">
   <header class="page-header">
     <div>
       <h1>Spec</h1>
-      <p>What <code>{exp.name}</code> is: the task, then each variant.</p>
+      <p>What <code>{exp.name}</code> is: the shared task, then each variant.</p>
     </div>
     <span class="path-hint">experiments/{exp.name}/spec/</span>
   </header>
 
-  {
-    sections.map((section) => (
-      <section id={section.anchor} class="panel spec-section">
-        <span class="path-hint">spec/{section.path}</span>
-        {section.html !== null ? (
-          <div class="spec-doc" set:html={section.html} />
-        ) : (
-          <p class="muted">
-            <code>experiments/{exp.name}/spec/{section.path}</code> is missing.
-          </p>
-        )}
+  <div class="spec-layout">
+    <aside class="spec-outline" aria-label="On this page">
+      <div class="spec-outline-group">
+        <span class="eyebrow">On this page</span>
+        <a
+          href={`#${spec.task.anchor}`}
+          class="outline-link"
+          data-spec-target={spec.task.anchor}
+          aria-current="location"
+        >
+          Task
+        </a>
+      </div>
+
+      {
+        spec.variants.length > 0 && (
+          <div class="spec-outline-group">
+            <span class="eyebrow">Variants · {spec.variants.length}</span>
+            <ul class="outline-list">
+              {spec.variants.map((section) => (
+                <li>
+                  <a
+                    href={`#${section.anchor}`}
+                    class:list={["outline-link", "mono", { "is-missing": section.html === null }]}
+                    data-spec-target={section.anchor}
+                  >
+                    {section.variant}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      }
+    </aside>
+
+    <div class="spec-docs">
+      <section id={spec.task.anchor} class="panel spec-section spec-task" data-spec-section>
+        <div class="spec-section-head">
+          <span class="eyebrow">Task</span>
+          <span class="path-hint">spec/{spec.task.path}</span>
+        </div>
+        <div class="spec-section-body">
+          {
+            spec.task.html !== null ? (
+              <div class="spec-doc" set:html={spec.task.html} />
+            ) : (
+              <p class="muted">
+                <code>experiments/{exp.name}/spec/{spec.task.path}</code> is missing.
+              </p>
+            )
+          }
+        </div>
       </section>
-    ))
-  }
+
+      {
+        spec.variants.length > 0 && (
+          <div class="spec-variants-group">
+            <div class="spec-group-header">
+              <h2 class="eyebrow">Variants · {spec.variants.length}</h2>
+              <span class="spec-group-note">How each variant frames the task above</span>
+            </div>
+
+            {spec.variants.map((section) => (
+              <section id={section.anchor} class="panel spec-section spec-variant" data-spec-section>
+                <div class="spec-section-head">
+                  <div class="spec-variant-label">
+                    <span class="eyebrow">Variant</span>
+                    <span class="variant-tag">{section.variant}</span>
+                  </div>
+                  <span class="path-hint">spec/{section.path}</span>
+                </div>
+                <div class="spec-section-body">
+                  {section.html !== null ? (
+                    <div class="spec-doc" set:html={section.html} />
+                  ) : (
+                    <p class="muted">
+                      <code>experiments/{exp.name}/spec/{section.path}</code> is missing.
+                    </p>
+                  )}
+                </div>
+              </section>
+            ))}
+          </div>
+        )
+      }
+    </div>
+  </div>
+
+  <script>
+    // Highlight whichever spec section is currently in view in the right-hand outline.
+    const sections = Array.from(document.querySelectorAll<HTMLElement>("[data-spec-section]"));
+    const links = Array.from(document.querySelectorAll<HTMLAnchorElement>("[data-spec-target]"));
+
+    if (sections.length > 0 && links.length > 0) {
+      let activeId = sections[0].id;
+
+      const setActive = (id: string) => {
+        activeId = id;
+        for (const link of links) {
+          if (link.dataset.specTarget === id) {
+            link.setAttribute("aria-current", "location");
+          } else {
+            link.removeAttribute("aria-current");
+          }
+        }
+      };
+
+      const pickActiveSection = (): string => {
+        const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+        if (atBottom) {
+          // If the user jumped to a short section near the bottom (e.g. a variant),
+          // keep it highlighted while it is visible in the viewport.
+          const hashId = window.location.hash.slice(1);
+          const hashSection = sections.find((s) => s.id === hashId);
+          if (hashSection && hashSection.getBoundingClientRect().top < window.innerHeight) {
+            return hashSection.id;
+          }
+          return sections[sections.length - 1].id;
+        }
+
+        const threshold = 120;
+        let current = sections[0].id;
+        for (const section of sections) {
+          if (section.getBoundingClientRect().top <= threshold) {
+            current = section.id;
+          } else {
+            break;
+          }
+        }
+        return current;
+      };
+
+      let ticking = false;
+      const onScroll = () => {
+        if (ticking) return;
+        ticking = true;
+        window.requestAnimationFrame(() => {
+          ticking = false;
+          const next = pickActiveSection();
+          if (next !== activeId) setActive(next);
+        });
+      };
+
+      const syncFromHash = () => {
+        const hashId = window.location.hash.slice(1);
+        if (sections.some((s) => s.id === hashId)) {
+          setActive(hashId);
+        } else {
+          setActive(pickActiveSection());
+        }
+      };
+
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("resize", onScroll, { passive: true });
+      window.addEventListener("hashchange", syncFromHash);
+      syncFromHash();
+    }
+  </script>
 </Shell>
 
 <style>
-  .spec-section {
-    padding: 20px 24px;
+  /* Stacked on narrow screens (outline first as a compact jump card), two columns
+     on wide screens with the outline pinned to the right of the 860px doc column. */
+  .spec-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+  }
+
+  .spec-docs {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
     max-width: 860px;
+  }
+
+  /* ---- Right-hand outline ------------------------------------------------ */
+
+  .spec-outline {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    padding: 14px 16px;
+    background: var(--c-panel);
+    border: 1px solid var(--c-border);
+    border-radius: var(--r-panel);
+    max-width: 860px;
+    box-sizing: border-box;
+  }
+  .spec-outline-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .outline-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .outline-link {
+    display: block;
+    padding: 4px 10px;
+    border-radius: var(--r-control);
+    font-size: var(--fs-table);
+    font-weight: 500;
+    color: var(--c-ink-3);
+    text-decoration: none;
+    line-height: 1.4;
+  }
+  .outline-link:hover {
+    color: var(--c-ink);
+    background: var(--c-ground);
+    text-decoration: none;
+  }
+  .outline-link[aria-current="location"] {
+    font-weight: 600;
+    color: var(--c-accent-strong);
+    background: var(--c-accent-tint);
+  }
+  .outline-link.is-missing {
+    color: var(--c-disabled);
+  }
+
+  @media (min-width: 1080px) {
+    .spec-layout {
+      grid-template-columns: minmax(0, 860px) 220px;
+      gap: 28px;
+    }
+    .spec-docs {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .spec-outline {
+      grid-column: 2;
+      grid-row: 1;
+      position: sticky;
+      top: 24px;
+      max-height: calc(100vh - 48px);
+      overflow-y: auto;
+      flex-direction: column;
+      flex-wrap: nowrap;
+      gap: 16px;
+      padding: 4px 0 4px 16px;
+      background: transparent;
+      border: 0;
+      border-left: 1px solid var(--c-border);
+      border-radius: 0;
+    }
+    .outline-list {
+      flex-direction: column;
+      flex-wrap: nowrap;
+      gap: 2px;
+    }
+    .outline-link {
+      padding: 5px 10px;
+    }
+    .outline-link:hover {
+      background: var(--c-divider);
+    }
+    .outline-link[aria-current="location"] {
+      background: var(--c-accent-tint);
+    }
+  }
+
+  /* ---- Spec panels: task vs. variants ------------------------------------ */
+
+  .spec-section {
+    overflow: hidden;
     /* Leave a gap above the section when a link jumps to it. */
     scroll-margin-top: 20px;
   }
-  .spec-section > p {
-    margin: 12px 0 0;
+  .spec-section-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
   }
+  .spec-task .spec-section-head {
+    padding: 16px 24px 0;
+  }
+  .spec-section-body {
+    padding: 12px 24px 22px;
+  }
+  .spec-section-body > p {
+    margin: 0;
+  }
+
+  .spec-variants-group {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    margin-top: 12px;
+  }
+  .spec-group-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 12px;
+    padding: 0 2px;
+  }
+  .spec-group-note {
+    font-size: var(--fs-small);
+    color: var(--c-muted);
+  }
+
+  .spec-variant {
+    border-left: 3px solid var(--c-accent);
+  }
+  .spec-variant .spec-section-head {
+    padding: 12px 24px;
+    background: var(--c-field);
+    border-bottom: 1px solid var(--c-divider);
+  }
+  .spec-variant .spec-section-body {
+    padding: 18px 24px 22px;
+  }
+  .spec-variant-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .variant-tag {
+    font: 600 var(--fs-table) var(--font-mono);
+    color: var(--c-accent-strong);
+    background: var(--c-accent-tint);
+    padding: 2px 8px;
+    border-radius: var(--r-chip);
+  }
+
+  /* ---- Rendered markdown ------------------------------------------------- */
 
   /* The rendered markdown comes from set:html, so Astro's scoped styles don't
      reach it on their own: :global() is needed for each element inside. */
@@ -60,17 +372,21 @@ const sections = await loadSpec(experiment, variants);
     line-height: 1.6;
   }
   .spec-doc :global(h1) {
-    margin: 8px 0 12px;
-    font-size: var(--fs-section);
-    letter-spacing: normal;
+    margin: 0 0 12px;
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.3;
   }
   .spec-doc :global(h2) {
     margin: 24px 0 8px;
     font-size: var(--fs-section);
+    font-weight: 600;
   }
   .spec-doc :global(h3) {
     margin: 20px 0 6px;
     font-size: var(--fs-body);
+    font-weight: 600;
   }
   .spec-doc :global(p),
   .spec-doc :global(ul),
