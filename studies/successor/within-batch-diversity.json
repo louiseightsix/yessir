@@ -1,10 +1,11 @@
 {
-  "title": "Within-batch problem diversity at fixed supervised targets per step",
+  "title": "Within-batch problem diversity at fixed supervised positions per step",
   "status": "draft",
   "kind": "comparison",
-  "question": "Holding the number of supervised targets per optimiser step constant, how does within-batch problem diversity affect steps to convergence and wall-clock time?",
+  "question": "Holding the number of supervised positions per optimiser step constant, how does within-batch problem diversity affect steps to convergence and wall-clock time?",
   "notes": [
-    "Match supervised steps per optimiser step by pairing single_pass at batch_size = N / L against random_step at batch_size = N (e.g. L = 8 with batch_size = 8 vs. 64 for 64 supervised steps/update), starting from a baseline config that cleanly converges."
+    "Choose L and batch_size so supervised positions per optimiser step match across runs: e.g. at L = 8 for 72 supervised positions/step, pair cls single_pass at batch_size = 9 (9 problems x 8 positions) and cls random_step at batch_size = 72 (72 problems x 1 position), with ar constrained to a single point at batch_size = 8 (8 problems x 9 positions).",
+    "At matched supervised positions, cls random_step sees L times as many distinct problems per optimiser step as single_pass (sampling k = 0 .. L - 1 multinomially rather than exact N / L per position), but encodes L times as many prompt prefixes per update instead of amortising each prefix across all L causal positions."
   ],
   "runs": [],
   "conclusion": null
