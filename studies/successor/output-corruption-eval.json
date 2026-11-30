@@ -1,12 +1,12 @@
 {
-  "title": "Prefix corruption sensitivity at evaluation",
+  "title": "Output corruption sensitivity at evaluation",
   "status": "draft",
   "kind": "exploratory",
   "question": "On a converged model, does corrupting earlier output tokens hurt accuracy at a later step k?",
   "notes": [
     "Does the position (e.g. immediately preceding step k - 1, which alters the query token's own embedding, vs. earlier positions that only act through attention) or the number of corrupted output tokens make a difference?",
-    "Does the type of corruption make a difference: a wrong in-alphabet symbol, an out-of-alphabet byte, or a stray [SEP]?",
-    "Compare across ar and cls embedding modes (token_type_pe, token_type_nope, nope)."
+    "Does the type of corruption make a difference: a wrong in-alphabet symbol, an out-of-alphabet symbol byte, or a stray [SEP] (mutating input_ids only on a forced output prefix o_0 .. o_{k-1} so step k is probed directly without premature halting)?",
+    "Compare across cls embedding modes (token_type_pe, token_type_nope, nope) and ar."
   ],
   "runs": [],
   "conclusion": null
