@@ -23,6 +23,16 @@ export interface SpecSection {
   html: string | null;
 }
 
+export interface VariantSpecSection extends SpecSection {
+  /** Variant name, e.g. "ar" or "cls". */
+  variant: string;
+}
+
+export interface ExperimentSpec {
+  task: SpecSection;
+  variants: VariantSpecSection[];
+}
+
 /** "variants/ar.md" → "spec-variants-ar". */
 function anchorFor(path: string): string {
   return `spec-${path.replace(/\.md$/, "").replaceAll("/", "-")}`;
@@ -47,12 +57,12 @@ function rewriteSpecLinks(html: string, fromPath: string, anchors: Map<string, s
 }
 
 /**
- * The spec sections for one experiment, in reading order: task.md, then each variant.
+ * The spec for one experiment: `task.md` plus each variant under `variants/`.
  *
  * Variants come from the experiment schema plus any `variants/*.md` on disk, so a
  * variant without a spec file still gets a section (with `html: null`).
  */
-export async function loadSpec(experiment: string, variantNames: string[]): Promise<SpecSection[]> {
+export async function loadSpec(experiment: string, variantNames: string[]): Promise<ExperimentSpec> {
   const prefix = `../../../experiments/${experiment}/spec/`;
   const filesOnDisk = Object.keys(specModules)
     .filter((key) => key.startsWith(prefix))
@@ -62,14 +72,24 @@ export async function loadSpec(experiment: string, variantNames: string[]): Prom
   for (const path of filesOnDisk) {
     if (path.startsWith("variants/")) variantPaths.add(path);
   }
-  const paths = ["task.md", ...[...variantPaths].sort()];
-  const anchors = new Map(paths.map((p) => [p, anchorFor(p)]));
+  const sortedVariantPaths = [...variantPaths].sort();
+  const allPaths = ["task.md", ...sortedVariantPaths];
+  const anchors = new Map(allPaths.map((p) => [p, anchorFor(p)]));
 
-  return Promise.all(
-    paths.map(async (path) => {
-      const module = specModules[prefix + path];
-      const html = module ? rewriteSpecLinks(await module.compiledContent(), path, anchors) : null;
-      return { path, anchor: anchorFor(path), html };
+  const renderSection = async (path: string): Promise<SpecSection> => {
+    const module = specModules[prefix + path];
+    const html = module ? rewriteSpecLinks(await module.compiledContent(), path, anchors) : null;
+    return { path, anchor: anchorFor(path), html };
+  };
+
+  const [task, ...variantSections] = await Promise.all([
+    renderSection("task.md"),
+    ...sortedVariantPaths.map(async (path): Promise<VariantSpecSection> => {
+      const section = await renderSection(path);
+      const variant = path.slice("variants/".length, -".md".length);
+      return { ...section, variant };
     }),
-  );
+  ]);
+
+  return { task, variants: variantSections };
 }
