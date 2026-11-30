@@ -58,7 +58,7 @@ def build_cls_step_labelled_example(
     """Build a single-step `LabelledExample` for step `k` (`0 <= k < len(x)`).
 
     Used by the `all_steps` and `random_step` supervision modes
-    (`studies/successor/cls-training-passes.json`):
+    (`studies/successor/within-batch-diversity.json`):
     - `example` is `build_example(alphabet, x, output=(o_0, ..., o_{k-1}))`
       (ending at the step-`k` query token at index `lengths - 1`).
     - `labels` is the 1D per-head tuple `(o_k, int(flag_k))`.

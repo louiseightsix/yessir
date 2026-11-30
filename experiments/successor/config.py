@@ -26,7 +26,7 @@ AR_DESCRIPTION = "Autoregressive variant read through SubspaceLMHead."
 
 @unique
 class ClsSupervision(StrEnum):
-    """How `cls` training examples are supervised per problem (`studies/successor/cls-training-passes.json`)."""
+    """How `cls` training examples are supervised per problem (`studies/successor/within-batch-diversity.json`)."""
 
     SINGLE_PASS = (
         "single_pass"  # 1 per-position example supervising all L query positions
