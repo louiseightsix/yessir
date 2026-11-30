@@ -1,0 +1,12 @@
+{
+  "title": "Sum-first vs. carry-first emission order",
+  "status": "draft",
+  "kind": "comparison",
+  "question": "In sequential variants (step_ar, ar, addressed_step_ar, addressed_ar), how does emitting the outgoing carry before the sum digit (carry_first) compare against emitting the sum digit first (sum_first) for convergence and zero-shot base generalisation?",
+  "notes": [
+    "Predicting the monotone carry threshold c_{k+1} first turns o_k into conditional subtraction, which may unlock convergence when positional or alphabet grounding is harder (nope, addressed_step_ar, include_alphabet = false).",
+    "Check whether sum_first instead learns a stronger modular arithmetic circuit for zero-shot base transfer when grounding is easier (e.g. token_type_nope)."
+  ],
+  "runs": [],
+  "conclusion": null
+}
