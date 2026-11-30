@@ -28,12 +28,12 @@ from experiments.addition.config import (
 from experiments.addition.config import (
     CLS_DESCRIPTION as ADDITION_CLS_DESCRIPTION,
 )
-from experiments.sir_yes_sir.config import (
+from experiments.successor.config import (
     AR_DESCRIPTION,
     CLS_DESCRIPTION,
-    SIR_YES_SIR_DESCRIPTION,
-    SirYesSirArConfig,
-    SirYesSirClsConfig,
+    SUCCESSOR_DESCRIPTION,
+    SuccessorArConfig,
+    SuccessorClsConfig,
 )
 from yessir.experiment import ExperimentConfig
 from yessir.tui import build_field_specs
@@ -42,9 +42,9 @@ from yessir.tui import build_field_specs
 # that imports each experiment's `run.py`, which imports torch.
 # `test_web_export.py` verifies both dicts stay in sync with `EXPERIMENTS`.
 VARIANTS: dict[str, tuple[tuple[str, str, type[ExperimentConfig]], ...]] = {
-    "sir_yes_sir": (
-        ("cls", CLS_DESCRIPTION, SirYesSirClsConfig),
-        ("ar", AR_DESCRIPTION, SirYesSirArConfig),
+    "successor": (
+        ("cls", CLS_DESCRIPTION, SuccessorClsConfig),
+        ("ar", AR_DESCRIPTION, SuccessorArConfig),
     ),
     "addition": (
         ("cls", ADDITION_CLS_DESCRIPTION, AdditionClsConfig),
@@ -64,7 +64,7 @@ VARIANTS: dict[str, tuple[tuple[str, str, type[ExperimentConfig]], ...]] = {
     ),
 }
 DESCRIPTIONS: dict[str, str] = {
-    "sir_yes_sir": SIR_YES_SIR_DESCRIPTION,
+    "successor": SUCCESSOR_DESCRIPTION,
     "addition": ADDITION_DESCRIPTION,
 }
 

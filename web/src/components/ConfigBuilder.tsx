@@ -84,10 +84,10 @@ function fieldChecks(
 }
 
 /**
- * The sir_yes_sir rules, mirroring `experiments/sir_yes_sir/config.py` (keep in sync).
+ * The successor rules, mirroring `experiments/successor/config.py` (keep in sync).
  * Cross-field rules are always listed; single-field range rules only when they fail.
  */
-function sirYesSirChecks(values: Record<string, unknown>): { checks: Check[]; summary: string } {
+function successorChecks(values: Record<string, unknown>): { checks: Check[]; summary: string } {
   const always: Check[] = [];
   const onlyIfFailing: Check[] = [];
 
@@ -166,8 +166,8 @@ function validateConfig(
   const failures = fieldChecks(fields, values, drafts);
   // Cross-field rules need every field to hold a real value first.
   if (failures.length > 0) return { valid: false, checks: failures };
-  if (expName === "sir_yes_sir") {
-    const { checks, summary } = sirYesSirChecks(values);
+  if (expName === "successor") {
+    const { checks, summary } = successorChecks(values);
     return { valid: checks.every((c) => c.ok), checks, summary };
   }
   return { valid: true, checks: [] };

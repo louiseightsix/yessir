@@ -70,7 +70,7 @@ Writing columns left-to-right from least-significant (`k = 0`) to most-significa
 
 ### Alphabets, Problem Sampling & Generalisation (`yessir.alphabet`)
 
-As in [`sir_yes_sir`](../../sir_yes_sir/spec/task.md#alphabets-yessiralphabet), alphabets are resampled per problem with `create_alphabet(symbols, *, sample_size=B, rng=rng)` so digit values must be read in context:
+As in [`successor`](../../successor/spec/task.md#alphabets-yessiralphabet), alphabets are resampled per problem with `create_alphabet(symbols, *, sample_size=B, rng=rng)` so digit values must be read in context:
 - **Random symbols**: `create_alphabet(SymbolSet.ALL, sample_size=B, rng=rng)` — `B` distinct bytes sampled in random order from the 240-byte symbol pool (`0x00`–`0xEF`).
 - **Permuted canonical symbols**: `create_alphabet(SymbolSet.DECIMAL[:B], rng=rng)` (or `HEX[:B]`) — conventional numerals shuffled into a random order per problem (redrawn if the shuffle returns the ascending order, so a permuted alphabet always differs from the canonical one; in base `B = 2` it is always `['1', '0']`), testing whether a model exposed to canonical numerals overrides a familiar symbol-order prior in favour of the prompt's alphabet.
 

@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum, unique
 
 from experiments.addition.config import AdditionClsConfig
-from experiments.sir_yes_sir.config import SirYesSirClsConfig
-from experiments.sir_yes_sir.inputs import EmbeddingMode
+from experiments.successor.config import SuccessorClsConfig
+from experiments.successor.inputs import EmbeddingMode
 from yessir.experiment import ExperimentConfig, ExperimentVariant
 from yessir.tui import ConfigEditorState, EditorOutcome
 
@@ -125,7 +125,7 @@ def test_inline_typing_commit_and_escape_cancel():
 
 
 def test_live_cross_parameter_validation_and_run_blocking():
-    state = ConfigEditorState(SirYesSirClsConfig, title="sir_yes_sir")
+    state = ConfigEditorState(SuccessorClsConfig, title="successor")
     cfg, err = state.validate()
     assert cfg is not None and err is None
 
@@ -259,7 +259,7 @@ def test_variant_switching_preserves_shared_values_and_swaps_schema():
 
     state = ConfigEditorState(
         _SmallConfig,
-        title="sir_yes_sir",
+        title="successor",
         variants=(v_a, v_b),
         initial_variant="cls",
         existing_runs_by_variant={

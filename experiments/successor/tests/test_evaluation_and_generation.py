@@ -1,0 +1,935 @@
+"""Tests for `experiments/successor/variants/*/generation.py` and `experiments/successor/variants/*/evaluation.py`."""
+
+import itertools
+from collections.abc import Sequence
+
+import pytest
+import torch
+
+from experiments.successor.inputs import EmbeddingMode, build_example
+from experiments.successor.reference import reference_step
+from experiments.successor.variants.ar.dataset import SuccessorArDataset
+from experiments.successor.variants.ar.evaluation import evaluate_ar
+from experiments.successor.variants.ar.generation import greedy_generate_ar
+from experiments.successor.variants.cls.dataset import SuccessorClsDataset
+from experiments.successor.variants.cls.evaluation import evaluate_cls
+from experiments.successor.variants.cls.generation import greedy_generate_cls
+from yessir.dataset import IGNORE_INDEX, LabelledExample
+from yessir.example import Example
+from yessir.heads import HeadType
+from yessir.model import Transformer
+from yessir.special_tokens import SpecialToken
+from yessir.training import seed_everything
+from yessir.vocab import VOCAB_SIZE, Token
+
+
+def _parse_example_input_ids(
+    seq: Sequence[Token],
+) -> tuple[tuple[Token, ...], tuple[Token, ...], tuple[Token, ...]]:
+    """Extract `(alphabet, x, output)` from a shared `successor` `input_ids` sequence."""
+    sep_indices = [i for i, tok in enumerate(seq) if tok == SpecialToken.SEP]
+    alphabet = tuple(seq[1 : sep_indices[0]])
+    x = tuple(seq[sep_indices[0] + 1 : sep_indices[1]])
+    output = tuple(seq[sep_indices[1] + 1 :])
+    return alphabet, x, output
+
+
+class _ScriptedModel:
+    """Fake model returning scripted `(o_k, flag_k)` argmax predictions per step and recording inputs."""
+
+    def __init__(self, scripted_steps: Sequence[Sequence[Token]]) -> None:
+        self._steps = [tuple(step) for step in scripted_steps]
+        self._cursor = 0
+        self.training = True
+        self.device = torch.device("cpu")
+        self.seen_examples: list[Example] = []
+
+    def eval(self) -> "_ScriptedModel":
+        self.training = False
+        return self
+
+    def __call__(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor | None = None,
+        token_type_ids: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        batch_size, seq_len = input_ids.shape
+        if lengths is None:
+            logits_o = torch.zeros(batch_size, seq_len, VOCAB_SIZE)
+            logits_f = torch.zeros(batch_size, seq_len, VOCAB_SIZE)
+            for b in range(batch_size):
+                seq = input_ids[b].tolist()
+                alphabet, x, _ = _parse_example_input_ids(seq)
+                prefix_len = 1 + len(alphabet) + 1 + len(x) + 1
+                for k in range(len(x)):
+                    o_k, flag_k = self._steps[self._cursor]
+                    self._cursor += 1
+                    logits_o[b, prefix_len - 1 + k, o_k] = 10.0
+                    logits_f[b, prefix_len - 1 + k, flag_k] = 10.0
+            return logits_o, logits_f
+
+        logits_o = torch.zeros(batch_size, VOCAB_SIZE)
+        logits_f = torch.zeros(batch_size, VOCAB_SIZE)
+
+        for b in range(batch_size):
+            n = int(lengths[b].item())
+            self.seen_examples.append(
+                Example(
+                    input_ids=tuple(input_ids[b, :n].tolist()),
+                    token_type_ids=(
+                        tuple(token_type_ids[b, :n].tolist())
+                        if token_type_ids is not None
+                        else None
+                    ),
+                    position_ids=(
+                        tuple(position_ids[b, :n].tolist())
+                        if position_ids is not None
+                        else None
+                    ),
+                )
+            )
+            o_k, flag_k = self._steps[self._cursor]
+            self._cursor += 1
+            logits_o[b, o_k] = 10.0
+            logits_f[b, flag_k] = 10.0
+
+        return logits_o, logits_f
+
+
+class _WrapBlindModel:
+    """Causal fake model that follows `reference_step` at query position `P - 1 + k`
+    except when `x_k` is the last alphabet symbol (`alphabet[-1]`) or when the prefix
+    `output[:k]` already contains a wrong symbol."""
+
+    def __init__(self) -> None:
+        self.training = True
+        self.device = torch.device("cpu")
+
+    def eval(self) -> "_WrapBlindModel":
+        self.training = False
+        return self
+
+    def __call__(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor | None = None,
+        token_type_ids: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        batch_size, seq_len = input_ids.shape
+        if lengths is None:
+            logits_o = torch.zeros(batch_size, seq_len, VOCAB_SIZE)
+            logits_f = torch.zeros(batch_size, seq_len, VOCAB_SIZE)
+            for b in range(batch_size):
+                seq = input_ids[b].tolist()
+                alphabet, x, _ = _parse_example_input_ids(seq)
+                prefix_len = 1 + len(alphabet) + 1 + len(x) + 1
+                for k in range(len(x)):
+                    o_k, flag_k = reference_step(alphabet, x, k)
+                    ref_history = tuple(
+                        reference_step(alphabet, x, j)[0] for j in range(k)
+                    )
+                    seen_history = tuple(seq[prefix_len : prefix_len + k])
+                    if x[k] == alphabet[-1] or seen_history != ref_history:
+                        o_k = alphabet[1]
+                    logits_o[b, prefix_len - 1 + k, o_k] = 10.0
+                    logits_f[b, prefix_len - 1 + k, int(flag_k)] = 10.0
+            return logits_o, logits_f
+
+        logits_o = torch.zeros(batch_size, VOCAB_SIZE)
+        logits_f = torch.zeros(batch_size, VOCAB_SIZE)
+
+        for b in range(batch_size):
+            seq = input_ids[b, : int(lengths[b].item())].tolist()
+            alphabet, x, output = _parse_example_input_ids(seq)
+            k = len(output)
+
+            o_k, flag_k = reference_step(alphabet, x, k)
+            ref_history = tuple(reference_step(alphabet, x, j)[0] for j in range(k))
+
+            # Fail whenever x_k wraps around (x_k == alphabet[-1]) or prior history is already wrong
+            if x[k] == alphabet[-1] or output != ref_history:
+                o_k = alphabet[1]
+
+            logits_o[b, o_k] = 10.0
+            logits_f[b, int(flag_k)] = 10.0
+
+        return logits_o, logits_f
+
+
+def test_greedy_generate_cls_feeds_back_models_own_generated_outputs():
+    alphabet = b"0123"
+    x = b"130"
+    # Ground-truth o_0 is '2' and o_1 is '0'; script wrong symbols '3' then '1'
+    # so the model's history diverges from the reference history.
+    scripted = [
+        (ord("3"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("1"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("1"), int(SpecialToken.FLAG_FINISHED)),
+    ]
+    model = _ScriptedModel(scripted)
+
+    steps = greedy_generate_cls(model, alphabet, x)  # ty: ignore[invalid-argument-type]
+    assert model.training is False
+    assert steps == scripted
+    assert model.seen_examples == [
+        build_example(alphabet, x, ()),
+        build_example(alphabet, x, (ord("3"),)),
+        build_example(alphabet, x, (ord("3"), ord("1"))),
+    ]
+
+
+def test_greedy_generate_cls_stops_early_on_premature_flag_finished():
+    alphabet = b"0123"
+    x = b"130"
+    scripted = [
+        (ord("2"), int(SpecialToken.FLAG_FINISHED)),
+        (ord("0"), int(SpecialToken.FLAG_CONTINUE)),
+    ]
+    model = _ScriptedModel(scripted)
+
+    steps = greedy_generate_cls(model, alphabet, x)  # ty: ignore[invalid-argument-type]
+    assert steps == [scripted[0]]
+    assert len(model.seen_examples) == 1
+
+
+def test_greedy_generate_cls_stops_at_len_x_when_flag_finished_never_emitted():
+    alphabet = b"0123"
+    x = b"13"
+    scripted = [
+        (ord("2"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("0"), int(SpecialToken.FLAG_CONTINUE)),
+    ]
+    model = _ScriptedModel(scripted)
+
+    steps = greedy_generate_cls(model, alphabet, x)  # ty: ignore[invalid-argument-type]
+    assert len(steps) == 2
+    assert steps == scripted
+
+
+def test_evaluate_cls_computes_exact_match_step_and_halt_accuracy():
+    dataset = SuccessorClsDataset(alphabet_size=4, x_length=3, seed=7)
+    # 3 problems of length L = 3:
+    # - Problem 0: all 3 steps completely right -> EM=True, steps=3/3, halt=True
+    # - Problem 1: wrong o_0 (CONTINUE), right o_1 (CONTINUE), right o_2 (wrong CONTINUE) -> EM=False, steps=2/3, halt=False
+    # - Problem 2: premature FLAG_FINISHED on step 0 (`(o_0, FLAG_FINISHED)`) -> rollout stops at k=0,
+    #   so unreached steps 1..2 score 0 (`E-3`, `E-8`) -> EM=False, steps=1/3, halt=False
+    items = list(itertools.islice(dataset, 3))
+    table: dict[tuple[tuple[int, ...], tuple[int, ...]], list[tuple[int, int]]] = {}
+    for idx, item in enumerate(items):
+        alphabet, x, _ = _parse_example_input_ids(item.example.input_ids)
+        steps = [
+            (s[0], s[1])
+            for s in item.labels
+            if isinstance(s, tuple) and s[0] != IGNORE_INDEX
+        ]
+        if idx == 0:
+            table[(alphabet, x)] = steps
+        elif idx == 1:
+            table[(alphabet, x)] = [
+                ((steps[0][0] + 1) % VOCAB_SIZE, steps[0][1]),
+                steps[1],
+                (steps[2][0], int(SpecialToken.FLAG_CONTINUE)),
+            ]
+        else:
+            table[(alphabet, x)] = [
+                (steps[0][0], int(SpecialToken.FLAG_FINISHED)),
+                steps[1],
+                steps[2],
+            ]
+
+    class _TableClsModel:
+        training = True
+        device = torch.device("cpu")
+
+        def eval(self):
+            self.training = False
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz = input_ids.size(0)
+            logits_o = torch.zeros(b_sz, VOCAB_SIZE)
+            logits_f = torch.zeros(b_sz, VOCAB_SIZE)
+            for b in range(b_sz):
+                seq = input_ids[b, : int(lengths[b].item())].tolist()
+                alphabet, x, output = _parse_example_input_ids(seq)
+                o_k, flag_k = table[(alphabet, x)][len(output)]
+                logits_o[b, o_k] = 10.0
+                logits_f[b, flag_k] = 10.0
+            return logits_o, logits_f
+
+    model = _TableClsModel()
+    m_b1 = evaluate_cls(
+        model,  # ty: ignore[invalid-argument-type]
+        items,
+        num_problems=3,
+        batch_size=1,
+    )
+    m_b2 = evaluate_cls(
+        model,  # ty: ignore[invalid-argument-type]
+        items,
+        num_problems=3,
+        batch_size=2,
+    )
+    assert model.training is False
+    assert m_b1 == m_b2
+    assert m_b2.exact_match == pytest.approx(1 / 3)
+    assert m_b2.step_accuracy == pytest.approx(6 / 9)
+    assert m_b2.halt_accuracy == pytest.approx(1 / 3)
+
+
+def test_teacher_forced_and_free_running_exact_match_agree_and_batch_size_invariance():
+    num_problems = 20
+    alphabet_size = 4
+    x_length = 3
+    seed = 123
+
+    dataset = SuccessorClsDataset(
+        alphabet_size=alphabet_size, x_length=x_length, seed=seed
+    )
+    model = _WrapBlindModel()
+
+    metrics_b1 = evaluate_cls(
+        model,  # ty: ignore[invalid-argument-type]
+        dataset,
+        num_problems=num_problems,
+        batch_size=1,
+    )
+    metrics_b7 = evaluate_cls(
+        model,  # ty: ignore[invalid-argument-type]
+        dataset,
+        num_problems=num_problems,
+        batch_size=7,
+    )
+    assert metrics_b1 == metrics_b7
+    assert 0.0 < metrics_b1.exact_match < 1.0
+    assert metrics_b1.wrap_around_accuracy == 0.0
+
+    # When no input symbol equals `alphabet[-1]`, `wrap_around_accuracy` is `None`.
+    no_wrap_ex = build_example(b"0123", b"012", b"12")
+    no_wrap_labels = ((IGNORE_INDEX, IGNORE_INDEX),) * (len(no_wrap_ex) - 3) + (
+        (ord("1"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("2"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("3"), int(SpecialToken.FLAG_FINISHED)),
+    )
+    m_no_wrap = evaluate_cls(
+        model,  # ty: ignore[invalid-argument-type]
+        [LabelledExample(example=no_wrap_ex, labels=no_wrap_labels)],
+        num_problems=1,
+    )
+    assert m_no_wrap.exact_match == 1.0
+    assert m_no_wrap.wrap_around_accuracy is None
+
+    # Run free-running `greedy_generate_cls` on the exact same `num_problems` problems
+    all_items = list(itertools.islice(dataset, num_problems))
+    free_running_em_count = 0
+    for item in all_items:
+        alphabet, x, _ = _parse_example_input_ids(item.example.input_ids)
+        expected_steps = [
+            s for s in item.labels if isinstance(s, tuple) and s[0] != IGNORE_INDEX
+        ]
+        steps = greedy_generate_cls(
+            model,  # ty: ignore[invalid-argument-type]
+            alphabet,
+            x,
+        )
+        if steps == expected_steps:
+            free_running_em_count += 1
+
+    assert free_running_em_count / num_problems == pytest.approx(metrics_b1.exact_match)
+
+
+@pytest.mark.parametrize("embedding_mode", list(EmbeddingMode))
+def test_evaluate_cls_runs_real_transformer_end_to_end(embedding_mode: EmbeddingMode):
+    seed_everything(0)
+    use_tt = embedding_mode in (
+        EmbeddingMode.TOKEN_TYPE_PE,
+        EmbeddingMode.TOKEN_TYPE_NOPE,
+    )
+    d_pos = 8 if embedding_mode == EmbeddingMode.TOKEN_TYPE_PE else 0
+    d_scratch = (0 if use_tt else 16) + (8 - d_pos)
+    model = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=use_tt,
+        d_position=d_pos,
+        d_scratch=d_scratch,
+    )
+    dataset = SuccessorClsDataset(
+        alphabet_size=4, x_length=3, embedding_mode=embedding_mode, seed=99
+    )
+    items = list(itertools.islice(dataset, 4))
+    m_b1 = evaluate_cls(model, items, num_problems=4, batch_size=1)
+    m_b3 = evaluate_cls(model, items, num_problems=4, batch_size=3)
+    assert m_b1 == m_b3
+    assert 0.0 <= m_b3.exact_match <= 1.0
+    assert 0.0 <= m_b3.step_accuracy <= 1.0
+    assert 0.0 <= m_b3.halt_accuracy <= 1.0
+
+    # Verify KV-cached `evaluate_cls` rollout matches uncached `greedy_generate_cls`.
+    from experiments.successor.variants.cls.evaluation import (
+        _rollout_cls_chunk,
+        _slice_prefix_example,
+    )
+
+    prefixes = [_slice_prefix_example(it.example, len(it.example) - 2) for it in items]
+    cached = _rollout_cls_chunk(model, prefixes, [3] * len(items), device=model.device)
+    for it, cached_steps in zip(items, cached, strict=True):
+        alphabet, x, _ = _parse_example_input_ids(it.example.input_ids)
+        uncached_steps = greedy_generate_cls(
+            model, alphabet, x, embedding_mode=embedding_mode
+        )
+        assert cached_steps == uncached_steps
+
+
+def test_evaluate_cls_validation_errors():
+    seed_everything(0)
+    model = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        d_position=8,
+        d_scratch=0,
+    )
+    dataset = SuccessorClsDataset(alphabet_size=4, x_length=2, seed=0)
+
+    with pytest.raises(ValueError, match="num_problems must be >= 1"):
+        evaluate_cls(model, dataset, num_problems=0)
+    with pytest.raises(ValueError, match="batch_size must be >= 1"):
+        evaluate_cls(model, dataset, num_problems=1, batch_size=0)
+    with pytest.raises(ValueError, match="dataset exhausted early"):
+        evaluate_cls(model, [], num_problems=1)
+
+    ex = build_example(b"01", b"0")
+    # Label length mismatch
+    with pytest.raises(ValueError, match="expected per-position labels"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex, labels=((ord("1"), int(SpecialToken.FLAG_FINISHED)),)
+                )
+            ],
+            num_problems=1,
+        )
+
+    # 1D labels instead of 2-tuple per position
+    with pytest.raises(ValueError, match="expected per-position 2-tuple labels"):
+        evaluate_cls(
+            model,
+            [LabelledExample(example=ex, labels=(IGNORE_INDEX,) * len(ex))],
+            num_problems=1,
+        )
+
+    # All positions ignored
+    with pytest.raises(ValueError, match="at least 1 non-ignored step"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex, labels=((IGNORE_INDEX, IGNORE_INDEX),) * len(ex)
+                )
+            ],
+            num_problems=1,
+        )
+
+    # Final step flag not FLAG_FINISHED
+    bad_final_labels = ((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex) - 1) + (
+        (ord("1"), int(SpecialToken.FLAG_CONTINUE)),
+    )
+    with pytest.raises(
+        ValueError, match="expected final cls step flag to be FLAG_FINISHED"
+    ):
+        evaluate_cls(
+            model,
+            [LabelledExample(example=ex, labels=bad_final_labels)],
+            num_problems=1,
+        )
+
+    # Mismatched IGNORE_INDEX within a 2-tuple step label
+    for unpaired in (
+        (ord("1"), IGNORE_INDEX),
+        (IGNORE_INDEX, int(SpecialToken.FLAG_FINISHED)),
+    ):
+        bad_pair_labels = ((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex) - 1) + (unpaired,)
+        with pytest.raises(
+            ValueError, match="must both be IGNORE_INDEX or both supervised"
+        ):
+            evaluate_cls(
+                model,
+                [LabelledExample(example=ex, labels=bad_pair_labels)],
+                num_problems=1,
+            )
+
+    lm_model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        d_position=8,
+        d_scratch=0,
+    )
+    with pytest.raises(ValueError, match="2-head ParallelClassificationHead"):
+        evaluate_cls(lm_model, dataset, num_problems=1)
+    with pytest.raises(ValueError, match="2-head ParallelClassificationHead"):
+        greedy_generate_cls(lm_model, b"01", b"0")
+
+
+class _ScriptedArModel:
+    """Fake per-position model returning scripted next-token argmax predictions."""
+
+    def __init__(self, scripted_tokens: Sequence[Token]) -> None:
+        self._tokens = list(scripted_tokens)
+        self._cursor = 0
+        self.training = True
+        self.device = torch.device("cpu")
+        self.seen_examples: list[Example] = []
+
+    def eval(self) -> "_ScriptedArModel":
+        self.training = False
+        return self
+
+    def __call__(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor | None = None,
+        token_type_ids: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        batch_size, seq_len = input_ids.shape
+        logits = torch.zeros(batch_size, seq_len, VOCAB_SIZE)
+        for b in range(batch_size):
+            n = int(lengths[b].item()) if lengths is not None else seq_len
+            self.seen_examples.append(
+                Example(
+                    input_ids=tuple(input_ids[b, :n].tolist()),
+                    token_type_ids=(
+                        tuple(token_type_ids[b, :n].tolist())
+                        if token_type_ids is not None
+                        else None
+                    ),
+                    position_ids=(
+                        tuple(position_ids[b, :n].tolist())
+                        if position_ids is not None
+                        else None
+                    ),
+                )
+            )
+            tok = self._tokens[self._cursor]
+            self._cursor += 1
+            logits[b, n - 1, tok] = 10.0
+        return logits
+
+
+def test_greedy_generate_ar_stops_on_eos_and_caps_at_len_x_plus_one():
+    alphabet = b"0123"
+    x = b"13"
+
+    # Script 2 successor symbols ('2', '0') followed by EOS
+    scripted = [ord("2"), ord("0"), int(SpecialToken.EOS)]
+    model = _ScriptedArModel(scripted)
+    output = greedy_generate_ar(
+        model,  # ty: ignore[invalid-argument-type]
+        alphabet,
+        x,
+    )
+    assert model.training is False
+    assert output == scripted
+    assert model.seen_examples == [
+        build_example(alphabet, x, (), embedding_mode=EmbeddingMode.NOPE),
+        build_example(alphabet, x, (ord("2"),), embedding_mode=EmbeddingMode.NOPE),
+        build_example(
+            alphabet, x, (ord("2"), ord("0")), embedding_mode=EmbeddingMode.NOPE
+        ),
+    ]
+
+    # Premature EOS at step 0 stops generation immediately
+    early_model = _ScriptedArModel([int(SpecialToken.EOS), ord("2")])
+    early_output = greedy_generate_ar(
+        early_model,  # ty: ignore[invalid-argument-type]
+        alphabet,
+        x,
+    )
+    assert early_output == [int(SpecialToken.EOS)]
+    assert len(early_model.seen_examples) == 1
+
+    # When EOS is never emitted, stops after L + 1 tokens
+    never_halt_model = _ScriptedArModel([ord("2"), ord("0"), ord("1"), ord("3")])
+    never_halt_output = greedy_generate_ar(
+        never_halt_model,  # ty: ignore[invalid-argument-type]
+        alphabet,
+        x,
+    )
+    assert never_halt_output == [ord("2"), ord("0"), ord("1")]
+    assert len(never_halt_model.seen_examples) == 3
+
+
+def test_evaluate_ar_metrics_and_validation():
+    seed_everything(0)
+    model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=24,
+    )
+    dataset = SuccessorArDataset(alphabet_size=4, x_length=2, seed=99)
+    real_items = list(itertools.islice(dataset, 4))
+    m_b1 = evaluate_ar(model, real_items, num_problems=4, batch_size=1)
+    m_b3 = evaluate_ar(model, real_items, num_problems=4, batch_size=3)
+    assert m_b1 == m_b3
+    assert 0.0 <= m_b3.exact_match <= 1.0
+    assert 0.0 <= m_b3.step_accuracy <= 1.0
+    assert 0.0 <= m_b3.halt_accuracy <= 1.0
+
+    # Verify KV-cached `evaluate_ar` rollout matches uncached `greedy_generate_ar`.
+    from experiments.successor.variants.ar.evaluation import (
+        _rollout_ar_chunk,
+        _slice_prefix_example,
+    )
+
+    prefixes = [
+        _slice_prefix_example(it.example, len(it.example) - 2) for it in real_items
+    ]
+    cached = _rollout_ar_chunk(
+        model, prefixes, [3] * len(real_items), device=model.device
+    )
+    for it, cached_tokens in zip(real_items, cached, strict=True):
+        alphabet, x, _ = _parse_example_input_ids(it.example.input_ids)
+        uncached_tokens = greedy_generate_ar(model, alphabet, x)
+        assert cached_tokens == uncached_tokens
+
+    # Verify exact_match, step_accuracy (per L step), and halt_accuracy (per problem)
+    # across 3 problems of L = 2 (targets of length L + 1 = 3):
+    # - Problem 0: perfect [o_0, o_1, EOS] -> EM=True, steps=2/2, halt=True
+    # - Problem 1: [o_0, wrong_non_eos, wrong_non_eos] -> EM=False, steps=1/2, halt=False
+    # - Problem 2: premature [EOS, o_1, EOS] -> stops at k=0 (`E-3`) -> EM=False, steps=0/2, halt=False
+    items = list(itertools.islice(dataset, 3))
+    ar_table: dict[tuple[tuple[int, ...], tuple[int, ...]], list[int]] = {}
+    for idx, item in enumerate(items):
+        alphabet, x, _ = _parse_example_input_ids(item.example.input_ids)
+        t = [tok for tok in item.labels if isinstance(tok, int) and tok != IGNORE_INDEX]
+        if idx == 0:
+            ar_table[(alphabet, x)] = t
+        elif idx == 1:
+            ar_table[(alphabet, x)] = [t[0], (t[1] + 1) % 4, ord("0")]
+        else:
+            ar_table[(alphabet, x)] = [
+                int(SpecialToken.EOS),
+                t[1],
+                int(SpecialToken.EOS),
+            ]
+
+    class _BatchArModel:
+        training = True
+        device = torch.device("cpu")
+
+        def eval(self):
+            self.training = False
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz, seq_len = input_ids.shape
+            logits = torch.zeros(b_sz, seq_len, VOCAB_SIZE)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                alphabet, x, output = _parse_example_input_ids(
+                    input_ids[b, :n].tolist()
+                )
+                tok = ar_table[(alphabet, x)][len(output)]
+                logits[b, n - 1, tok] = 10.0
+            return logits
+
+    custom_b1 = evaluate_ar(
+        _BatchArModel(),  # ty: ignore[invalid-argument-type]
+        items,
+        num_problems=3,
+        batch_size=1,
+    )
+    custom_b2 = evaluate_ar(
+        _BatchArModel(),  # ty: ignore[invalid-argument-type]
+        items,
+        num_problems=3,
+        batch_size=2,
+    )
+    assert custom_b1 == custom_b2
+    assert custom_b2.exact_match == pytest.approx(1 / 3)
+    assert custom_b2.step_accuracy == pytest.approx(3 / 6)
+    assert custom_b2.halt_accuracy == pytest.approx(1 / 3)
+
+    # Verify `wrap_around_accuracy` in `evaluate_ar`: two wrap-around steps (`'3' -> '0'`),
+    # one solved and one missed after premature EOS on problem 1.
+    wrap_p0_ex = build_example(b"0123", b"31", b"02")
+    wrap_p0 = LabelledExample(
+        example=wrap_p0_ex,
+        labels=(IGNORE_INDEX,) * (len(wrap_p0_ex) - 3)
+        + (ord("0"), ord("2"), int(SpecialToken.EOS)),
+    )
+    wrap_p1_ex = build_example(b"0123", b"13", b"20")
+    wrap_p1 = LabelledExample(
+        example=wrap_p1_ex,
+        labels=(IGNORE_INDEX,) * (len(wrap_p1_ex) - 3)
+        + (ord("2"), ord("0"), int(SpecialToken.EOS)),
+    )
+    ar_table[(tuple(b"0123"), tuple(b"31"))] = [
+        ord("0"),
+        ord("2"),
+        int(SpecialToken.EOS),
+    ]
+    ar_table[(tuple(b"0123"), tuple(b"13"))] = [
+        int(SpecialToken.EOS),
+        ord("0"),
+        int(SpecialToken.EOS),
+    ]
+    m_ar_wrap = evaluate_ar(
+        _BatchArModel(),  # ty: ignore[invalid-argument-type]
+        [wrap_p0, wrap_p1],
+        num_problems=2,
+        batch_size=2,
+    )
+    assert m_ar_wrap.wrap_around_accuracy == pytest.approx(0.5)
+
+    with pytest.raises(ValueError, match="num_problems must be >= 1"):
+        evaluate_ar(model, dataset, num_problems=0)
+    with pytest.raises(ValueError, match="batch_size must be >= 1"):
+        evaluate_ar(model, dataset, num_problems=1, batch_size=0)
+    with pytest.raises(ValueError, match="dataset exhausted early"):
+        evaluate_ar(model, [], num_problems=1)
+
+    # `_validate_ar_item` error branches + wrong head type rejection
+    ex_ar = build_example(b"01", b"01", b"1", embedding_mode=EmbeddingMode.NOPE)
+    with pytest.raises(ValueError, match="expected per-position labels"):
+        evaluate_ar(
+            model,
+            [LabelledExample(example=ex_ar, labels=(ord("1"), int(SpecialToken.EOS)))],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="expected non-ignored AR target length >= 2"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar) - 1)
+                    + (int(SpecialToken.EOS),),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="expected final AR target token to be EOS"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar) - 2) + (ord("1"), ord("0")),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="unexpected EOS at non-final target step"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar) - 2)
+                    + (int(SpecialToken.EOS), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+
+    cls_model = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=24,
+    )
+    with pytest.raises(ValueError, match="SubspaceLMHead"):
+        evaluate_ar(cls_model, dataset, num_problems=1)
+    with pytest.raises(ValueError, match="SubspaceLMHead"):
+        greedy_generate_ar(cls_model, b"01", b"0")
+
+    # Mixed-length `ar` items (`L = 1, 2, 4`) collated in a single batch match `batch_size=1`
+    mixed_ar = [
+        next(iter(SuccessorArDataset(alphabet_size=3, x_length=1, seed=1))),
+        next(iter(SuccessorArDataset(alphabet_size=4, x_length=2, seed=2))),
+        next(iter(SuccessorArDataset(alphabet_size=5, x_length=4, seed=3))),
+    ]
+    assert evaluate_ar(model, mixed_ar, num_problems=3, batch_size=1) == evaluate_ar(
+        model, mixed_ar, num_problems=3, batch_size=3
+    )
+
+
+@pytest.mark.parametrize("embedding_mode", list(EmbeddingMode))
+def test_partially_trained_cls_transformer_exact_match_matches_rollout(
+    embedding_mode: EmbeddingMode,
+):
+    from yessir.alphabet import SymbolSet
+    from yessir.training import train
+
+    seed_everything(7)
+    symbols = SymbolSet.DECIMAL[:3]
+    use_tt = embedding_mode != EmbeddingMode.NOPE
+    d_pos = 8 if embedding_mode == EmbeddingMode.TOKEN_TYPE_PE else 0
+    model = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=2,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=use_tt,
+        d_position=d_pos,
+        d_scratch=8,
+    )
+    train(
+        model,
+        SuccessorClsDataset(
+            alphabet_size=3,
+            x_length=2,
+            symbols=symbols,
+            embedding_mode=embedding_mode,
+            seed=7,
+        ),
+        max_steps=35,
+        batch_size=8,
+        lr=2e-3,
+    )
+    eval_items = list(
+        itertools.islice(
+            SuccessorClsDataset(
+                alphabet_size=3,
+                x_length=2,
+                symbols=symbols,
+                embedding_mode=embedding_mode,
+                seed=99,
+            ),
+            40,
+        )
+    )
+    metrics = evaluate_cls(model, eval_items, num_problems=40, batch_size=7)
+    assert 0.0 < metrics.exact_match < 1.0
+    assert metrics == evaluate_cls(model, eval_items, num_problems=40, batch_size=1)
+
+    from experiments.successor.variants.cls.evaluation import (
+        _rollout_cls_chunk,
+        _slice_prefix_example,
+        _validate_cls_item,
+    )
+
+    rollout_matches = 0
+    for start in range(0, len(eval_items), 7):
+        chunk = eval_items[start : start + 7]
+        targets = [_validate_cls_item(it) for it in chunk]
+        prefixes = [
+            _slice_prefix_example(it.example, len(it.example) - len(tgt) + 1)
+            for it, tgt in zip(chunk, targets, strict=True)
+        ]
+        batched_rollouts = _rollout_cls_chunk(
+            model,
+            prefixes,
+            [len(tgt) for tgt in targets],
+            device=model.device,
+        )
+        for item, expected, batched in zip(
+            chunk, targets, batched_rollouts, strict=True
+        ):
+            alphabet, x, _ = _parse_example_input_ids(item.example.input_ids)
+            single_rollout = greedy_generate_cls(
+                model, alphabet, x, embedding_mode=embedding_mode
+            )
+            assert batched == single_rollout
+            single_metrics = evaluate_cls(model, [item], num_problems=1, batch_size=1)
+            is_match = single_rollout == expected
+            assert single_metrics.exact_match == (1.0 if is_match else 0.0)
+            if is_match:
+                rollout_matches += 1
+    assert rollout_matches / len(eval_items) == pytest.approx(metrics.exact_match)
+
+
+def test_partially_trained_ar_transformer_exact_match_matches_rollout():
+    from yessir.alphabet import SymbolSet
+    from yessir.training import train
+
+    seed_everything(7)
+    symbols = SymbolSet.DECIMAL[:3]
+    model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=2,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=16,
+    )
+    train(
+        model,
+        SuccessorArDataset(alphabet_size=3, x_length=2, symbols=symbols, seed=7),
+        max_steps=45,
+        batch_size=8,
+        lr=2e-3,
+    )
+    eval_items = list(
+        itertools.islice(
+            SuccessorArDataset(alphabet_size=3, x_length=2, symbols=symbols, seed=99),
+            40,
+        )
+    )
+    metrics = evaluate_ar(model, eval_items, num_problems=40, batch_size=7)
+    assert 0.0 < metrics.exact_match < 1.0
+    assert metrics == evaluate_ar(model, eval_items, num_problems=40, batch_size=1)
+
+    from experiments.successor.variants.ar.evaluation import (
+        _rollout_ar_chunk,
+        _validate_ar_item,
+    )
+    from experiments.successor.variants.ar.evaluation import (
+        _slice_prefix_example as _slice_ar_prefix,
+    )
+
+    rollout_matches = 0
+    for start in range(0, len(eval_items), 7):
+        chunk = eval_items[start : start + 7]
+        targets = [_validate_ar_item(it) for it in chunk]
+        prefixes = [
+            _slice_ar_prefix(it.example, len(it.example) - len(tgt) + 1)
+            for it, tgt in zip(chunk, targets, strict=True)
+        ]
+        batched_rollouts = _rollout_ar_chunk(
+            model,
+            prefixes,
+            [len(tgt) for tgt in targets],
+            device=model.device,
+        )
+        for item, expected, batched in zip(
+            chunk, targets, batched_rollouts, strict=True
+        ):
+            alphabet, x, _ = _parse_example_input_ids(item.example.input_ids)
+            single_rollout = greedy_generate_ar(model, alphabet, x)
+            assert batched == single_rollout
+            single_metrics = evaluate_ar(model, [item], num_problems=1, batch_size=1)
+            is_match = single_rollout == expected
+            assert single_metrics.exact_match == (1.0 if is_match else 0.0)
+            if is_match:
+                rollout_matches += 1
+    assert rollout_matches / len(eval_items) == pytest.approx(metrics.exact_match)

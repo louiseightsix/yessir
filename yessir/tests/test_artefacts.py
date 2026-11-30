@@ -78,12 +78,12 @@ def test_default_run_dir_layout(tmp_path: Path):
         dirty=False,
     )
     run_dir = default_run_dir(
-        "sir_yes_sir",
+        "successor",
         results_root=tmp_path,
         git_info=fake_git,
         rng=random.Random(7),
     )
-    assert run_dir.parent == tmp_path / "sir_yes_sir"
+    assert run_dir.parent == tmp_path / "successor"
     assert run_dir.name.startswith("2026-11-12-abcdef0-")
 
 
@@ -99,7 +99,7 @@ def test_config_and_eval_writers(tmp_path: Path):
 
     cfg_path = write_config_json(
         run_dir,
-        experiment_name="sir_yes_sir",
+        experiment_name="successor",
         variant_name="cls",
         config=cfg,
         device="mps",
@@ -110,7 +110,7 @@ def test_config_and_eval_writers(tmp_path: Path):
     assert cfg_path == run_dir / "config.json"
     cfg_payload = json.loads(cfg_path.read_text())
     assert cfg_payload == {
-        "experiment": "sir_yes_sir",
+        "experiment": "successor",
         "variant": "cls",
         "device": "mps",
         "dtype": "float32",
@@ -140,27 +140,27 @@ def test_config_and_eval_writers(tmp_path: Path):
 
 def test_load_existing_run_configs(tmp_path: Path):
     # Empty or non-existent experiment directory returns [].
-    assert load_existing_run_configs("sir_yes_sir", results_root=tmp_path) == []
+    assert load_existing_run_configs("successor", results_root=tmp_path) == []
 
-    exp_dir = tmp_path / "sir_yes_sir"
+    exp_dir = tmp_path / "successor"
     cfg1 = _SampleConfig(steps=10, lr=1e-3)
     cfg2 = _SampleConfig(steps=20, lr=2e-3)
     write_config_json(
         exp_dir / "2026-11-12-953e4d9-amber-falcon",
-        experiment_name="sir_yes_sir",
+        experiment_name="successor",
         variant_name="cls",
         config=cfg1,
         device="cpu",
     )
     write_config_json(
         exp_dir / "2026-11-12-953e4d9-quiet-otter",
-        experiment_name="sir_yes_sir",
+        experiment_name="successor",
         variant_name="ar",
         config=cfg2,
         device="cpu",
     )
 
-    loaded_all = load_existing_run_configs("sir_yes_sir", results_root=tmp_path)
+    loaded_all = load_existing_run_configs("successor", results_root=tmp_path)
     assert loaded_all == [
         ("2026-11-12-953e4d9-amber-falcon", {"steps": 10, "lr": 1e-3}),
         ("2026-11-12-953e4d9-quiet-otter", {"steps": 20, "lr": 2e-3}),
@@ -168,13 +168,13 @@ def test_load_existing_run_configs(tmp_path: Path):
 
     # Filtering by variant_name only returns runs of that variant.
     loaded_cls = load_existing_run_configs(
-        "sir_yes_sir", variant_name="cls", results_root=tmp_path
+        "successor", variant_name="cls", results_root=tmp_path
     )
     assert loaded_cls == [
         ("2026-11-12-953e4d9-amber-falcon", {"steps": 10, "lr": 1e-3}),
     ]
     loaded_ar = load_existing_run_configs(
-        "sir_yes_sir", variant_name="ar", results_root=tmp_path
+        "successor", variant_name="ar", results_root=tmp_path
     )
     assert loaded_ar == [
         ("2026-11-12-953e4d9-quiet-otter", {"steps": 20, "lr": 2e-3}),
@@ -218,7 +218,7 @@ def test_study_with_runs_and_many_to_many_reuse(tmp_path: Path):
         title="Token-type embedding ablation",
         status=StudyStatus.CONCLUDED,
         kind=StudyKind.ABLATION,
-        question="Does disabling use_token_type hurt exact match on sir_yes_sir?",
+        question="Does disabling use_token_type hurt exact match on successor?",
         runs=[
             StudyRun(run_name=baseline_run, label="baseline (use_token_type=true)"),
             StudyRun(run_name=ablated_run, label="ablated (use_token_type=false)"),
@@ -237,11 +237,11 @@ def test_study_with_runs_and_many_to_many_reuse(tmp_path: Path):
     )
 
     write_study_json(
-        "sir_yes_sir", "token-type-ablation", ablation_study, studies_root=tmp_path
+        "successor", "token-type-ablation", ablation_study, studies_root=tmp_path
     )
-    write_study_json("sir_yes_sir", "lr-sweep", sweep_study, studies_root=tmp_path)
+    write_study_json("successor", "lr-sweep", sweep_study, studies_root=tmp_path)
 
-    loaded = load_studies("sir_yes_sir", studies_root=tmp_path)
+    loaded = load_studies("successor", studies_root=tmp_path)
     assert loaded == [
         ("lr-sweep", sweep_study),
         ("token-type-ablation", ablation_study),
@@ -257,7 +257,7 @@ def test_study_validation_errors(tmp_path: Path):
         StudyRun(run_name="")
     with pytest.raises(ValueError, match="study slug"):
         write_study_json(
-            "sir_yes_sir",
+            "successor",
             "../bad-slug",
             Study(title="Valid title"),
             studies_root=tmp_path,

@@ -23,11 +23,11 @@ from experiments.addition.config import (
 from experiments.addition.config import (
     CLS_DESCRIPTION as ADDITION_CLS_DESCRIPTION,
 )
-from experiments.sir_yes_sir.config import (
+from experiments.successor.config import (
     AR_DESCRIPTION,
     CLS_DESCRIPTION,
-    SirYesSirClsConfig,
-    SirYesSirConfig,
+    SuccessorClsConfig,
+    SuccessorConfig,
 )
 from experiments.web_export import DESCRIPTIONS, VARIANTS
 from yessir.tui import build_field_specs
@@ -47,23 +47,23 @@ def test_web_export_prints_schemas_with_stdlib_only():
     )
     payload = json.loads(result.stdout)
     assert payload == {
-        "sir_yes_sir": {
-            "description": DESCRIPTIONS["sir_yes_sir"],
+        "successor": {
+            "description": DESCRIPTIONS["successor"],
             "variants": [
                 {
                     "name": "cls",
                     "description": CLS_DESCRIPTION,
-                    "default_config": SirYesSirClsConfig().to_dict(),
+                    "default_config": SuccessorClsConfig().to_dict(),
                     "fields": [
-                        spec.to_dict() for spec in build_field_specs(SirYesSirClsConfig)
+                        spec.to_dict() for spec in build_field_specs(SuccessorClsConfig)
                     ],
                 },
                 {
                     "name": "ar",
                     "description": AR_DESCRIPTION,
-                    "default_config": SirYesSirConfig().to_dict(),
+                    "default_config": SuccessorConfig().to_dict(),
                     "fields": [
-                        spec.to_dict() for spec in build_field_specs(SirYesSirConfig)
+                        spec.to_dict() for spec in build_field_specs(SuccessorConfig)
                     ],
                 },
             ],
