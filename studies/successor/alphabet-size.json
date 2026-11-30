@@ -2,10 +2,11 @@
   "title": "Impact of alphabet size",
   "status": "draft",
   "kind": "sweep",
-  "question": "How do convergence speed, step accuracy, and wrap-around accuracy scale as the in-context alphabet size (B) grows?",
+  "question": "How do optimiser steps to convergence, step accuracy, and wrap-around accuracy scale as the in-context alphabet size B grows?",
   "notes": [
-    "Hold symbol_pool_size fixed across the entire sweep (>= max B tested) so only alphabet_size varies; a smaller fixed pool (e.g. symbol_pool_size = 32) speeds up convergence compared to the full 240-byte pool without confounding pool size with B.",
-    "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3."
+    "Hold symbol_pool_size fixed across the sweep (>= max B tested, with symbol_set = all and resample_alphabet = true) so pool size is not confounded with B; a moderate fixed pool (e.g. symbol_pool_size = 32) speeds up convergence compared to the full 240-byte pool, while prompt length P = B + L + 3 still grows with B (increasing compute per optimiser step).",
+    "At default offset n = 1, only 1 / B of steps wrap around: an interior-only circuit already achieves 1 - 1 / B step_accuracy with 0% wrap_around_accuracy, boundary gradients dilute as 1 / B, and large B requires increasing num_eval_problems so wrap_around_accuracy has enough events.",
+    "At B = 2, [a, b] and [b, a] define the same cyclic swap (testing unordered partner lookup from the pool rather than order-sensitive lookup, which starts at B = 3), and small B with small L has substantial train/eval overlap."
   ],
   "runs": [],
   "conclusion": null
