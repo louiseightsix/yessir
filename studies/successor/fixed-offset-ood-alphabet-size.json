@@ -1,5 +1,5 @@
 {
-  "title": "Fixed +n offset with unseen alphabet lengths (ood_base)",
+  "title": "Fixed +n offset with unseen alphabet sizes",
   "status": "draft",
   "kind": "sweep",
   "question": "With a fixed cyclic offset +n trained across several alphabet sizes, can a transformer generalise zero-shot to unseen alphabet sizes by learning boundary-relative wrap-around rather than hardcoding slot positions?",
