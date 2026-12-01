@@ -8,11 +8,12 @@ from typing import Literal
 from experiments.successor.inputs import (
     EmbeddingMode,
     OffsetSpec,
+    OutputCorruptionType,
     parse_alphabet_sizes_csv,
     parse_offsets_csv,
     parse_offsets_spec,
 )
-from yessir.alphabet import SymbolSetName
+from yessir.alphabet import SymbolSet, SymbolSetName
 from yessir.defaults import (
     DEFAULT_LR,
     DEFAULT_MAX_GRAD_NORM,
@@ -90,6 +91,13 @@ class SuccessorConfig(ExperimentConfig):
         default=None, metadata={"domain": "int in 2..len(symbol_set) or None"}
     )
     resample_alphabet: bool = True
+    output_corruption_rate: float = field(
+        default=0.0,
+        metadata={"domain": "float in 0.0..1.0", "step": 0.1, "min": 0.0, "max": 1.0},
+    )
+    output_corruption_type: OutputCorruptionType = (
+        OutputCorruptionType.WRONG_IN_ALPHABET
+    )
 
     # Model architecture
     n_layers: int = field(default=6, metadata={"domain": "int >= 1"})
@@ -272,6 +280,37 @@ class SuccessorConfig(ExperimentConfig):
 
         if self.x_length < 1:
             raise ValueError(f"x_length must be >= 1, got {self.x_length}")
+
+        object.__setattr__(
+            self,
+            "output_corruption_type",
+            OutputCorruptionType(self.output_corruption_type),
+        )
+        if not math.isfinite(self.output_corruption_rate) or not (
+            0.0 <= self.output_corruption_rate <= 1.0
+        ):
+            raise ValueError(
+                f"output_corruption_rate must be in 0.0..1.0 and finite, got {self.output_corruption_rate}"
+            )
+        if self.output_corruption_rate == 0.0:
+            if self.output_corruption_type != OutputCorruptionType.WRONG_IN_ALPHABET:
+                raise ValueError(
+                    "output_corruption_type is unused when output_corruption_rate == 0.0; "
+                    f"leave output_corruption_type='wrong_in_alphabet', got {self.output_corruption_type.value!r}"
+                )
+        else:
+            if self.x_length < 2:
+                raise ValueError(
+                    f"x_length must be >= 2 when output_corruption_rate > 0, got {self.x_length}"
+                )
+            if (
+                self.output_corruption_type == OutputCorruptionType.OUT_OF_ALPHABET
+                and max(train_sizes) >= len(SymbolSet.ALL)
+            ):
+                raise ValueError(
+                    f"output_corruption_type='out_of_alphabet' requires all training alphabet sizes "
+                    f"< {len(SymbolSet.ALL)}, got max {max(train_sizes)}"
+                )
 
         if self.d_scratch < 0:
             raise ValueError(f"d_scratch must be >= 0, got {self.d_scratch}")

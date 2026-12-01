@@ -1,8 +1,12 @@
 """Parallel classification label construction (`build_cls_labelled_example`, `build_cls_step_labelled_example`) for the `cls` variant of `successor`."""
 
+import random
+
 from experiments.successor.inputs import (
     EmbeddingMode,
+    OutputCorruptionType,
     build_example,
+    corrupt_output_tokens,
     validate_problem,
 )
 from experiments.successor.reference import reference_step
@@ -17,6 +21,9 @@ def build_cls_labelled_example(
     offset: int = 1,
     include_offset: bool = False,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    output_corruption_rate: float = 0.0,
+    output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    rng: random.Random | None = None,
 ) -> LabelledExample:
     """Build a single-pass teacher-forced `LabelledExample` for `(alphabet, x, offset)`.
 
@@ -25,7 +32,10 @@ def build_cls_labelled_example(
     `steps = ((o_0, flag_0), ..., (o_{L-1}, flag_{L-1}))`
     (`experiments/successor/spec/variants/cls.md` §2):
     - `example` is `build_example(alphabet, x, output=(o_0, ..., o_{L-2}), offset=...)`
-      (length `P + L - 1`).
+      (length `P + L - 1`). When `output_corruption_rate > 0`, each token in
+      `(o_0, ..., o_{L-2})` in `example.input_ids` is independently corrupted
+      according to `output_corruption_type`, leaving `token_type_ids`,
+      `position_ids`, and `labels` unchanged.
     - `labels` has `((IGNORE_INDEX, IGNORE_INDEX),) * (P - 1) + steps` (length
       `P + L - 1`), so `ParallelClassificationHead` (`lengths=None`) +
       `parallel_classification_cross_entropy` supervise `heads[0..1]` at every
@@ -42,11 +52,23 @@ def build_cls_labelled_example(
             for k in range(len(x_tokens))
         )
     )
-    output = tuple(o_k for o_k, _ in steps[:-1])
+    clean_output = tuple(o_k for o_k, _ in steps[:-1])
+    if output_corruption_rate > 0.0:
+        if rng is None:
+            raise ValueError("rng must be provided when output_corruption_rate > 0")
+        input_output = corrupt_output_tokens(
+            clean_output,
+            alphabet_tokens,
+            corruption_type=output_corruption_type,
+            rate=output_corruption_rate,
+            rng=rng,
+        )
+    else:
+        input_output = clean_output
     example = build_example(
         alphabet_tokens,
         x_tokens,
-        output=output,
+        output=input_output,
         offset=offset if include_offset else None,
         embedding_mode=embedding_mode,
     )
@@ -62,24 +84,42 @@ def build_cls_step_labelled_example(
     offset: int = 1,
     include_offset: bool = False,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    output_corruption_rate: float = 0.0,
+    output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    rng: random.Random | None = None,
 ) -> LabelledExample:
     """Build a single-step `LabelledExample` for step `k` (`0 <= k < len(x)`).
 
     Used by the `random_step` supervision mode
     (`studies/successor/within-batch-diversity.json`):
     - `example` is `build_example(alphabet, x, output=(o_0, ..., o_{k-1}), offset=...)`
-      (ending at the step-`k` query token at index `lengths - 1`).
+      (ending at the step-`k` query token at index `lengths - 1`). When
+      `output_corruption_rate > 0`, each token in `(o_0, ..., o_{k-1})` in
+      `example.input_ids` is independently corrupted, leaving `token_type_ids`,
+      `position_ids`, and `labels` unchanged.
     - `labels` is the 1D per-head tuple `(o_k, int(flag_k))`.
     """
     alphabet_tokens, x_tokens = validate_problem(alphabet, x)
     o_k, flag_k = reference_step(alphabet_tokens, x_tokens, k, offset=offset)
-    output = tuple(
+    clean_output = tuple(
         reference_step(alphabet_tokens, x_tokens, j, offset=offset)[0] for j in range(k)
     )
+    if output_corruption_rate > 0.0:
+        if rng is None:
+            raise ValueError("rng must be provided when output_corruption_rate > 0")
+        input_output = corrupt_output_tokens(
+            clean_output,
+            alphabet_tokens,
+            corruption_type=output_corruption_type,
+            rate=output_corruption_rate,
+            rng=rng,
+        )
+    else:
+        input_output = clean_output
     example = build_example(
         alphabet_tokens,
         x_tokens,
-        output=output,
+        output=input_output,
         offset=offset if include_offset else None,
         embedding_mode=embedding_mode,
     )

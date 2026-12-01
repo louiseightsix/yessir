@@ -1,9 +1,36 @@
-"""Shared evaluation metrics (`EvalMetrics`, `MetricAccumulator`) and prompt-prefix helpers (`parse_prompt_prefix`, `resolve_problem_offset`) for `successor`."""
+"""Shared evaluation metrics (`EvalMetrics`, `OutputCorruptionEvalMetrics`, `MetricAccumulator`) and prompt-prefix helpers (`parse_prompt_prefix`, `resolve_problem_offset`) for `successor`."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from yessir.special_tokens import SpecialToken
+
+
+@dataclass(frozen=True)
+class OutputCorruptionEvalMetrics:
+    """Step-`k` accuracy metrics for the forced-prefix output-corruption probe (`experiments/successor/spec/task.md` §2).
+
+    Attributes:
+        step_accuracy: Fraction of evaluated problems where the model predicts
+            `o_k` directly at query index `P - 1 + k` without premature halting.
+        wrap_around_accuracy: Fraction of wrap-around step-`k` problems
+            (`rank(x_k) + n >= B`) where the model predicts `o_k`, or `None` if
+            no evaluated problem wraps around at step `k`.
+        flag_accuracy: Fraction of evaluated problems where `cls`'s halting head
+            (`heads[1]`) predicts `flag_k` at step `k`, or `None` in `ar`.
+    """
+
+    step_accuracy: float
+    wrap_around_accuracy: float | None = None
+    flag_accuracy: float | None = None
+
+    def to_dict(self) -> dict[str, float | None]:
+        """Serialise probe metrics to a JSON-compatible dictionary."""
+        return {
+            "step_accuracy": self.step_accuracy,
+            "wrap_around_accuracy": self.wrap_around_accuracy,
+            "flag_accuracy": self.flag_accuracy,
+        }
 
 
 @dataclass(frozen=True)

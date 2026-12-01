@@ -5,7 +5,7 @@ import itertools
 import pytest
 
 from experiments.successor.config import ClsSupervision
-from experiments.successor.inputs import EmbeddingMode, TokenType
+from experiments.successor.inputs import EmbeddingMode, OutputCorruptionType, TokenType
 from experiments.successor.reference import reference_step
 from experiments.successor.variants.ar.dataset import (
     SuccessorArDataset,
@@ -357,6 +357,107 @@ def test_datasets_multi_alphabet_size_offsets_and_padding_collation(
             "2",
             "--seed",
             "3",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
+
+
+def test_datasets_output_corruption_preserves_problems_and_labels(
+    capsys: pytest.CaptureFixture[str],
+):
+    prefix_len = 1 + 4 + 1 + 3 + 1
+    ar_clean = list(
+        itertools.islice(SuccessorArDataset(alphabet_size=4, x_length=3, seed=31), 5)
+    )
+    ar_sep = list(
+        itertools.islice(
+            SuccessorArDataset(
+                alphabet_size=4,
+                x_length=3,
+                output_corruption_rate=1.0,
+                output_corruption_type=OutputCorruptionType.SEP,
+                seed=31,
+            ),
+            5,
+        )
+    )
+    for clean_item, sep_item in zip(ar_clean, ar_sep, strict=True):
+        assert clean_item.labels == sep_item.labels
+        assert (
+            clean_item.example.input_ids[:prefix_len]
+            == sep_item.example.input_ids[:prefix_len]
+        )
+        assert sep_item.example.input_ids[prefix_len:] == (int(SpecialToken.SEP),) * 3
+
+    for supervision in (ClsSupervision.SINGLE_PASS, ClsSupervision.RANDOM_STEP):
+        cls_clean = list(
+            itertools.islice(
+                SuccessorClsDataset(
+                    alphabet_size=4,
+                    x_length=3,
+                    supervision=supervision,
+                    seed=31,
+                ),
+                8,
+            )
+        )
+        cls_sep = list(
+            itertools.islice(
+                SuccessorClsDataset(
+                    alphabet_size=4,
+                    x_length=3,
+                    supervision=supervision,
+                    output_corruption_rate=1.0,
+                    output_corruption_type=OutputCorruptionType.SEP,
+                    seed=31,
+                ),
+                8,
+            )
+        )
+        for clean_item, sep_item in zip(cls_clean, cls_sep, strict=True):
+            assert clean_item.labels == sep_item.labels
+            assert clean_item.example.token_type_ids == sep_item.example.token_type_ids
+            assert clean_item.example.position_ids == sep_item.example.position_ids
+            assert (
+                clean_item.example.input_ids[:prefix_len]
+                == sep_item.example.input_ids[:prefix_len]
+            )
+            out_len = len(sep_item.example) - prefix_len
+            assert (
+                sep_item.example.input_ids[prefix_len:]
+                == (int(SpecialToken.SEP),) * out_len
+            )
+
+    # Dataset validation mirrors config rules.
+    with pytest.raises(ValueError, match="x_length must be >= 2"):
+        SuccessorArDataset(x_length=1, output_corruption_rate=0.5)
+    with pytest.raises(ValueError, match="requires all alphabet sizes < 240"):
+        SuccessorClsDataset(
+            alphabet_size=240,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
+
+    # CLI flags work end to end.
+    main(
+        [
+            "-n",
+            "1",
+            "--output-corruption-rate",
+            "1.0",
+            "--output-corruption-type",
+            "sep",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
+    ar_main(
+        [
+            "-n",
+            "1",
+            "--output-corruption-rate",
+            "1.0",
+            "--output-corruption-type",
+            "out_of_alphabet",
         ]
     )
     assert "Example 0:" in capsys.readouterr().out

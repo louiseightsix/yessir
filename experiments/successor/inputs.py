@@ -1,6 +1,7 @@
-"""Shared model input primitives (`TokenType`, `EmbeddingMode`, `SuccessorProblem`, `validate_problem`, `parse_alphabet_sizes_csv`, `parse_offsets_csv`, `parse_offsets_spec`, `resolve_offsets_for_alphabet_size`, `sections_to_example`, `build_example`, `resolve_symbol_pool`, `iter_problems`, `add_common_dataset_args`) for `successor`."""
+"""Shared model input primitives (`TokenType`, `EmbeddingMode`, `OutputCorruptionType`, `SuccessorProblem`, `validate_problem`, `parse_alphabet_sizes_csv`, `parse_offsets_csv`, `parse_offsets_spec`, `resolve_offsets_for_alphabet_size`, `corrupt_output_token`, `corrupt_output_tokens`, `sections_to_example`, `build_example`, `resolve_symbol_pool`, `iter_problems`, `add_common_dataset_args`) for `successor`."""
 
 import argparse
+import math
 import random
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -13,6 +14,18 @@ from yessir.special_tokens import SpecialToken
 from yessir.vocab import TokenSequence
 
 OffsetSpec = tuple[int, ...] | Literal["all", "nonzero"]
+_ALL_SYMBOLS: tuple[int, ...] = tuple(SymbolSet.ALL)
+
+
+@unique
+class OutputCorruptionType(StrEnum):
+    """Replacement strategy for output-token corruption (`experiments/successor/spec/task.md` §2)."""
+
+    WRONG_IN_ALPHABET = "wrong_in_alphabet"  # Uniform symbol from alphabet \ {o_j}
+    OUT_OF_ALPHABET = (
+        "out_of_alphabet"  # Uniform symbol byte from SymbolSet.ALL \ alphabet
+    )
+    SEP = "sep"  # SpecialToken.SEP
 
 
 @unique
@@ -160,6 +173,84 @@ def resolve_offsets_for_alphabet_size(
             f"offsets must not contain duplicates, got {tuple(resolved)!r}"
         )
     return tuple(resolved)
+
+
+def corrupt_output_token(
+    token: int,
+    alphabet: Sequence[int],
+    corruption_type: OutputCorruptionType,
+    rng: random.Random,
+) -> int:
+    """Sample a single corrupted replacement byte for `token` under `corruption_type`."""
+    kind = OutputCorruptionType(corruption_type)
+    if kind == OutputCorruptionType.SEP:
+        return int(SpecialToken.SEP)
+    if kind == OutputCorruptionType.WRONG_IN_ALPHABET:
+        candidates = [sym for sym in alphabet if sym != token]
+        if not candidates:
+            raise ValueError(
+                f"wrong_in_alphabet corruption requires at least 2 distinct symbols, got alphabet of length {len(alphabet)}"
+            )
+        return rng.choice(candidates)
+    alphabet_set = set(alphabet)
+    out_candidates = [sym for sym in _ALL_SYMBOLS if sym not in alphabet_set]
+    if not out_candidates:
+        raise ValueError(
+            "out_of_alphabet corruption requires alphabet size < 240 (at least 1 byte in SymbolSet.ALL \\ alphabet)"
+        )
+    return rng.choice(out_candidates)
+
+
+def corrupt_output_tokens(
+    output: Sequence[int],
+    alphabet: Sequence[int],
+    *,
+    corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    rate: float | None = None,
+    positions: Sequence[int] | None = None,
+    rng: random.Random,
+) -> tuple[int, ...]:
+    """Corrupt `output` token ids either independently at `rate` or at explicit `positions`.
+
+    Exactly one of `rate` (training corruption in `0.0..1.0`) or `positions`
+    (evaluation corruption probe indices in `0 .. len(output) - 1`) must be provided.
+    Only the returned token ids change; callers keep `TokenType.OUTPUT`,
+    `position_ids`, and `labels` unchanged (`experiments/successor/spec/task.md` §2).
+    """
+    if (rate is None) == (positions is None):
+        raise ValueError("specify exactly one of rate or positions")
+    kind = OutputCorruptionType(corruption_type)
+    out_list = list(output)
+
+    if rate is not None:
+        if not math.isfinite(rate) or not (0.0 <= rate <= 1.0):
+            raise ValueError(
+                f"output_corruption_rate must be in 0.0..1.0 and finite, got {rate}"
+            )
+        if rate == 0.0 or not out_list:
+            return tuple(out_list)
+        for idx, tok in enumerate(out_list):
+            if rng.random() < rate:
+                out_list[idx] = corrupt_output_token(tok, alphabet, kind, rng)
+        return tuple(out_list)
+
+    assert positions is not None
+    seen: set[int] = set()
+    for pos in positions:
+        if isinstance(pos, bool) or not isinstance(pos, int):
+            raise TypeError(f"each corrupt position must be an int, got {pos!r}")
+        if not (0 <= pos < len(out_list)):
+            raise ValueError(
+                f"corrupt position {pos} out of range 0..{len(out_list) - 1}"
+            )
+        if pos in seen:
+            raise ValueError(
+                f"corrupt positions must not contain duplicates, got {tuple(positions)!r}"
+            )
+        seen.add(pos)
+    for pos in positions:
+        out_list[pos] = corrupt_output_token(out_list[pos], alphabet, kind, rng)
+    return tuple(out_list)
 
 
 def validate_problem(
@@ -429,6 +520,19 @@ def add_common_dataset_args(
         action=argparse.BooleanOptionalAction,
         default=True,
         help="Sample/permute the alphabet per problem rather than using fixed canonical order (default: True)",
+    )
+    parser.add_argument(
+        "--output-corruption-rate",
+        type=float,
+        default=0.0,
+        help="Per-token output-input corruption rate in 0.0..1.0 (default: 0.0)",
+    )
+    parser.add_argument(
+        "--output-corruption-type",
+        type=OutputCorruptionType,
+        choices=tuple(OutputCorruptionType),
+        default=OutputCorruptionType.WRONG_IN_ALPHABET,
+        help="Replacement strategy for output corruption: wrong_in_alphabet, out_of_alphabet, or sep (default: wrong_in_alphabet)",
     )
     if include_embedding_mode:
         parser.add_argument(

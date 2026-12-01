@@ -393,3 +393,50 @@ def test_successor_ood_splits_write_eval_splits_json_and_slices(
     assert f"[successor:{variant}] eval[id]" in out
     assert f"[successor:{variant}] eval[ood_alphabet_size]" in out
     assert f"[successor:{variant}] eval[ood_offset]" in out
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra_args"),
+    [
+        ("cls", ["--d-position", "8"]),
+        ("ar", []),
+    ],
+)
+def test_successor_output_corruption_training_smoke_run(
+    tmp_path: Path,
+    variant: str,
+    extra_args: list[str],
+):
+    run_dir = tmp_path / f"corrupt_{variant}"
+    eval_results = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "successor",
+            variant,
+            "--out-dir",
+            str(run_dir),
+            "--output-corruption-rate",
+            "0.5",
+            "--output-corruption-type",
+            "sep",
+            "--max-steps",
+            "2",
+            "--batch-size",
+            "4",
+            "--num-eval-problems",
+            "4",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+            *extra_args,
+        ],
+    )
+    assert eval_results is not None
+    cfg_payload = json.loads((run_dir / "config.json").read_text())
+    assert cfg_payload["config"]["output_corruption_rate"] == 0.5
+    assert cfg_payload["config"]["output_corruption_type"] == "sep"

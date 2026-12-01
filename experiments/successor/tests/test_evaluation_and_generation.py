@@ -845,6 +845,248 @@ def test_evaluate_general_offset_wrap_around_and_diagnostic_slices():
     ) == evaluate_cls(cls_tf, mixed_cls, num_problems=4, batch_size=4)
 
 
+def test_evaluate_output_corruption_probe_ar_and_cls():
+    from experiments.successor.inputs import (
+        OutputCorruptionType,
+        SuccessorProblem,
+        TokenType,
+        iter_problems,
+    )
+    from experiments.successor.variants.ar.evaluation import (
+        evaluate_output_corruption_ar,
+    )
+    from experiments.successor.variants.cls.evaluation import (
+        evaluate_output_corruption_cls,
+    )
+    from yessir.alphabet import SymbolSet
+
+    # Two fixed problems of L=4, B=4, offset=1:
+    # - p0: x='1302' -> o='2013'; step k=2 has x[2]='0' (non-wrap), o_2='1'
+    # - p1: x='0132' -> o='1203'; step k=2 has x[2]='3' (wrap), o_2='0'
+    problems = [
+        SuccessorProblem(alphabet=tuple(b"0123"), x=tuple(b"1302"), offset=1),
+        SuccessorProblem(alphabet=tuple(b"0123"), x=tuple(b"0132"), offset=1),
+    ]
+
+    # Fake models that inspect the forced prefix at query index P - 1 + k and record seen Examples.
+    # They fail ONLY if the immediately preceding query token (o_{k-1}) was corrupted to [SEP].
+    class _ProbeArModel:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seen: list[Example] = []
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz, seq_len = input_ids.shape
+            logits = torch.zeros(b_sz, seq_len, VOCAB_SIZE)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                ids = tuple(input_ids[b, :n].tolist())
+                self.seen.append(Example(input_ids=ids))
+                alphabet = ids[1:5]
+                x = ids[6:10]
+                k = n - 11
+                o_k, _ = reference_step(alphabet, x, k)
+                pred = alphabet[0] if ids[-1] == SpecialToken.SEP else o_k
+                logits[b, n - 1, pred] = 10.0
+            return logits
+
+    class _ProbeClsModel:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seen: list[Example] = []
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz = input_ids.size(0)
+            logits_o = torch.zeros(b_sz, VOCAB_SIZE)
+            logits_f = torch.zeros(b_sz, VOCAB_SIZE)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                ids = tuple(input_ids[b, :n].tolist())
+                tt = (
+                    tuple(token_type_ids[b, :n].tolist())
+                    if token_type_ids is not None
+                    else None
+                )
+                pos = (
+                    tuple(position_ids[b, :n].tolist())
+                    if position_ids is not None
+                    else None
+                )
+                self.seen.append(
+                    Example(input_ids=ids, token_type_ids=tt, position_ids=pos)
+                )
+                alphabet = ids[1:5]
+                x = ids[6:10]
+                k = n - 11
+                o_k, flag_k = reference_step(alphabet, x, k)
+                pred_o = alphabet[0] if ids[-1] == SpecialToken.SEP else o_k
+                logits_o[b, pred_o] = 10.0
+                logits_f[b, int(flag_k)] = 10.0
+            return logits_o, logits_f
+
+    # Corrupting position 0 (< k - 1) to [SEP] leaves query token o_1 clean -> 100% accuracy,
+    # and TokenType.OUTPUT / position_ids stay preserved on the mutated [SEP].
+    ar_probe_early = _ProbeArModel()
+    m_ar_early = evaluate_output_corruption_ar(
+        ar_probe_early,  # ty: ignore[invalid-argument-type]
+        problems,
+        step_k=2,
+        corrupt_positions=(0,),
+        corruption_type=OutputCorruptionType.SEP,
+        num_problems=2,
+    )
+    assert m_ar_early.step_accuracy == 1.0
+    assert m_ar_early.wrap_around_accuracy == 1.0
+    assert m_ar_early.flag_accuracy is None
+    assert ar_probe_early.seen[0].input_ids[11:] == (int(SpecialToken.SEP), ord("0"))
+
+    cls_probe_early = _ProbeClsModel()
+    m_cls_early = evaluate_output_corruption_cls(
+        cls_probe_early,  # ty: ignore[invalid-argument-type]
+        problems,
+        step_k=2,
+        corrupt_positions=(0,),
+        corruption_type=OutputCorruptionType.SEP,
+        num_problems=2,
+    )
+    assert m_cls_early.step_accuracy == 1.0
+    assert m_cls_early.wrap_around_accuracy == 1.0
+    assert m_cls_early.flag_accuracy == 1.0
+    assert cls_probe_early.seen[0].input_ids[11:] == (int(SpecialToken.SEP), ord("0"))
+    assert cls_probe_early.seen[0].token_type_ids is not None
+    assert cls_probe_early.seen[0].token_type_ids[11:] == (
+        TokenType.OUTPUT,
+        TokenType.OUTPUT,
+    )
+    assert cls_probe_early.seen[0].position_ids is not None
+    assert cls_probe_early.seen[0].position_ids[11:] == (1, 2)
+
+    # Corrupting position k - 1 = 1 to [SEP] causes p0 (o_2='1' != '0') to fail while p1 (o_2='0') matches -> 0.5.
+    m_ar_last = evaluate_output_corruption_ar(
+        _ProbeArModel(),  # ty: ignore[invalid-argument-type]
+        problems,
+        step_k=2,
+        corrupt_positions=(1,),
+        corruption_type=OutputCorruptionType.SEP,
+        num_problems=2,
+    )
+    assert m_ar_last.step_accuracy == pytest.approx(0.5)
+    assert m_ar_last.wrap_around_accuracy == 1.0
+
+    # Real Transformers: batch-size invariance across mixed B + include_offset=True.
+    seed_everything(0)
+    stream = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_sizes=(4, 6),
+                offsets="nonzero",
+                x_length=4,
+                symbol_pool=tuple(SymbolSet.ALL),
+                seed=55,
+            ),
+            6,
+        )
+    )
+    ar_tf = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=24,
+    )
+    cls_tf = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=True,
+        d_position=8,
+        d_scratch=0,
+    )
+    for kind in OutputCorruptionType:
+        assert evaluate_output_corruption_ar(
+            ar_tf,
+            stream,
+            step_k=3,
+            corrupt_positions=(0, 2),
+            corruption_type=kind,
+            include_offset=True,
+            num_problems=6,
+            batch_size=1,
+            seed=99,
+        ) == evaluate_output_corruption_ar(
+            ar_tf,
+            stream,
+            step_k=3,
+            corrupt_positions=(0, 2),
+            corruption_type=kind,
+            include_offset=True,
+            num_problems=6,
+            batch_size=4,
+            seed=99,
+        )
+        assert evaluate_output_corruption_cls(
+            cls_tf,
+            stream,
+            step_k=3,
+            corrupt_positions=(0, 2),
+            corruption_type=kind,
+            include_offset=True,
+            num_problems=6,
+            batch_size=1,
+            seed=99,
+        ) == evaluate_output_corruption_cls(
+            cls_tf,
+            stream,
+            step_k=3,
+            corrupt_positions=(0, 2),
+            corruption_type=kind,
+            include_offset=True,
+            num_problems=6,
+            batch_size=4,
+            seed=99,
+        )
+
+    # Validation errors on probe APIs.
+    with pytest.raises(ValueError, match="step_k must be an int >= 1"):
+        evaluate_output_corruption_ar(
+            ar_tf, stream, step_k=0, corrupt_positions=(), num_problems=1
+        )
+    with pytest.raises(ValueError, match="step_k \\(4\\) must be < len\\(x\\) \\(4\\)"):
+        evaluate_output_corruption_cls(
+            cls_tf, stream, step_k=4, corrupt_positions=(0,), num_problems=1
+        )
+    with pytest.raises(ValueError, match="out of range"):
+        evaluate_output_corruption_ar(
+            ar_tf, stream, step_k=2, corrupt_positions=(2,), num_problems=1
+        )
+    with pytest.raises(ValueError, match="SubspaceLMHead"):
+        evaluate_output_corruption_ar(
+            cls_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+        )
+    with pytest.raises(ValueError, match="2-head ParallelClassificationHead"):
+        evaluate_output_corruption_cls(
+            ar_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+        )
+
+
 def test_evaluate_ar_metrics_and_validation():
     seed_everything(0)
     model = Transformer(

@@ -13,7 +13,7 @@ from experiments.successor.config import (
     SuccessorConfig,
     SymbolSetName,
 )
-from experiments.successor.inputs import EmbeddingMode
+from experiments.successor.inputs import EmbeddingMode, OutputCorruptionType
 from yessir.alphabet import SymbolSet
 
 
@@ -385,6 +385,47 @@ def test_variable_alphabet_sizes_offsets_and_ood_validation():
     assert ood_splits[2].offsets == (3, 4)
     assert ood_splits[2].slice_by == "offset"
     assert ood_splits[2].seed == "777:eval:ood_offset"
+
+
+def test_output_corruption_config_validation_and_round_trip():
+    default_cfg = SuccessorConfig()
+    assert default_cfg.output_corruption_rate == 0.0
+    assert default_cfg.output_corruption_type == OutputCorruptionType.WRONG_IN_ALPHABET
+
+    noisy_cfg = SuccessorClsConfig(
+        output_corruption_rate=0.5,
+        output_corruption_type=OutputCorruptionType.SEP,
+    )
+    restored = SuccessorClsConfig.from_dict(json.loads(json.dumps(noisy_cfg.to_dict())))
+    assert restored == noisy_cfg
+    assert isinstance(restored.output_corruption_type, OutputCorruptionType)
+
+    for bad_rate in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(
+            ValueError, match="output_corruption_rate must be in 0.0..1.0"
+        ):
+            SuccessorConfig(output_corruption_rate=bad_rate)
+    with pytest.raises(
+        ValueError,
+        match="output_corruption_type is unused when output_corruption_rate == 0.0",
+    ):
+        SuccessorConfig(
+            output_corruption_rate=0.0,
+            output_corruption_type=OutputCorruptionType.SEP,
+        )
+    with pytest.raises(
+        ValueError, match="x_length must be >= 2 when output_corruption_rate > 0"
+    ):
+        SuccessorConfig(x_length=1, output_corruption_rate=0.5)
+    with pytest.raises(
+        ValueError,
+        match="output_corruption_type='out_of_alphabet' requires all training alphabet sizes",
+    ):
+        SuccessorConfig(
+            alphabet_size=240,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
 
 
 def test_config_import_does_not_load_torch():

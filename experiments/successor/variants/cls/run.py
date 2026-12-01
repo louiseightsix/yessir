@@ -34,6 +34,8 @@ def run_successor_cls(
         resample_alphabet=config.resample_alphabet,
         supervision=config.supervision,
         embedding_mode=config.embedding_mode,
+        output_corruption_rate=config.output_corruption_rate,
+        output_corruption_type=config.output_corruption_type,
         seed=config.seed,
     )
 

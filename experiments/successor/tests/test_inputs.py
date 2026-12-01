@@ -1,14 +1,18 @@
 """Tests for `successor` shared model input construction (`inputs.py`)."""
 
 import itertools
+import random
 
 import pytest
 
 from experiments.successor.inputs import (
     EmbeddingMode,
+    OutputCorruptionType,
     SuccessorProblem,
     TokenType,
     build_example,
+    corrupt_output_token,
+    corrupt_output_tokens,
     iter_problems,
     parse_alphabet_sizes_csv,
     parse_offsets_csv,
@@ -399,3 +403,122 @@ def test_iter_problems_eager_validation():
         )
     with pytest.raises(ValueError, match="alphabet_size must be in 2..4"):
         iter_problems(alphabet_sizes=(2, 5), x_length=2, symbol_pool=pool, seed=0)
+
+
+def test_output_corruption_primitives_and_labelled_builders():
+    alphabet = tuple(b"0123")
+    x = tuple(b"130")
+    rng = random.Random(123)
+
+    # All three corruption types produce the expected replacement domains.
+    for _ in range(20):
+        wrong = corrupt_output_token(
+            ord("2"), alphabet, OutputCorruptionType.WRONG_IN_ALPHABET, rng
+        )
+        assert wrong in alphabet and wrong != ord("2")
+
+        ooo = corrupt_output_token(
+            ord("2"), alphabet, OutputCorruptionType.OUT_OF_ALPHABET, rng
+        )
+        assert ooo in SymbolSet.ALL and ooo not in alphabet
+
+        sep = corrupt_output_token(ord("2"), alphabet, OutputCorruptionType.SEP, rng)
+        assert sep == int(SpecialToken.SEP)
+
+    # Position-based corruption only mutates requested indices; empty positions is a no-op.
+    clean = (ord("2"), ord("0"), ord("1"))
+    assert (
+        corrupt_output_tokens(clean, alphabet, positions=(), rng=random.Random(0))
+        == clean
+    )
+    corrupted_pos = corrupt_output_tokens(
+        clean,
+        alphabet,
+        corruption_type=OutputCorruptionType.SEP,
+        positions=(0, 2),
+        rng=random.Random(0),
+    )
+    assert corrupted_pos == (int(SpecialToken.SEP), ord("0"), int(SpecialToken.SEP))
+
+    # Validation errors on corruption helpers.
+    with pytest.raises(ValueError, match="specify exactly one of rate or positions"):
+        corrupt_output_tokens(clean, alphabet, rng=rng)
+    with pytest.raises(ValueError, match="specify exactly one of rate or positions"):
+        corrupt_output_tokens(clean, alphabet, rate=0.5, positions=(0,), rng=rng)
+    with pytest.raises(ValueError, match="out of range"):
+        corrupt_output_tokens(clean, alphabet, positions=(3,), rng=rng)
+    with pytest.raises(ValueError, match="duplicates"):
+        corrupt_output_tokens(clean, alphabet, positions=(1, 1), rng=rng)
+    with pytest.raises(ValueError, match="requires alphabet size < 240"):
+        corrupt_output_token(
+            0, tuple(SymbolSet.ALL), OutputCorruptionType.OUT_OF_ALPHABET, rng
+        )
+
+    # Labelled builders corrupt only output input_ids, preserving token_type_ids, position_ids, and labels.
+    ar_clean = build_ar_labelled_example(alphabet, x)
+    cls_clean = build_cls_labelled_example(alphabet, x)
+    cls_step_clean = build_cls_step_labelled_example(alphabet, x, k=2)
+    prefix_len = len(alphabet) + len(x) + 3
+
+    for kind in OutputCorruptionType:
+        ar_corrupt = build_ar_labelled_example(
+            alphabet,
+            x,
+            output_corruption_rate=1.0,
+            output_corruption_type=kind,
+            rng=random.Random(9),
+        )
+        assert ar_corrupt.labels == ar_clean.labels
+        assert (
+            ar_corrupt.example.input_ids[:prefix_len]
+            == ar_clean.example.input_ids[:prefix_len]
+        )
+        assert (
+            ar_corrupt.example.input_ids[prefix_len:]
+            != ar_clean.example.input_ids[prefix_len:]
+        )
+
+        cls_corrupt = build_cls_labelled_example(
+            alphabet,
+            x,
+            output_corruption_rate=1.0,
+            output_corruption_type=kind,
+            rng=random.Random(9),
+        )
+        assert cls_corrupt.labels == cls_clean.labels
+        assert cls_corrupt.example.token_type_ids == cls_clean.example.token_type_ids
+        assert cls_corrupt.example.position_ids == cls_clean.example.position_ids
+        assert (
+            cls_corrupt.example.input_ids[:prefix_len]
+            == cls_clean.example.input_ids[:prefix_len]
+        )
+        assert (
+            cls_corrupt.example.input_ids[prefix_len:]
+            != cls_clean.example.input_ids[prefix_len:]
+        )
+
+        cls_step_corrupt = build_cls_step_labelled_example(
+            alphabet,
+            x,
+            k=2,
+            output_corruption_rate=1.0,
+            output_corruption_type=kind,
+            rng=random.Random(9),
+        )
+        assert cls_step_corrupt.labels == cls_step_clean.labels
+        assert (
+            cls_step_corrupt.example.token_type_ids
+            == cls_step_clean.example.token_type_ids
+        )
+        assert (
+            cls_step_corrupt.example.position_ids == cls_step_clean.example.position_ids
+        )
+        assert (
+            cls_step_corrupt.example.input_ids[prefix_len:]
+            != cls_step_clean.example.input_ids[prefix_len:]
+        )
+
+    with pytest.raises(ValueError, match="rng must be provided"):
+        build_ar_labelled_example(alphabet, x, output_corruption_rate=0.5)
+    with pytest.raises(ValueError, match="rng must be provided"):
+        build_cls_labelled_example(alphabet, x, output_corruption_rate=0.5)

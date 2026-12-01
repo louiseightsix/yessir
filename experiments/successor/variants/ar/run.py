@@ -30,6 +30,8 @@ def run_successor_ar(
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,
+        output_corruption_rate=config.output_corruption_rate,
+        output_corruption_type=config.output_corruption_type,
         seed=config.seed,
     )
 

@@ -1,11 +1,14 @@
 """Data generator (`SuccessorArDataset`) for the `ar` variant of `successor`."""
 
 import argparse
+import math
+import random
 from collections.abc import Iterator, Sequence
 from typing import Literal
 
 from experiments.successor.inputs import (
     OffsetSpec,
+    OutputCorruptionType,
     add_common_dataset_args,
     iter_problems,
     parse_alphabet_sizes_csv,
@@ -38,6 +41,8 @@ class SuccessorArDataset:
         x_length: int = 3,
         symbols: TokenSequence = SymbolSet.ALL,
         resample_alphabet: bool = True,
+        output_corruption_rate: float = 0.0,
+        output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
         seed: int | str = 42,
     ) -> None:
         if alphabet_sizes is not None:
@@ -60,6 +65,26 @@ class SuccessorArDataset:
                 "include_offset must be True when offsets specifies more than one offset"
             )
 
+        corruption_type = OutputCorruptionType(output_corruption_type)
+        if not math.isfinite(output_corruption_rate) or not (
+            0.0 <= output_corruption_rate <= 1.0
+        ):
+            raise ValueError(
+                f"output_corruption_rate must be in 0.0..1.0 and finite, got {output_corruption_rate}"
+            )
+        if output_corruption_rate > 0.0:
+            if x_length < 2:
+                raise ValueError(
+                    f"x_length must be >= 2 when output_corruption_rate > 0, got {x_length}"
+                )
+            if corruption_type == OutputCorruptionType.OUT_OF_ALPHABET and max(
+                self._alphabet_sizes
+            ) >= len(SymbolSet.ALL):
+                raise ValueError(
+                    f"output_corruption_type='out_of_alphabet' requires all alphabet sizes "
+                    f"< {len(SymbolSet.ALL)}, got max {max(self._alphabet_sizes)}"
+                )
+
         self._offsets: OffsetSpec
         if offsets == "all":
             self._offsets = "all"
@@ -71,10 +96,17 @@ class SuccessorArDataset:
         self._include_offset = include_offset
         self._x_length = x_length
         self._resample_alphabet = resample_alphabet
+        self._output_corruption_rate = output_corruption_rate
+        self._output_corruption_type = corruption_type
         self._seed = seed
 
     def __iter__(self) -> Iterator[LabelledExample]:
         """Yield one per-position `LabelledExample` per problem from `self._seed`."""
+        corrupt_rng = (
+            random.Random(f"{self._seed}:corrupt")
+            if self._output_corruption_rate > 0.0
+            else None
+        )
         for problem in iter_problems(
             alphabet_sizes=self._alphabet_sizes,
             offsets=self._offsets,
@@ -88,6 +120,9 @@ class SuccessorArDataset:
                 problem.x,
                 offset=problem.offset,
                 include_offset=self._include_offset,
+                output_corruption_rate=self._output_corruption_rate,
+                output_corruption_type=self._output_corruption_type,
+                rng=corrupt_rng,
             )
 
 
@@ -109,6 +144,8 @@ def _build_from_args(args: argparse.Namespace) -> SuccessorArDataset:
         x_length=args.x_length,
         symbols=resolve_symbol_pool_slice(args.symbol_set, args.symbol_pool_size),
         resample_alphabet=args.resample_alphabet,
+        output_corruption_rate=args.output_corruption_rate,
+        output_corruption_type=args.output_corruption_type,
         seed=args.seed,
     )
 
