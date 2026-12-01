@@ -1,0 +1,13 @@
+{
+  "title": "Baseline convergence across variants and embedding modes",
+  "status": "draft",
+  "kind": "exploratory",
+  "question": "On a clean, non-memorisable in-context baseline (symbol_pool_size = 32, alphabet_size = 10, x_length = 8, fixed +1 offset), do cls (token_type_pe, token_type_nope, nope) and ar each converge to ~100% exact match, and after how many optimiser steps?",
+  "notes": [
+    "Kept strictly to the four clean, converged reference runs (cls single_pass in token_type_pe, token_type_nope, and nope, plus ar) to serve as known-good anchors for downstream studies; exploratory or non-converging runs belong in variants-comparison or dedicated studies.",
+    "symbol_pool_size = 32, alphabet_size = 10, x_length = 8 (symbol_set = all, resample_alphabet = true) gives high per-token exposure while keeping P(32, 10) > 10^14 alphabets (negligible train/eval overlap), B >= n_heads (8), and enough output positions for wrap-around sampling and downstream corruption probes.",
+    "Hold d_model = 512 (fixed_d_model = true on cls), n_layers = 6, batch_size, max_steps (identical cosine LR schedule), and a fine-grained eval_every constant across the four runs so steps-to-convergence is directly comparable."
+  ],
+  "runs": [],
+  "conclusion": null
+}
