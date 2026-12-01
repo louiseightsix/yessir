@@ -16,7 +16,10 @@ from experiments.successor.inputs import (
     resolve_offsets_for_alphabet_size,
 )
 from experiments.successor.variants.ar.inputs import build_ar_labelled_example
-from experiments.successor.variants.cls.inputs import build_cls_labelled_example
+from experiments.successor.variants.cls.inputs import (
+    build_cls_labelled_example,
+    build_cls_step_labelled_example,
+)
 from yessir.alphabet import SymbolSet
 from yessir.dataset import IGNORE_INDEX
 from yessir.special_tokens import SpecialToken
@@ -178,6 +181,59 @@ def test_build_cls_labelled_example_layout():
         prefix_len - 1
     )
     assert labelled.labels[prefix_len - 1 :] == expected_steps
+
+
+def test_build_labelled_examples_with_offset_and_include_offset():
+    """Verify Example 3 (`alphabet = '01234'`, `offset = 2`, `x = '134'` -> `o = '301'`)."""
+    alphabet = b"01234"
+    x = b"134"
+    expected_out = (ord("3"), ord("0"), ord("1"))
+
+    # AR with include_offset=True (P = 5 + 3 + 5 = 13)
+    ar_in_ctx = build_ar_labelled_example(alphabet, x, offset=2, include_offset=True)
+    prefix_len_ctx = len(alphabet) + len(x) + 5
+    assert len(ar_in_ctx.example) == prefix_len_ctx + len(x)
+    assert ar_in_ctx.example.input_ids[7] == ord("2")
+    assert ar_in_ctx.example.input_ids[prefix_len_ctx:] == expected_out
+    assert ar_in_ctx.labels[: prefix_len_ctx - 1] == (IGNORE_INDEX,) * (
+        prefix_len_ctx - 1
+    )
+    assert ar_in_ctx.labels[prefix_len_ctx - 1 :] == (
+        *expected_out,
+        int(SpecialToken.EOS),
+    )
+
+    # AR with fixed offset=2, include_offset=False (P = 5 + 3 + 3 = 11)
+    ar_fixed = build_ar_labelled_example(alphabet, x, offset=2, include_offset=False)
+    prefix_len_fixed = len(alphabet) + len(x) + 3
+    assert len(ar_fixed.example) == prefix_len_fixed + len(x)
+    assert ar_fixed.labels[prefix_len_fixed - 1 :] == (
+        *expected_out,
+        int(SpecialToken.EOS),
+    )
+
+    # CLS single_pass with include_offset=True
+    cls_in_ctx = build_cls_labelled_example(alphabet, x, offset=2, include_offset=True)
+    expected_steps = (
+        (ord("3"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("0"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("1"), int(SpecialToken.FLAG_FINISHED)),
+    )
+    assert len(cls_in_ctx.example) == prefix_len_ctx + len(x) - 1
+    assert cls_in_ctx.example.position_ids is not None
+    assert cls_in_ctx.example.position_ids[prefix_len_ctx - 1 :] == (0, 1, 2)
+    assert cls_in_ctx.labels[: prefix_len_ctx - 1] == (
+        (IGNORE_INDEX, IGNORE_INDEX),
+    ) * (prefix_len_ctx - 1)
+    assert cls_in_ctx.labels[prefix_len_ctx - 1 :] == expected_steps
+
+    # CLS random_step (k = 2) with include_offset=True
+    cls_step = build_cls_step_labelled_example(
+        alphabet, x, k=2, offset=2, include_offset=True
+    )
+    assert len(cls_step.example) == prefix_len_ctx + 2
+    assert cls_step.example.input_ids[prefix_len_ctx:] == (ord("3"), ord("0"))
+    assert cls_step.labels == expected_steps[2]
 
 
 def test_build_example_with_in_context_offset_layout():

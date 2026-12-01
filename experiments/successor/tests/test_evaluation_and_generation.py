@@ -574,6 +574,41 @@ def test_greedy_generate_ar_stops_on_eos_and_caps_at_len_x_plus_one():
     assert len(never_halt_model.seen_examples) == 3
 
 
+def test_greedy_generate_ar_and_cls_support_in_context_offset():
+    alphabet = b"01234"
+    x = b"13"
+
+    ar_scripted = [ord("3"), ord("0"), int(SpecialToken.EOS)]
+    ar_model = _ScriptedArModel(ar_scripted)
+    ar_out = greedy_generate_ar(ar_model, alphabet, x, offset=2)  # ty: ignore[invalid-argument-type]
+    assert ar_out == ar_scripted
+    assert ar_model.seen_examples == [
+        build_example(alphabet, x, (), offset=2, embedding_mode=EmbeddingMode.NOPE),
+        build_example(
+            alphabet, x, (ord("3"),), offset=2, embedding_mode=EmbeddingMode.NOPE
+        ),
+        build_example(
+            alphabet,
+            x,
+            (ord("3"), ord("0")),
+            offset=2,
+            embedding_mode=EmbeddingMode.NOPE,
+        ),
+    ]
+
+    cls_scripted = [
+        (ord("3"), int(SpecialToken.FLAG_CONTINUE)),
+        (ord("0"), int(SpecialToken.FLAG_FINISHED)),
+    ]
+    cls_model = _ScriptedModel(cls_scripted)
+    cls_out = greedy_generate_cls(cls_model, alphabet, x, offset=2)  # ty: ignore[invalid-argument-type]
+    assert cls_out == cls_scripted
+    assert cls_model.seen_examples == [
+        build_example(alphabet, x, (), offset=2),
+        build_example(alphabet, x, (ord("3"),), offset=2),
+    ]
+
+
 def test_evaluate_ar_metrics_and_validation():
     seed_everything(0)
     model = Transformer(

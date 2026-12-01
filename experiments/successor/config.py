@@ -365,9 +365,7 @@ class SuccessorConfig(ExperimentConfig):
         """Parsed unseen evaluation offsets (empty tuple if disabled)."""
         if self.eval_ood_offsets is None:
             return ()
-        return parse_offsets_csv(
-            self.eval_ood_offsets, field_name="eval_ood_offsets"
-        )
+        return parse_offsets_csv(self.eval_ood_offsets, field_name="eval_ood_offsets")
 
     @property
     def use_token_type(self) -> bool:

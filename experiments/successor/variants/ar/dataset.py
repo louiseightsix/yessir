@@ -42,9 +42,7 @@ class SuccessorArDataset:
     ) -> None:
         if alphabet_sizes is not None:
             if alphabet_size != 4:
-                raise ValueError(
-                    "specify only one of alphabet_size or alphabet_sizes"
-                )
+                raise ValueError("specify only one of alphabet_size or alphabet_sizes")
             self._symbol_pool = resolve_symbol_pool(alphabet_sizes, x_length, symbols)
             self._alphabet_sizes = tuple(alphabet_sizes)
         else:
@@ -62,9 +60,14 @@ class SuccessorArDataset:
                 "include_offset must be True when offsets specifies more than one offset"
             )
 
-        self._offsets: OffsetSpec = (
-            offsets if isinstance(offsets, str) else tuple(offsets)
-        )
+        self._offsets: OffsetSpec
+        if offsets == "all":
+            self._offsets = "all"
+        elif offsets == "nonzero":
+            self._offsets = "nonzero"
+        else:
+            assert not isinstance(offsets, str)
+            self._offsets = tuple(offsets)
         self._include_offset = include_offset
         self._x_length = x_length
         self._resample_alphabet = resample_alphabet

@@ -264,3 +264,99 @@ def test_ar_dataset_yields_one_labelled_example_per_problem_and_cli(
     )
     for item_fixed in itertools.islice(fixed_ar, 4):
         assert item_fixed.example.input_ids[1:4] == tuple(b"012")
+
+
+def test_datasets_multi_alphabet_size_offsets_and_padding_collation(
+    capsys: pytest.CaptureFixture[str],
+):
+    from yessir.batch import collate_labelled
+
+    ar_ds = SuccessorArDataset(
+        alphabet_sizes=(3, 6),
+        offsets="nonzero",
+        include_offset=True,
+        x_length=3,
+        seed=21,
+    )
+    cls_ds = SuccessorClsDataset(
+        alphabet_sizes=(3, 6),
+        offsets="nonzero",
+        include_offset=True,
+        x_length=3,
+        seed=21,
+    )
+    ar_items = list(itertools.islice(ar_ds, 16))
+    cls_items = list(itertools.islice(cls_ds, 16))
+
+    # Both datasets see the same mixed sequence lengths (B=3 vs B=6).
+    assert {len(it.example) for it in ar_items} == {3 + 3 + 5 + 3, 6 + 3 + 5 + 3}
+    assert {len(it.example) for it in cls_items} == {3 + 3 + 5 + 2, 6 + 3 + 5 + 2}
+
+    # Verify in-context offset symbol matches the label transition on every item.
+    for item in cls_items:
+        ids = item.example.input_ids
+        seps = [i for i, tok in enumerate(ids) if tok == SpecialToken.SEP]
+        assert len(seps) == 3
+        alphabet = ids[1 : seps[0]]
+        offset_sym = ids[seps[0] + 1 : seps[1]]
+        assert len(offset_sym) == 1
+        offset = alphabet.index(offset_sym[0])
+        assert 1 <= offset < len(alphabet)
+        x = ids[seps[1] + 1 : seps[2]]
+        expected_steps = tuple(
+            (o_k, int(flag_k))
+            for o_k, flag_k in (
+                reference_step(alphabet, x, k, offset=offset) for k in range(len(x))
+            )
+        )
+        assert item.labels[seps[2] :] == expected_steps
+
+    # Mixed-B batches collate cleanly with IGNORE_INDEX right-padding in both variants.
+    ar_batch, ar_labels = collate_labelled(ar_items)
+    assert ar_batch.input_ids.shape == (16, 6 + 3 + 5 + 3)
+    assert ar_labels.shape == (16, 6 + 3 + 5 + 3)
+    cls_batch, cls_labels = collate_labelled(cls_items)
+    assert cls_batch.input_ids.shape == (16, 6 + 3 + 5 + 2)
+    assert cls_labels.shape == (16, 6 + 3 + 5 + 2, 2)
+
+    # Validation errors on dataset init.
+    with pytest.raises(ValueError, match="only one of alphabet_size or alphabet_sizes"):
+        SuccessorArDataset(alphabet_size=5, alphabet_sizes=(5, 6))
+    with pytest.raises(ValueError, match="include_offset must be True"):
+        SuccessorClsDataset(alphabet_size=5, offsets=(1, 2), include_offset=False)
+    with pytest.raises(ValueError, match="include_offset must be True"):
+        SuccessorArDataset(alphabet_size=5, offsets="nonzero", include_offset=False)
+
+    # CLI flags `--alphabet-sizes`, `--offsets`, `--include-offset` work end to end.
+    main(
+        [
+            "-n",
+            "1",
+            "--alphabet-sizes",
+            "4,5",
+            "--offsets",
+            "1,2",
+            "--include-offset",
+            "-L",
+            "2",
+            "--seed",
+            "3",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
+    ar_main(
+        [
+            "-n",
+            "1",
+            "--alphabet-sizes",
+            "4,5",
+            "--offsets",
+            "nonzero",
+            "--include-offset",
+            "-L",
+            "2",
+            "--seed",
+            "3",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
