@@ -180,6 +180,7 @@ if (study.kind === "sweep" && swept && metric) {
                         <span class="swatch" style={`background: ${colourOf.get(e) ?? "var(--c-border-strong)"}`} aria-hidden="true" />
                         <span class="label-text">{labelOf(e)}</span>
                       </div>
+                      {e.note && <p class="run-note">{e.note}</p>}
                     </td>
                     <td>
                       {run ? <RunName name={run.name} href={`/${experiment}/runs/${run.name}/`} /> : <RunName name={e.runName} />}
@@ -371,6 +372,13 @@ if (study.kind === "sweep" && swept && metric) {
   }
   .label-text {
     font-weight: 600;
+  }
+  .run-note {
+    margin: 4px 0 0 18px;
+    max-width: 320px;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--c-ink-3);
   }
   .study-table :global(.metric-bar) {
     width: 72px;

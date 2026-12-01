@@ -53,6 +53,7 @@ export interface EvalPoint {
 interface StudyRunEntry {
   run_name: string;
   label?: string | null;
+  note?: string | null;
 }
 
 interface StudyFile {
@@ -113,7 +114,7 @@ export interface StudyData {
   kind: string | null;
   question: string | null;
   notes: string[];
-  runs: Array<{ run_name: string; label: string | null }>;
+  runs: Array<{ run_name: string; label: string | null; note: string | null }>;
   conclusion: string | null;
   /** The study file's modification date (YYYY-MM-DD), for studies with no runs yet. */
   fileModified: string;
@@ -303,6 +304,7 @@ export function loadStudies(expStudiesDir: string): StudyData[] {
             .map((r) => ({
               run_name: r.run_name,
               label: typeof r.label === "string" ? r.label : null,
+              note: typeof r.note === "string" && r.note.trim().length > 0 ? r.note : null,
             }))
         : [];
       const notes = Array.isArray(raw.notes)

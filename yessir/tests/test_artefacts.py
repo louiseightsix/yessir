@@ -273,6 +273,46 @@ def test_study_notes_roundtrip_and_validation(tmp_path: Path):
         Study(title="Blank note", notes=["  "])
 
 
+def test_study_run_note_roundtrip_and_validation(tmp_path: Path):
+    study = Study(
+        title="Weight decay comparison",
+        status=StudyStatus.IN_PROGRESS,
+        kind=StudyKind.COMPARISON,
+        runs=[
+            StudyRun(
+                run_name="2026-11-18-add1fb0-capable-viper",
+                label="ar (wd=0.1)",
+            ),
+            StudyRun(
+                run_name="2026-11-19-ff075f9-legal-kangaroo",
+                label="ar (wd=1.0)",
+                note="Higher weight decay lifts peak base-3 EM to 75.5% before decaying.",
+            ),
+        ],
+    )
+    path = write_study_json("addition", "wd-check", study, studies_root=tmp_path)
+    raw = json.loads(path.read_text())
+    assert raw["runs"] == [
+        {
+            "run_name": "2026-11-18-add1fb0-capable-viper",
+            "label": "ar (wd=0.1)",
+        },
+        {
+            "run_name": "2026-11-19-ff075f9-legal-kangaroo",
+            "label": "ar (wd=1.0)",
+            "note": "Higher weight decay lifts peak base-3 EM to 75.5% before decaying.",
+        },
+    ]
+    assert read_study_json(path) == study
+
+    with pytest.raises(TypeError, match="StudyRun.note"):
+        StudyRun(run_name="some-run", note=123)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="StudyRun.note"):
+        StudyRun(run_name="some-run", note="   ")
+    with pytest.raises(TypeError, match="StudyRun 'note'"):
+        StudyRun.from_dict({"run_name": "some-run", "note": ["not", "a", "str"]})
+
+
 def test_study_validation_errors(tmp_path: Path):
     with pytest.raises(ValueError, match="Study.title"):
         Study(title="   ")
