@@ -1,6 +1,6 @@
 {
   "title": "Zero-shot base extrapolation",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "comparison",
   "question": "Which variants and training setups generalise zero-shot to bases larger than any seen during training (e.g. B = 12 or 16 when training on bases <= 10)?",
   "notes": [
@@ -8,6 +8,77 @@
     "Key levers to test: training base set span and density, variant and embedding mode, sum_first vs. carry_first emission order, and weight decay; evaluate across checkpoints since OOD base accuracy can peak mid-training and decay with overtraining.",
     "Under token_type_pe, alphabet positions >= max(train_bases) are never paired with the alphabet token type during training, whereas nope and token_type_nope have no explicit position ceiling on the alphabet section."
   ],
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-11-18-add1fb0-strong-anchovy",
+      "label": "ar (bases={10})",
+      "note": "Single-base baseline with max(train_bases) = 10; low base-12 extrapolation (3.0% final / 6.5% peak)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-thorough-oyster",
+      "label": "ar (bases={2,10})",
+      "note": "Adding base 2 lifts base-12 retention to 10.5% final (11.0% peak at 35k)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-fond-albacore",
+      "label": "ar (bases={2,4,8,10})",
+      "note": "Standard 4-base ar baseline; peaks at 11.0% base-12 EM (10k steps) and decays to 5.0% final."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-tolerant-stingray",
+      "label": "ar (bases={2,4,5,6,8,10})",
+      "note": "Denser 6-base set nudges base-12 peak slightly higher (8.0% final / 13.5% peak at 60k)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-wondrous-kodiak",
+      "label": "cls (token_type_pe)",
+      "note": "Sinusoidal PE ceiling on alphabet positions >= 10 limits base-12 EM (1.5% final / 6.0% peak)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-rational-grub",
+      "label": "cls (token_type_nope)",
+      "note": "Removing PE triples peak base-12 EM on cls (8.0% final / 18.0% peak at 180k)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-picked-husky",
+      "label": "cls (nope)",
+      "note": "Pure nope retains 10.5% base-12 EM at the final step (12.5% peak at 180k)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-adjusted-heron",
+      "label": "step_ar (token_type_pe, sum_first, query tokens)",
+      "note": "PE ceiling baseline for step_ar; stays low on base 12 (2.5% final / 4.5% peak)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-robust-squid",
+      "label": "step_ar (token_type_nope, sum_first, query tokens)",
+      "note": "Highest base-12 peak across all runs (27.5% at 140k steps), decaying to 5.5% final."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-glowing-amoeba",
+      "label": "step_ar (token_type_nope, carry_first, query tokens)",
+      "note": "Direct carry_first comparison against robust-squid; base-12 EM drops to 1.5% final / 6.5% peak."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-deciding-dodo",
+      "label": "addressed_step_ar (nope, carry_first, query tokens)",
+      "note": "Highest final base-12 EM (12.5% final / 15.5% peak, 73.8% step acc) with minimal overtraining decay."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-enough-orca",
+      "label": "addressed_ar (include_alphabet=true, L=12..20)",
+      "note": "Fails base-12 extrapolation even at the step level (0.0% EM, 22.8% step acc)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-capable-viper",
+      "label": "ar (query tokens, wd=0.1)",
+      "note": "Query tokens lift ar peak base-12 EM to 15.5% at 35k (3.5% final); wd=0.1 control for legal-kangaroo."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-legal-kangaroo",
+      "label": "ar (query tokens, wd=1.0)",
+      "note": "In contrast to base-3 interpolation, wd=1.0 lowers peak base-12 EM (8.5% vs. 15.5%; 4.5% final)."
+    }
+  ],
   "conclusion": null
 }

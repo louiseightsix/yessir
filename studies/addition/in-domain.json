@@ -1,6 +1,6 @@
 {
   "title": "In-domain multi-base addition",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "comparison",
   "question": "Which variants, embedding modes, and training setups reliably converge to ~100% in-domain exact match, and how do they compare in steps and wall-clock time to converge?",
   "notes": [
@@ -8,6 +8,77 @@
     "For harder representations (nope, addressed_step_ar, and zero-preamble include_alphabet = false), key levers to test include carry_first vs. sum_first emission order, explicit query tokens, and longer step budgets for delayed grokking.",
     "Note that include_alphabet = false clamps each problem's minimum operand length to max(min_length, B), so length-matched comparisons against include_alphabet = true require min_length >= max_base."
   ],
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-11-18-3a69456-wondrous-kodiak",
+      "label": "cls (token_type_pe, 100k)",
+      "note": "Baseline cls with sinusoidal PE; reaches >=95% ID EM by 25k steps (100% peak at 50k, 98.5% final)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-rational-grub",
+      "label": "cls (token_type_nope, 200k)",
+      "note": "Dropping sinusoidal PE still reaches 100% ID EM, with delayed grokking (>=95% at 110k steps)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-picked-husky",
+      "label": "cls (nope, 200k)",
+      "note": "Pure nope cls still converges to 99.5% final (100% peak at 180k, >=95% at 140k)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-neat-redfish",
+      "label": "step_ar (token_type_pe, sum_first, 100k)",
+      "note": "Baseline step_ar with PE and no query tokens; reaches >=95% by 30k steps (100% peak, 99.5% final)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-adjusted-heron",
+      "label": "step_ar (token_type_pe, sum_first, query tokens, 100k)",
+      "note": "Direct query-token comparison against neat-redfish; reaches >=95% slightly earlier (25k vs. 30k) and 100% final."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-robust-squid",
+      "label": "step_ar (token_type_nope, sum_first, query tokens, 200k)",
+      "note": "step_ar without PE in sum_first order; reaches >=95% at 140k steps (100% peak, 99.5% final)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-glowing-amoeba",
+      "label": "step_ar (token_type_nope, carry_first, query tokens, 200k)",
+      "note": "Matched carry_first counterpart to robust-squid; reaches >=95% at 130k steps and 100% final."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-fluent-duckling",
+      "label": "step_ar (nope, carry_first, query tokens, 200k)",
+      "note": "Pure nope step_ar reaches 74.5% ID EM at 200k steps—still short of full convergence under cold counting."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-harmless-quetzal",
+      "label": "step_fork (token_type_pe, 100k)",
+      "note": "Reaches 100% ID EM (>=95% at 20k steps), but ~2x slower in wall-clock time than cls/step_ar due to 3x branched sequences per step."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-fond-albacore",
+      "label": "ar (sum_first, 100k)",
+      "note": "Baseline full-trace ar; fastest convergence in both steps and wall-clock (>=95% at 20k steps / 26.8 min, 100% final)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-capable-viper",
+      "label": "ar (sum_first, query tokens, 100k)",
+      "note": "Adding query tokens to ar slows convergence (>=95% at 50k vs. 20k steps) while still reaching 100% final."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-deciding-dodo",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, 200k)",
+      "note": "Reaches 81.0% ID EM at 200k steps; still climbing and not yet converged to ~100%."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-enough-orca",
+      "label": "addressed_ar (include_alphabet=true, L=12..20, 200k)",
+      "note": "Length-matched preamble baseline for zero-preamble comparison; reaches >=95% ID EM by 20k steps and 100% final."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-stunning-platypus",
+      "label": "addressed_ar (include_alphabet=false, L=12..20, 200k)",
+      "note": "Zero-preamble counterpart to enough-orca; converges to 100% ID EM without an alphabet section (>=95% at 70k steps)."
+    }
+  ],
   "conclusion": null
 }

@@ -1,12 +1,88 @@
 {
   "title": "Zero-shot base interpolation",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "comparison",
   "question": "Which variants and training setups generalise zero-shot to unseen bases inside the trained range (e.g. B = 3, 5, 6, 7, 9 when training on {2, 4, 8, 10}) rather than memorising per-base tables?",
   "notes": [
     "Key levers to test: training base set size and density (e.g. {2, 10} vs. {2, 4, 8, 10} vs. denser sets), variant and embedding mode, sum_first vs. carry_first emission order, and weight decay.",
     "Watch for OOD overtraining decay: zero-shot base accuracy often peaks mid-training and drops as in-domain loss approaches zero, so evaluate across checkpoints rather than only at the final step."
   ],
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-11-18-add1fb0-thorough-oyster",
+      "label": "ar (bases={2,10})",
+      "note": "Sparse 2-base bracket yields weak base-3 interpolation (12.5% final / 13.0% peak)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-fond-albacore",
+      "label": "ar (bases={2,4,8,10})",
+      "note": "Standard 4-base ar baseline; peaks at 36.5% base-3 EM at 10k steps before decaying to 17.5% final."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-tolerant-stingray",
+      "label": "ar (bases={2,4,5,6,8,10})",
+      "note": "Denser 6-base training set yields the highest final base-3 EM (44.0% final / 56.0% peak at 35k)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-renewing-mantis",
+      "label": "ar (bases={2,4,8,10,16})",
+      "note": "Widened span where both B = 3 (20.0% final / 33.0% peak) and B = 12 (11.0% final / 25.5% peak at 20k) are interpolated."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-wondrous-kodiak",
+      "label": "cls (token_type_pe)",
+      "note": "cls with sinusoidal PE stays low on base-3 interpolation (13.5% final / 17.5% peak)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-rational-grub",
+      "label": "cls (token_type_nope)",
+      "note": "Dropping sinusoidal PE lifts cls base-3 interpolation sharply (33.5% final / 65.0% peak at 180k)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-picked-husky",
+      "label": "cls (nope)",
+      "note": "Pure nope peaks at 49.0% base-3 EM (90k steps) then decays steeply to 9.5% by 200k."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-adjusted-heron",
+      "label": "step_ar (token_type_pe, sum_first, query tokens)",
+      "note": "Matched PE baseline for robust-squid; remains low on base-3 (11.5% final / 14.5% peak)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-robust-squid",
+      "label": "step_ar (token_type_nope, sum_first, query tokens)",
+      "note": "Strongest harnessed base-3 interpolation (37.0% final / 72.5% peak at 80k)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-glowing-amoeba",
+      "label": "step_ar (token_type_nope, carry_first, query tokens)",
+      "note": "Direct carry_first comparison against robust-squid; base-3 EM drops to 14.0% final / 32.5% peak."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-harmless-quetzal",
+      "label": "step_fork (token_type_pe)",
+      "note": "Collapses to 1.0% final base-3 EM (14.0% peak at 25k) despite 100% ID EM."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-deciding-dodo",
+      "label": "addressed_step_ar (nope, carry_first, query tokens)",
+      "note": "Moderate base-3 transfer (23.5% final / 35.0% peak, 73.2% step acc) even at 81.0% ID EM."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-enough-orca",
+      "label": "addressed_ar (include_alphabet=true, L=12..20)",
+      "note": "Fails to interpolate to base 3 (0.5% EM, 31.9% step acc—genuine non-transfer, not just L=12..20)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-capable-viper",
+      "label": "ar (query tokens, wd=0.1)",
+      "note": "Query tokens boost ar base-3 EM over fond-albacore (27.5% final / 54.0% peak at 20k); wd=0.1 control for legal-kangaroo."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-legal-kangaroo",
+      "label": "ar (query tokens, wd=1.0)",
+      "note": "Higher weight decay lifts peak base-3 EM to 75.5% at 20k (highest across all runs), though it still decays to 19.5% final."
+    }
+  ],
   "conclusion": null
 }
