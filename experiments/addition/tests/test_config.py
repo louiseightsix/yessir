@@ -69,6 +69,7 @@ def test_default_configs_and_derived_properties():
     assert cfg.log_every == 100
     assert cfg.eval_every is None
     assert cfg.eval_permuted_canonical is True
+    assert cfg.eval_carry_chain is False
     assert cfg.effective_eval_every == 5_000
     assert (
         cfg.derived_summary()
@@ -398,6 +399,10 @@ def test_config_validation_rejections():
             )
     with pytest.raises(ValueError, match="eval_extrap_max_length .* must be >"):
         AdditionConfig(max_length=20, eval_extrap_max_length=20)
+    with pytest.raises(
+        ValueError, match="eval_carry_chain=True requires max_length >= 4"
+    ):
+        AdditionConfig(max_length=3, eval_carry_chain=True)
     with pytest.raises(ValueError, match="p_prior must be in 0.0..1.0"):
         AdditionConfig(p_prior=1.2)
     with pytest.raises(ValueError, match="p_chain must be in 0.0..1.0"):
@@ -620,6 +625,66 @@ def test_eval_splits_with_interior_length_gap():
     )
 
 
+def test_eval_carry_chain_split_and_gap_compatibility():
+    cfg = AdditionConfig(
+        bases="2,4,8,10",
+        min_length=1,
+        max_length=20,
+        exclude_min_length=9,
+        exclude_max_length=12,
+        eval_ood_bases="",
+        eval_extrap_max_length=None,
+        eval_permuted_canonical=False,
+        eval_carry_chain=True,
+        p_prior=0.25,
+        eval_p_chain=0.2,
+        seed=42,
+        eval_seed=999,
+    )
+    assert "splits=[id,interp_len,carry_chain]" in cfg.derived_summary()
+    splits = cfg.eval_splits()
+    assert splits[-1] == EvalSplit(
+        name="carry_chain",
+        prefix="carry_chain_",
+        bases=(2, 4, 8, 10),
+        min_length=4,
+        max_length=20,
+        exclude_length_range=(9, 12),
+        p_prior=0.25,
+        permuted_canonical=False,
+        p_chain=1.0,
+        seed="999:eval:carry_chain",
+    )
+
+    # When `min_length > 4`, `carry_chain` preserves `min_length`.
+    cfg_min6 = AdditionConfig(
+        min_length=6,
+        max_length=10,
+        eval_ood_bases=None,
+        eval_extrap_max_length=None,
+        eval_permuted_canonical=False,
+        eval_carry_chain=True,
+    )
+    assert cfg_min6.eval_splits()[-1].min_length == 6
+
+    # Minimum valid `max_length=4` and zero-preamble mode work cleanly.
+    cfg_min4 = AdditionConfig(min_length=1, max_length=4, eval_carry_chain=True)
+    assert cfg_min4.eval_splits()[-1].min_length == 4
+    assert cfg_min4.eval_splits()[-1].max_length == 4
+
+    cfg_zero_cc = AdditionAddressedArConfig(
+        bases="2,4,8,10",
+        min_length=1,
+        max_length=20,
+        exclude_min_length=9,
+        exclude_max_length=12,
+        eval_ood_bases="3,12",
+        eval_carry_chain=True,
+        include_alphabet=False,
+    )
+    assert cfg_zero_cc.eval_splits()[-1].name == "carry_chain"
+
+
 def test_json_round_trip():
     original = AdditionClsConfig(
         bases="2, 5, 10",
@@ -655,6 +720,7 @@ def test_json_round_trip():
         eval_ood_bases="3, 8",
         eval_extrap_max_length=None,
         eval_permuted_canonical=False,
+        eval_carry_chain=True,
         p_terminal=0.35,
     )
     assert original.bases == "2,5,10"

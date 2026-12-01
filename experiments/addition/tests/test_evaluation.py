@@ -44,6 +44,7 @@ def test_perfect_predictions_score_100_percent_and_zero_errors():
         oracle_step_accuracy=1.0,
         digit_accuracy=1.0,
         carry_accuracy=1.0,
+        ripple_carry_accuracy=None,
         halt_accuracy=1.0,
         address_accuracy=None,
         out_of_alphabet=0.0,
@@ -60,6 +61,7 @@ def test_perfect_predictions_score_100_percent_and_zero_errors():
         "oracle_step_accuracy": 1.0,
         "digit_accuracy": 1.0,
         "carry_accuracy": 1.0,
+        "ripple_carry_accuracy": None,
         "halt_accuracy": 1.0,
         "address_accuracy": None,
         "out_of_alphabet": 0.0,
@@ -78,6 +80,107 @@ def test_carry_accuracy_is_none_when_no_column_has_nonzero_carry():
 
     assert metrics.exact_match == 1.0
     assert metrics.carry_accuracy is None
+    assert metrics.ripple_carry_accuracy is None
+
+
+def test_ripple_carry_accuracy_triggered_foil_short_runs_and_edge_cases():
+    # 1. Short 1- and 2-column `B - 1` runs (and `k = 0` itself) do NOT count -> `None`.
+    short_triggered = _prob(
+        SymbolSet.DECIMAL, b"599", b"600"
+    )  # runs: 0, 1, 2, overflow 0
+    short_triggered_steps = reference_add(
+        short_triggered.alphabet, short_triggered.a, short_triggered.b
+    )
+    all_nines_len3 = _prob(
+        SymbolSet.DECIMAL, b"999", b"000"
+    )  # k=0 ignored -> runs: 0, 1, 2
+    all_nines_len3_steps = reference_add(
+        all_nines_len3.alphabet, all_nines_len3.a, all_nines_len3.b
+    )
+    m_short = score_predictions(
+        [
+            (
+                short_triggered,
+                short_triggered_steps,
+                _perfect_preds(short_triggered_steps),
+            ),
+            (
+                all_nines_len3,
+                all_nines_len3_steps,
+                _perfect_preds(all_nines_len3_steps),
+            ),
+        ]
+    )
+    assert m_short.ripple_carry_accuracy is None
+
+    # 2. Triggered 4-column `B - 1` chain (`a = '59999', b = '60000'`, 6 steps including overflow):
+    # `k = 0` trigger, `k = 1..4` have runs 1, 2, 3, 4; overflow `k = 5` has `0 + 0 != 9`.
+    # Only `k = 3` and `k = 4` are ripple-carry columns (`2` steps).
+    trig_prob = _prob(SymbolSet.DECIMAL, b"59999", b"60000")
+    trig_steps = reference_add(trig_prob.alphabet, trig_prob.a, trig_prob.b)
+    assert len(trig_steps) == 6
+
+    # Failing k=1, k=2, and overflow k=5 while passing k=3, k=4 still gives 1.0 ripple_carry_accuracy.
+    wrong_non_ripple = list(_perfect_preds(trig_steps))
+    for k in (1, 2, 5):
+        wrong_non_ripple[k] = StepPrediction(sum_digit=ord("8"), carry_out=ord("0"))
+    m_trig_pass = score_predictions([(trig_prob, trig_steps, wrong_non_ripple)])
+    assert m_trig_pass.ripple_carry_accuracy == 1.0
+
+    # Failing k=3 (carry mismatch) while passing k=4 gives 0.5 ripple_carry_accuracy.
+    half_ripple = list(_perfect_preds(trig_steps))
+    half_ripple[3] = StepPrediction(
+        sum_digit=trig_steps[3].sum_digit, carry_out=ord("0")
+    )
+    m_trig_half = score_predictions([(trig_prob, trig_steps, half_ripple)])
+    assert m_trig_half.ripple_carry_accuracy == pytest.approx(0.5)
+
+    # Syntax failure on k=4 also counts as incorrect on ripple_carry_accuracy.
+    syn_ripple = list(_perfect_preds(trig_steps))
+    syn_ripple[4] = StepPrediction(
+        sum_digit=trig_steps[4].sum_digit,
+        carry_out=trig_steps[4].carry_out,
+        syntax_ok=False,
+    )
+    assert score_predictions(
+        [(trig_prob, trig_steps, syn_ripple)]
+    ).ripple_carry_accuracy == pytest.approx(0.5)
+
+    # Premature halt before k=3 misses both ripple columns -> 0.0.
+    m_trunc = score_predictions(
+        [(trig_prob, trig_steps, _perfect_preds(trig_steps[:2]))]
+    )
+    assert m_trunc.ripple_carry_accuracy == 0.0
+
+    # 3. Un-triggered `B - 1` foil (`a = '2999', b = '3000'`, 4 steps, zero carries):
+    # `k = 0` foil (`2 + 3 = 5`), `k = 1..3` have runs 1, 2, 3 -> `k = 3` is counted!
+    foil_prob = _prob(SymbolSet.DECIMAL, b"2999", b"3000")
+    foil_steps = reference_add(foil_prob.alphabet, foil_prob.a, foil_prob.b)
+    assert len(foil_steps) == 4
+    m_foil_ok = score_predictions([(foil_prob, foil_steps, _perfect_preds(foil_steps))])
+    assert m_foil_ok.carry_accuracy is None
+    assert m_foil_ok.ripple_carry_accuracy == 1.0
+
+    foil_wrong_k3 = list(_perfect_preds(foil_steps))
+    foil_wrong_k3[3] = StepPrediction(sum_digit=ord("0"), carry_out=ord("1"))
+    m_foil_bad = score_predictions([(foil_prob, foil_steps, foil_wrong_k3)])
+    assert m_foil_bad.ripple_carry_accuracy == 0.0
+
+    # 4. Binary (`B = 2`) triggered chain + decimal foil pooled with `per_base_metrics`:
+    # `a = '1010', b = '1101'` -> k=0: 1+1=2 (trigger), k=1..3: 0+1, 1+0, 0+1 (runs 1, 2, 3), k=4 overflow.
+    bin_prob = _prob(b"01", b"1010", b"1101")
+    bin_steps = reference_add(bin_prob.alphabet, bin_prob.a, bin_prob.b)
+    per_base: dict[int, EvalMetrics] = {}
+    pooled = score_predictions(
+        [
+            (bin_prob, bin_steps, _perfect_preds(bin_steps)),  # 1/1 ripple step
+            (foil_prob, foil_steps, foil_wrong_k3),  # 0/1 ripple step
+        ],
+        per_base_metrics=per_base,
+    )
+    assert pooled.ripple_carry_accuracy == pytest.approx(0.5)
+    assert per_base[2].ripple_carry_accuracy == 1.0
+    assert per_base[10].ripple_carry_accuracy == 0.0
 
 
 def test_step_digit_carry_and_halt_accuracies_distinguish_partial_errors():

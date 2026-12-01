@@ -293,24 +293,113 @@ def test_prior_mixture_and_permuted_canonical_alphabets():
 
 
 def test_carry_chain_injection_produces_multi_column_carries():
-    """With `p_chain=1.0` and `min_length >= 4` in base 10, every problem has a >=2-step carry chain."""
+    """With `p_chain=1.0` and `min_length >= 4` in base 10, every problem injects a triggered or foil `B - 1` chain."""
     probs = list(
         itertools.islice(
             iter_problems(
                 bases=(10,), min_length=4, max_length=6, p_chain=1.0, seed=99
             ),
-            30,
+            60,
         )
     )
+    triggered_count = 0
+    foil_count = 0
     for prob in probs:
         steps = reference_add(prob.alphabet, prob.a, prob.b)
-        s_1 = prob.alphabet[1]
-        # At least 2 consecutive columns (start i and propagated i + 1) must emit carry_out == s_1.
-        has_consecutive_carries = any(
-            s_prev.carry_out == s_1 and s_curr.carry_out == s_1
-            for s_prev, s_curr in itertools.pairwise(steps)
+        rank = {sym: idx for idx, sym in enumerate(prob.alphabet)}
+        s_0, s_1 = prob.alphabet[0], prob.alphabet[1]
+        n_shared = min(len(prob.a), len(prob.b))
+        # Every problem must contain a starting column `i` followed by a `B - 1` column `i + 1`.
+        has_triggered = False
+        has_foil = False
+        for i in range(n_shared - 1):
+            next_is_b_minus_1 = rank[prob.a[i + 1]] + rank[prob.b[i + 1]] == 9
+            if not next_is_b_minus_1:
+                continue
+            if steps[i].carry_out == s_1 and steps[i + 1].carry_out == s_1:
+                has_triggered = True
+            if steps[i].carry_out == s_0 and steps[i + 1].carry_out == s_0:
+                has_foil = True
+        assert has_triggered or has_foil
+        if has_triggered:
+            triggered_count += 1
+        if has_foil:
+            foil_count += 1
+    assert triggered_count > 10
+    assert foil_count > 10
+
+
+@pytest.mark.parametrize("base", [2, 10])
+def test_carry_chain_injection_balanced_triggered_vs_foil_across_bases(base: int):
+    """Under `p_chain=1.0`, deep (`>= 3`-column) `B - 1` runs are balanced ~50/50 triggered vs foil."""
+    probs = list(
+        itertools.islice(
+            iter_problems(
+                bases=(base,), min_length=4, max_length=10, p_chain=1.0, seed=404 + base
+            ),
+            2000,
         )
-        assert has_consecutive_carries
+    )
+    triggered_cols = 0
+    foil_cols = 0
+    for prob in probs:
+        steps = reference_add(prob.alphabet, prob.a, prob.b)
+        rank = {sym: idx for idx, sym in enumerate(prob.alphabet)}
+        s_1 = prob.alphabet[1]
+        run = 0
+        for k, step in enumerate(steps):
+            if k >= 1:
+                v_a = rank[prob.a[k]] if k < len(prob.a) else 0
+                v_b = rank[prob.b[k]] if k < len(prob.b) else 0
+                run = run + 1 if v_a + v_b == base - 1 else 0
+            if run >= 3:
+                if step.carry_in == s_1:
+                    triggered_cols += 1
+                else:
+                    foil_cols += 1
+
+    total = triggered_cols + foil_cols
+    assert total >= 500
+    triggered_share = triggered_cols / total
+    assert 0.42 <= triggered_share <= 0.58
+
+
+def test_carry_chain_injection_uniform_trigger_and_foil_pairs():
+    """At `B = 10`, column-0 trigger and foil pairs are uniform over all 45 pairs in each half."""
+    # `min_length == max_length == 2` with `p_chain=1.0` forces `m = 1, i = 0` on every problem.
+    probs = list(
+        itertools.islice(
+            iter_problems(
+                bases=(10,), min_length=2, max_length=2, p_chain=1.0, seed=777
+            ),
+            9000,
+        )
+    )
+    trigger_counts: dict[tuple[int, int], int] = {}
+    foil_counts: dict[tuple[int, int], int] = {}
+    for prob in probs:
+        rank = {sym: idx for idx, sym in enumerate(prob.alphabet)}
+        pair = (rank[prob.a[0]], rank[prob.b[0]])
+        assert rank[prob.a[1]] + rank[prob.b[1]] == 9
+        total = pair[0] + pair[1]
+        assert total != 9
+        if total >= 10:
+            trigger_counts[pair] = trigger_counts.get(pair, 0) + 1
+        else:
+            foil_counts[pair] = foil_counts.get(pair, 0) + 1
+
+    expected_trigger_pairs = {
+        (u, v) for u in range(10) for v in range(10) if u + v >= 10
+    }
+    expected_foil_pairs = {(u, v) for u in range(10) for v in range(10) if u + v <= 8}
+    assert set(trigger_counts.keys()) == expected_trigger_pairs
+    assert set(foil_counts.keys()) == expected_foil_pairs
+
+    triggered_total = sum(trigger_counts.values())
+    assert 0.46 <= triggered_total / len(probs) <= 0.54
+    # Eliminates the old 9:1 skew between `(1, 9)` and `(9, 1)`.
+    assert 0.7 <= trigger_counts[(1, 9)] / trigger_counts[(9, 1)] <= 1.4
+    assert 0.7 <= foil_counts[(0, 8)] / foil_counts[(8, 0)] <= 1.4
 
 
 def test_iter_problem_steps_decouples_problem_stream_and_oversamples_terminal():
@@ -389,8 +478,17 @@ def test_iter_problems_matches_create_alphabet_rng_stream_and_validated_oracle(
         if n_shared >= 2 and rng.random() < 0.25:
             m = rng.randint(1, n_shared - 1)
             i = rng.randint(0, n_shared - 1 - m)
-            a_vals[i] = rng.randint(1, base - 1)
-            b_vals[i] = rng.randint(base - a_vals[i], base - 1)
+            triggered = rng.random() < 0.5
+            while True:
+                u = rng.randrange(base)
+                v = rng.randrange(base)
+                if triggered:
+                    if u + v >= base:
+                        break
+                elif u + v <= base - 2:
+                    break
+            a_vals[i] = u
+            b_vals[i] = v
             for j in range(i + 1, i + 1 + m):
                 a_vals[j] = rng.randrange(base)
                 b_vals[j] = base - 1 - a_vals[j]

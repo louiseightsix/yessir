@@ -42,7 +42,7 @@ class StepPrediction:
     canonical_address_ok: bool | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EvalMetrics:
     """Evaluation metrics and 4-way first-error rates over `addition` problems (`spec/task.md` §3).
 
@@ -62,6 +62,7 @@ class EvalMetrics:
     oracle_step_accuracy: float
     digit_accuracy: float
     carry_accuracy: float | None
+    ripple_carry_accuracy: float | None = None
     halt_accuracy: float
     address_accuracy: float | None
     out_of_alphabet: float
@@ -245,6 +246,8 @@ def score_predictions(
     digit_ok_count = 0
     carry_active_steps = 0
     carry_ok_count = 0
+    ripple_carry_steps = 0
+    ripple_carry_ok_count = 0
     address_ok_count = 0
     error_counts: dict[FirstErrorType, int] = dict.fromkeys(FirstErrorType, 0)
 
@@ -258,11 +261,28 @@ def score_predictions(
             error_counts[first_err] += 1
 
         s_0 = problem.alphabet[0]
+        base = len(problem.alphabet)
+        rank = {sym: idx for idx, sym in enumerate(problem.alphabet)}
+        propagate_run = 0
         for k, step in enumerate(steps):
             total_steps += 1
             is_carry_active = (step.carry_in != s_0) or (step.carry_out != s_0)
             if is_carry_active:
                 carry_active_steps += 1
+
+            # Track consecutive `v_a + v_b == B - 1` propagation columns
+            # preceded by a trigger/foil column `i >= 0` (`k >= 1` only; at an
+            # overflow column `K`, missing digits give `0 + 0 != B - 1`).
+            if k >= 1:
+                v_a = rank[problem.a[k]] if k < len(problem.a) else 0
+                v_b = rank[problem.b[k]] if k < len(problem.b) else 0
+                if v_a + v_b == base - 1:
+                    propagate_run += 1
+                else:
+                    propagate_run = 0
+            is_ripple_carry = propagate_run >= 3
+            if is_ripple_carry:
+                ripple_carry_steps += 1
 
             if k < len(preds):
                 pred = preds[k]
@@ -274,6 +294,8 @@ def score_predictions(
                     step_ok_count += 1
                 if is_carry_active and both_ok:
                     carry_ok_count += 1
+                if is_ripple_carry and both_ok:
+                    ripple_carry_ok_count += 1
                 if track_addresses and pred.address_ok is True:
                     address_ok_count += 1
 
@@ -319,6 +341,11 @@ def score_predictions(
         digit_accuracy=digit_ok_count / total_steps,
         carry_accuracy=(
             carry_ok_count / carry_active_steps if carry_active_steps > 0 else None
+        ),
+        ripple_carry_accuracy=(
+            ripple_carry_ok_count / ripple_carry_steps
+            if ripple_carry_steps > 0
+            else None
         ),
         halt_accuracy=halt_ok_count / num_problems,
         address_accuracy=(address_ok_count / total_steps if track_addresses else None),

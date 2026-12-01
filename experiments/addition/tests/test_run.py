@@ -148,6 +148,7 @@ def test_dispatch_addition_cls_smoke_run_writes_headline_and_diagnostic_artefact
         "oracle_step_accuracy",
         "digit_accuracy",
         "carry_accuracy",
+        "ripple_carry_accuracy",
         "halt_accuracy",
         "address_accuracy",
         "syntax_malformation",
@@ -595,7 +596,7 @@ def test_addition_periodic_eval_every_records_eval_jsonl_without_perturbing_trai
         assert any(k in row["splits"] for k in ("extrap_len_base2", "extrap_len_base4"))
         assert row["splits"]["id"]["exact_match"] == row["exact_match"]
         assert row["splits"]["ood_base3"]["exact_match"] == row["ood_base3_exact_match"]
-        assert len(row["splits"]["id"]) == 11
+        assert len(row["splits"]["id"]) == 12
 
     assert {k: eval_rows[-1][k] for k in headline_keys} == res_periodic
     assert eval_rows[-1]["splits"] == json.loads(
@@ -723,6 +724,90 @@ def test_addition_interior_length_gap_smoke_run_writes_interp_len_artefacts(
         assert "interp_len" in row["splits"]
         assert (
             row["splits"]["interp_len"]["exact_match"] == row["interp_len_exact_match"]
+        )
+    assert eval_rows[-1]["splits"] == loaded_splits
+
+
+def test_addition_eval_carry_chain_smoke_run_writes_carry_chain_artefacts(
+    tmp_path: Path,
+):
+    """Opt-in `--eval-carry-chain` records `carry_chain` and `ripple_carry_accuracy` across artefacts."""
+    run_dir = tmp_path / "2026-12-01-0000000-carry-chain-smoke"
+    eval_results = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "addition",
+            "ar",
+            "--out-dir",
+            str(run_dir),
+            "--bases",
+            "2,4",
+            "--min-length",
+            "1",
+            "--max-length",
+            "6",
+            "--eval-ood-bases",
+            "",
+            "--eval-extrap-max-length",
+            "none",
+            "--no-eval-permuted-canonical",
+            "--eval-carry-chain",
+            "--max-steps",
+            "2",
+            "--eval-every",
+            "1",
+            "--batch-size",
+            "2",
+            "--num-eval-problems",
+            "16",
+            "--eval-batch-size",
+            "8",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+        ],
+    )
+    assert eval_results is not None
+    expected_headline_keys = [
+        "exact_match",
+        "step_accuracy",
+        "carry_chain_exact_match",
+        "carry_chain_step_accuracy",
+    ]
+    assert list(eval_results.keys()) == expected_headline_keys
+
+    config_payload = json.loads((run_dir / "config.json").read_text())
+    loaded_cfg = AdditionArConfig.from_dict(config_payload["config"])
+    assert loaded_cfg.eval_carry_chain is True
+
+    loaded_eval = json.loads((run_dir / "eval.json").read_text())
+    assert loaded_eval == eval_results
+
+    loaded_splits = json.loads((run_dir / "eval_splits.json").read_text())
+    assert {"id", "carry_chain"}.issubset(loaded_splits.keys())
+    assert any(k in loaded_splits for k in ("carry_chain_base2", "carry_chain_base4"))
+    cc_metrics = loaded_splits["carry_chain"]
+    assert cc_metrics["exact_match"] == loaded_eval["carry_chain_exact_match"]
+    assert cc_metrics["step_accuracy"] == loaded_eval["carry_chain_step_accuracy"]
+    assert isinstance(cc_metrics["ripple_carry_accuracy"], float)
+    assert 0.0 <= cc_metrics["ripple_carry_accuracy"] <= 1.0
+
+    eval_rows = [
+        json.loads(line) for line in (run_dir / "eval.jsonl").read_text().splitlines()
+    ]
+    assert [row["step"] for row in eval_rows] == [1, 2]
+    for row in eval_rows:
+        assert 0.0 <= row["carry_chain_exact_match"] <= 1.0
+        assert 0.0 <= row["carry_chain_step_accuracy"] <= 1.0
+        assert "carry_chain" in row["splits"]
+        assert (
+            row["splits"]["carry_chain"]["exact_match"]
+            == row["carry_chain_exact_match"]
         )
     assert eval_rows[-1]["splits"] == loaded_splits
 

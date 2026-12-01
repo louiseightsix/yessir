@@ -80,11 +80,11 @@ def train_and_evaluate(
     Writes three evaluation artefacts when `out_dir` is given:
     - `eval.jsonl`: one JSON record per evaluated checkpoint (including `max_steps`)
       with `step`, `elapsed_sec`, top-level headline pairs matching `eval.json`, and
-      a nested `"splits"` dict holding all 11 `EvalMetrics` fields per split (plus
+      a nested `"splits"` dict holding all 12 `EvalMetrics` fields per split (plus
       `{split}_base{b}` per-base slices for multi-base splits).
     - `eval.json`: final-step compact headline pairs (`exact_match`, `step_accuracy`)
       per split for `web/` tables and charts.
-    - `eval_splits.json`: final-step full 11-field diagnostic `EvalMetrics` keyed by
+    - `eval_splits.json`: final-step full 12-field diagnostic `EvalMetrics` keyed by
       split name (plus `{split}_base{b}` per-base slices for multi-base splits).
     """
     resolved_device = resolve_device(device)

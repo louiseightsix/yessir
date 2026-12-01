@@ -173,6 +173,7 @@ class AdditionConfig(ExperimentConfig):
         default=40, metadata={"domain": "int > max_length or None", "step": 5}
     )
     eval_permuted_canonical: bool = True
+    eval_carry_chain: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol_set", SymbolSetName(self.symbol_set))
@@ -286,6 +287,25 @@ class AdditionConfig(ExperimentConfig):
                 f"eval_extrap_max_length ({self.eval_extrap_max_length}) must be > "
                 f"max_length ({self.max_length}), or None to disable"
             )
+        if self.eval_carry_chain:
+            if self.max_length < 4:
+                raise ValueError(
+                    f"eval_carry_chain=True requires max_length >= 4, got {self.max_length}"
+                )
+            if self.exclude_length_range is not None:
+                ex_min, ex_max = self.exclude_length_range
+                cc_min = max(self.min_length, 4)
+                for b in train_bases:
+                    valid_lengths = [
+                        length
+                        for length in range(cc_min, self.max_length + 1)
+                        if not (ex_min <= length <= ex_max)
+                    ]
+                    if not valid_lengths:
+                        raise ValueError(
+                            f"eval_carry_chain=True leaves no valid operand lengths for base {b} "
+                            f"in [{cc_min}, {self.max_length}] outside [{ex_min}, {ex_max}]"
+                        )
 
         if not (0.0 <= self.p_prior <= 1.0):
             raise ValueError(f"p_prior must be in 0.0..1.0, got {self.p_prior}")
@@ -516,6 +536,21 @@ class AdditionConfig(ExperimentConfig):
                     seed=self._split_seed("permuted"),
                 )
             )
+        if self.eval_carry_chain:
+            splits.append(
+                EvalSplit(
+                    name="carry_chain",
+                    prefix="carry_chain_",
+                    bases=train_bases,
+                    min_length=max(self.min_length, 4),
+                    max_length=self.max_length,
+                    exclude_length_range=exclude_range,
+                    p_prior=self.p_prior,
+                    permuted_canonical=False,
+                    p_chain=1.0,
+                    seed=self._split_seed("carry_chain"),
+                )
+            )
         return tuple(splits)
 
     @property
@@ -667,6 +702,19 @@ def _validate_zero_preamble_lengths(
                     f"include_alphabet=False leaves no valid training lengths for base {b} "
                     f"in [{eff_min}, {config.max_length}] outside [{ex_min}, {ex_max}]"
                 )
+            if config.eval_carry_chain:
+                cc_eff_min = max(config.min_length, 4, b)
+                cc_valid = [
+                    length
+                    for length in range(cc_eff_min, config.max_length + 1)
+                    if not (ex_min <= length <= ex_max)
+                ]
+                if not cc_valid:
+                    raise ValueError(
+                        f"include_alphabet=False with eval_carry_chain=True leaves no valid "
+                        f"operand lengths for base {b} in [{cc_eff_min}, {config.max_length}] "
+                        f"outside [{ex_min}, {ex_max}]"
+                    )
         if ex_max < max_train_base:
             raise ValueError(
                 f"include_alphabet=False requires exclude_max_length ({ex_max}) >= "

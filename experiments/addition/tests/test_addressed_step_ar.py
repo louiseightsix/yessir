@@ -843,7 +843,7 @@ def test_partially_trained_addressed_step_ar_transformer_exact_match_matches_rol
             embedding_mode=embedding_mode,
             seed=7,
         ),
-        max_steps=110,
+        max_steps=140,
         batch_size=8,
         lr=8e-4,
     )

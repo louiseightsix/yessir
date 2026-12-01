@@ -541,14 +541,25 @@ def sample_problem(
     b_vals = [rng.randrange(base) for _ in range(len_b)]
 
     # Carry-chain injection (`spec/task.md` §1): with probability `p_chain`,
-    # set starting column `i` to generate a carry (`v_a + v_b >= B`) and the
-    # next `m` columns to propagate it (`v_a + v_b == B - 1`).
+    # set starting column `i` to unconditionally generate a carry
+    # (`v_a + v_b >= B`, 50%) or unconditionally block one (`v_a + v_b <= B - 2`,
+    # 50% un-triggered foil), drawn uniformly over the `B * (B - 1) / 2` pairs
+    # in each half, and set the next `m` columns to propagate (`v_a + v_b == B - 1`).
     n_shared = min(len_a, len_b)
     if p_chain > 0.0 and n_shared >= 2 and rng.random() < p_chain:
         m = rng.randint(1, n_shared - 1)
         i = rng.randint(0, n_shared - 1 - m)
-        a_vals[i] = rng.randint(1, base - 1)
-        b_vals[i] = rng.randint(base - a_vals[i], base - 1)
+        triggered = rng.random() < 0.5
+        while True:
+            u = rng.randrange(base)
+            v = rng.randrange(base)
+            if triggered:
+                if u + v >= base:
+                    break
+            elif u + v <= base - 2:
+                break
+        a_vals[i] = u
+        b_vals[i] = v
         for j in range(i + 1, i + 1 + m):
             a_vals[j] = rng.randrange(base)
             b_vals[j] = base - 1 - a_vals[j]
