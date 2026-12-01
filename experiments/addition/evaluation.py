@@ -50,6 +50,11 @@ class EvalMetrics:
     `oracle_step_accuracy` records single-step teacher-forced column accuracy as a
     diagnostic in `eval_splits.json` / `eval.jsonl`.
 
+    `digit_accuracy` is marginal `o_k` accuracy across all reference column steps,
+    `carry_out_accuracy` is marginal `c_{k+1}` accuracy across all reference column
+    steps, and `carry_accuracy` is joint `(o_k, c_{k+1})` step accuracy restricted
+    to carry-active columns (`c_k != s_0` or `c_{k+1} != s_0`).
+
     First-error rates use the total number of evaluated problems as their
     denominator (rather than failed problems only) so they remain well-defined
     when `exact_match == 1.0`, stay comparable across `num_eval_problems`, render
@@ -61,6 +66,7 @@ class EvalMetrics:
     step_accuracy: float
     oracle_step_accuracy: float
     digit_accuracy: float
+    carry_out_accuracy: float
     carry_accuracy: float | None
     ripple_carry_accuracy: float | None = None
     halt_accuracy: float
@@ -244,6 +250,7 @@ def score_predictions(
     total_steps = 0
     step_ok_count = 0
     digit_ok_count = 0
+    carry_out_ok_count = 0
     carry_active_steps = 0
     carry_ok_count = 0
     ripple_carry_steps = 0
@@ -287,9 +294,12 @@ def score_predictions(
             if k < len(preds):
                 pred = preds[k]
                 digit_ok = pred.syntax_ok and (pred.sum_digit == step.sum_digit)
-                both_ok = digit_ok and (pred.carry_out == step.carry_out)
+                carry_out_ok = pred.syntax_ok and (pred.carry_out == step.carry_out)
+                both_ok = digit_ok and carry_out_ok
                 if digit_ok:
                     digit_ok_count += 1
+                if carry_out_ok:
+                    carry_out_ok_count += 1
                 if both_ok:
                     step_ok_count += 1
                 if is_carry_active and both_ok:
@@ -339,6 +349,7 @@ def score_predictions(
         step_accuracy=rollout_step_acc,
         oracle_step_accuracy=resolved_oracle_acc,
         digit_accuracy=digit_ok_count / total_steps,
+        carry_out_accuracy=carry_out_ok_count / total_steps,
         carry_accuracy=(
             carry_ok_count / carry_active_steps if carry_active_steps > 0 else None
         ),

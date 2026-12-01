@@ -156,6 +156,7 @@ def test_dispatch_addition_cls_smoke_run_writes_headline_and_diagnostic_artefact
         "step_accuracy",
         "oracle_step_accuracy",
         "digit_accuracy",
+        "carry_out_accuracy",
         "carry_accuracy",
         "ripple_carry_accuracy",
         "halt_accuracy",
@@ -612,7 +613,7 @@ def test_addition_periodic_eval_every_records_eval_jsonl_without_perturbing_trai
         assert any(k in row["splits"] for k in ("extrap_len_base2", "extrap_len_base4"))
         assert row["splits"]["id"]["exact_match"] == row["exact_match"]
         assert row["splits"]["ood_base3"]["exact_match"] == row["ood_base3_exact_match"]
-        assert len(row["splits"]["id"]) == 12
+        assert len(row["splits"]["id"]) == 13
 
     assert {k: eval_rows[-1][k] for k in headline_keys} == res_periodic
     assert eval_rows[-1]["splits"] == json.loads(

@@ -43,6 +43,7 @@ def test_perfect_predictions_score_100_percent_and_zero_errors():
         step_accuracy=1.0,
         oracle_step_accuracy=1.0,
         digit_accuracy=1.0,
+        carry_out_accuracy=1.0,
         carry_accuracy=1.0,
         ripple_carry_accuracy=None,
         halt_accuracy=1.0,
@@ -60,6 +61,7 @@ def test_perfect_predictions_score_100_percent_and_zero_errors():
         "step_accuracy": 1.0,
         "oracle_step_accuracy": 1.0,
         "digit_accuracy": 1.0,
+        "carry_out_accuracy": 1.0,
         "carry_accuracy": 1.0,
         "ripple_carry_accuracy": None,
         "halt_accuracy": 1.0,
@@ -79,6 +81,7 @@ def test_carry_accuracy_is_none_when_no_column_has_nonzero_carry():
     metrics = score_predictions([(prob, steps, _perfect_preds(steps))])
 
     assert metrics.exact_match == 1.0
+    assert metrics.carry_out_accuracy == 1.0
     assert metrics.carry_accuracy is None
     assert metrics.ripple_carry_accuracy is None
 
@@ -206,8 +209,9 @@ def test_step_digit_carry_and_halt_accuracies_distinguish_partial_errors():
 
     # Neither problem achieved exact_match (2 failed problems: 1 procedural, 1 syntax).
     assert metrics.exact_match == 0.0
-    # 8 steps total: digit_ok on all 8/8; step_ok (both o_k and c_{k+1}) on 7/8; all 8 are carry-active.
+    # 8 steps total: digit_ok on all 8/8; carry_out_ok and step_ok on 7/8; all 8 are carry-active.
     assert metrics.digit_accuracy == 1.0
+    assert metrics.carry_out_accuracy == pytest.approx(7 / 8)
     assert metrics.step_accuracy == pytest.approx(7 / 8)
     assert metrics.carry_accuracy == pytest.approx(7 / 8)
     # Halt accuracy: Problem 1 halted properly, Problem 2 did not -> 1/2.
@@ -216,6 +220,47 @@ def test_step_digit_carry_and_halt_accuracies_distinguish_partial_errors():
     assert metrics.syntax_malformation == 0.5
     assert metrics.out_of_alphabet == 0.0
     assert metrics.prior_intrusion == 0.0
+
+
+def test_carry_out_accuracy_marginal_vs_joint_carry_accuracy():
+    """Marginal `carry_out_accuracy` tracks `c_{k+1}` independently of `o_k` and zero-carry steps."""
+    # 987 ('789') + 25 ('52') = 1012 ('2101'): 4 steps, all carry-active.
+    prob = _prob(SymbolSet.DECIMAL, b"789", b"52")
+    steps = reference_add(prob.alphabet, prob.a, prob.b)
+
+    # 100% accurate c_{k+1}, wrong o_k on every column -> carry_out_accuracy=1.0, digit/step/carry=0.0.
+    right_carry_wrong_sum = tuple(
+        StepPrediction(
+            sum_digit=ord("9") if s.sum_digit != ord("9") else ord("8"),
+            carry_out=s.carry_out,
+        )
+        for s in steps
+    )
+    m_carry_only = score_predictions([(prob, steps, right_carry_wrong_sum)])
+    assert m_carry_only.carry_out_accuracy == 1.0
+    assert m_carry_only.digit_accuracy == 0.0
+    assert m_carry_only.step_accuracy == 0.0
+    assert m_carry_only.carry_accuracy == 0.0
+    assert m_carry_only.exact_match == 0.0
+
+    # Zero-carry problem (12 + 34 = 46): wrong c_{k+1} on k=0 still lowers carry_out_accuracy
+    # even though carry_accuracy is None.
+    no_carry_prob = _prob(SymbolSet.DECIMAL, b"21", b"43")
+    no_carry_steps = reference_add(
+        no_carry_prob.alphabet, no_carry_prob.a, no_carry_prob.b
+    )
+    half_carry_preds = [
+        StepPrediction(sum_digit=no_carry_steps[0].sum_digit, carry_out=ord("1")),
+        StepPrediction(
+            sum_digit=no_carry_steps[1].sum_digit,
+            carry_out=no_carry_steps[1].carry_out,
+        ),
+    ]
+    m_no_carry = score_predictions([(no_carry_prob, no_carry_steps, half_carry_preds)])
+    assert m_no_carry.digit_accuracy == 1.0
+    assert m_no_carry.carry_out_accuracy == pytest.approx(0.5)
+    assert m_no_carry.step_accuracy == pytest.approx(0.5)
+    assert m_no_carry.carry_accuracy is None
 
 
 def test_prior_intrusion_detects_true_canonical_arithmetic_sum_and_carry():
@@ -588,6 +633,7 @@ def test_score_predictions_variable_length_rollout_and_oracle_diagnostic():
     assert m_trunc.step_accuracy == pytest.approx(0.25)
     assert m_trunc.oracle_step_accuracy == pytest.approx(0.75)
     assert m_trunc.digit_accuracy == pytest.approx(0.25)
+    assert m_trunc.carry_out_accuracy == pytest.approx(0.25)
     assert m_trunc.carry_accuracy == pytest.approx(0.25)
     assert m_trunc.address_accuracy == pytest.approx(0.25)
     assert m_trunc.halt_accuracy == 0.0
@@ -606,6 +652,7 @@ def test_score_predictions_variable_length_rollout_and_oracle_diagnostic():
     m_over = score_predictions([(prob, steps, overrun)])
     assert m_over.exact_match == 0.0
     assert m_over.step_accuracy == 1.0
+    assert m_over.carry_out_accuracy == 1.0
     assert m_over.halt_accuracy == 0.0
     assert m_over.syntax_malformation == 1.0
 
@@ -613,11 +660,13 @@ def test_score_predictions_variable_length_rollout_and_oracle_diagnostic():
     m_empty = score_predictions([(prob, steps, ())], track_addresses=True)
     assert m_empty.exact_match == 0.0
     assert m_empty.step_accuracy == 0.0
+    assert m_empty.digit_accuracy == 0.0
+    assert m_empty.carry_out_accuracy == 0.0
     assert m_empty.address_accuracy == 0.0
     assert m_empty.halt_accuracy == 0.0
     assert m_empty.syntax_malformation == 1.0
 
-    # 4. `syntax_ok=False` gates `digit_accuracy`, `step_accuracy`, and `carry_accuracy` (`E-1`).
+    # 4. `syntax_ok=False` gates `digit_accuracy`, `carry_out_accuracy`, `step_accuracy`, and `carry_accuracy` (`E-1`).
     bad_syntax = list(_perfect_preds(steps))
     bad_syntax[0] = StepPrediction(
         sum_digit=steps[0].sum_digit,
@@ -641,6 +690,7 @@ def test_score_predictions_variable_length_rollout_and_oracle_diagnostic():
     m_syn = score_predictions([(prob, steps, bad_syntax)], track_addresses=True)
     assert m_syn.exact_match == 0.0
     assert m_syn.digit_accuracy == pytest.approx(0.5)
+    assert m_syn.carry_out_accuracy == pytest.approx(0.5)
     assert m_syn.step_accuracy == pytest.approx(0.5)
     assert m_syn.carry_accuracy == pytest.approx(0.5)
     assert m_syn.address_accuracy == pytest.approx(0.75)
@@ -648,9 +698,9 @@ def test_score_predictions_variable_length_rollout_and_oracle_diagnostic():
 
 
 def test_score_predictions_per_base_metrics_and_oracle_counts():
-    b2_prob = _prob(b"ab", b"b", b"b")  # 1 + 1 = 10_2 (2 steps)
+    b2_prob = _prob(b"ab", b"b", b"b")  # 1 + 1 = 10_2 (2 steps: (a, b), (b, a))
     b2_steps = reference_add(b2_prob.alphabet, b2_prob.a, b2_prob.b)
-    b4_prob = _prob(b"wxyz", b"x", b"y")  # 1 + 2 = 3_4 (1 step)
+    b4_prob = _prob(b"wxyz", b"x", b"y")  # 1 + 2 = 3_4 (1 step: (z, w))
     b4_steps = reference_add(b4_prob.alphabet, b4_prob.a, b4_prob.b)
 
     b2_wrong = [
@@ -671,16 +721,46 @@ def test_score_predictions_per_base_metrics_and_oracle_counts():
     assert list(per_base.keys()) == [2, 4]
     assert pooled.exact_match == pytest.approx(0.5)
     assert pooled.step_accuracy == pytest.approx(2 / 3)  # 1 of 2 on B=2, 1 of 1 on B=4
+    assert pooled.carry_out_accuracy == pytest.approx(2 / 3)
     assert pooled.oracle_step_accuracy == pytest.approx(2 / 3)
 
     assert per_base[2].exact_match == 0.0
     assert per_base[2].step_accuracy == pytest.approx(0.5)
+    assert per_base[2].carry_out_accuracy == pytest.approx(0.5)
     assert per_base[2].oracle_step_accuracy == pytest.approx(0.5)
     assert per_base[2].procedural_error == 1.0
 
     assert per_base[4].exact_match == 1.0
     assert per_base[4].step_accuracy == 1.0
+    assert per_base[4].carry_out_accuracy == 1.0
     assert per_base[4].oracle_step_accuracy == 1.0
+
+    # Verify per_base_metrics separates carry_out_accuracy from digit_accuracy and carry_accuracy.
+    b2_carry_only = [
+        StepPrediction(sum_digit=ord("b"), carry_out=b2_steps[0].carry_out),
+        StepPrediction(sum_digit=ord("a"), carry_out=b2_steps[1].carry_out),
+    ]
+    b4_digit_only = [
+        StepPrediction(sum_digit=b4_steps[0].sum_digit, carry_out=ord("x")),
+    ]
+    per_base_asym: dict[int, EvalMetrics] = {}
+    pooled_asym = score_predictions(
+        [
+            (b2_prob, b2_steps, b2_carry_only),  # 2 steps: 0/2 digit, 2/2 carry_out
+            (b4_prob, b4_steps, b4_digit_only),  # 1 step: 1/1 digit, 0/1 carry_out
+        ],
+        per_base_metrics=per_base_asym,
+    )
+    assert pooled_asym.digit_accuracy == pytest.approx(1 / 3)
+    assert pooled_asym.carry_out_accuracy == pytest.approx(2 / 3)
+    assert pooled_asym.step_accuracy == 0.0
+    assert pooled_asym.carry_accuracy == 0.0
+    assert per_base_asym[2].digit_accuracy == 0.0
+    assert per_base_asym[2].carry_out_accuracy == 1.0
+    assert per_base_asym[2].carry_accuracy == 0.0
+    assert per_base_asym[4].digit_accuracy == 1.0
+    assert per_base_asym[4].carry_out_accuracy == 0.0
+    assert per_base_asym[4].carry_accuracy is None
 
 
 def test_score_predictions_rejects_empty_inputs():
