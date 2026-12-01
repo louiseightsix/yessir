@@ -1077,13 +1077,28 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         evaluate_output_corruption_ar(
             ar_tf, stream, step_k=2, corrupt_positions=(2,), num_problems=1
         )
+    cls_nope_tf = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=24,
+    )
     with pytest.raises(ValueError, match="SubspaceLMHead"):
         evaluate_output_corruption_ar(
-            cls_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+            cls_nope_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
         )
     with pytest.raises(ValueError, match="2-head ParallelClassificationHead"):
         evaluate_output_corruption_cls(
-            ar_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+            ar_tf,
+            stream,
+            step_k=1,
+            corrupt_positions=(0,),
+            embedding_mode=EmbeddingMode.NOPE,
+            num_problems=1,
         )
 
 
