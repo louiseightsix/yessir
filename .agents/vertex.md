@@ -1,5 +1,9 @@
 # Vertex AI jobs
 
+## Finding a region with a free GPU
+
+Quota (`./yessir.sh vertex quota`) only says how many GPUs a region may give us, not whether any are free right now. To find out, run `./yessir.sh vertex probe`: it submits a tiny job (same machine and GPU as a real job, running only `nvidia-smi -L`) to every region with quota, reports each region as `available`, `no GPU`, or `error`, and cancels any probe still waiting after `--wait` minutes (default 20). It writes nothing to the repo. Pass region names to probe only those.
+
 ## Results buckets
 
 `vertex.toml` has one `bucket` setting. `yessir/vertex.py` builds each job's results path from it (`/gcs/<bucket>/results/...` in the job spec, `gs://<bucket>/results/...` when submitting), whatever region the job runs in. `./yessir.sh vertex submit --bucket <name>` overrides it for one submission.

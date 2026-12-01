@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -166,6 +167,15 @@ def find_local_vertex_runs(
     return found
 
 
+def _machine_spec(settings: VertexSettings) -> dict[str, Any]:
+    """Return the `machineSpec` for a job: machine type plus accelerators, if any."""
+    machine_spec: dict[str, Any] = {"machineType": settings.machine_type}
+    if settings.accelerator_count > 0 and settings.accelerator_type:
+        machine_spec["acceleratorType"] = settings.accelerator_type
+        machine_spec["acceleratorCount"] = settings.accelerator_count
+    return machine_spec
+
+
 def build_custom_job_spec(
     *,
     settings: VertexSettings,
@@ -185,15 +195,10 @@ def build_custom_job_spec(
     `entrypoint.sh` keeps per-step logging O(1).
     """
     fuse_run_dir = f"/gcs/{settings.bucket}/results/{experiment_name}/{run_name}"
-    machine_spec: dict[str, Any] = {"machineType": settings.machine_type}
-    if settings.accelerator_count > 0 and settings.accelerator_type:
-        machine_spec["acceleratorType"] = settings.accelerator_type
-        machine_spec["acceleratorCount"] = settings.accelerator_count
-
     spec: dict[str, Any] = {
         "workerPoolSpecs": [
             {
-                "machineSpec": machine_spec,
+                "machineSpec": _machine_spec(settings),
                 "replicaCount": 1,
                 "containerSpec": {
                     "imageUri": settings.image_uri,
@@ -770,8 +775,8 @@ def gpu_quota_by_region(
     return quotas
 
 
-def cmd_quota(settings: VertexSettings) -> dict[str, dict[str, int]]:
-    """Print every region with non-zero Vertex AI custom-training quota for any GPU type."""
+def _fetch_gpu_quota(settings: VertexSettings) -> dict[str, dict[str, int]]:
+    """Return `{region: {gpu_type: limit}}` for the project's non-zero custom-training GPU quotas."""
     stdout = _run_checked(
         [
             "gcloud",
@@ -784,7 +789,12 @@ def cmd_quota(settings: VertexSettings) -> dict[str, dict[str, int]]:
             "--format=json",
         ]
     )
-    quotas = gpu_quota_by_region(json.loads(stdout or "[]"))
+    return gpu_quota_by_region(json.loads(stdout or "[]"))
+
+
+def cmd_quota(settings: VertexSettings) -> dict[str, dict[str, int]]:
+    """Print every region with non-zero Vertex AI custom-training quota for any GPU type."""
+    quotas = _fetch_gpu_quota(settings)
     if not quotas:
         print("No region has custom-training GPU quota.")
         return quotas
@@ -798,6 +808,212 @@ def cmd_quota(settings: VertexSettings) -> dict[str, dict[str, int]]:
         )
         print(f"{region:<{width}}  {gpus}")
     return quotas
+
+
+def build_probe_job_spec(settings: VertexSettings) -> dict[str, Any]:
+    """Build a `CustomJobSpec` that asks for the usual machine and GPU, lists the GPU, and exits.
+
+    The probe uses the same machine spec as a real job, so it answers whether a
+    real job would get a GPU. Its `command` replaces the runner image's
+    entrypoint, so it clones nothing and writes nothing to the bucket. It always
+    uses standard scheduling: a FLEX_START probe could wait up to a day, which
+    says nothing about what is available now.
+    """
+    return {
+        "workerPoolSpecs": [
+            {
+                "machineSpec": _machine_spec(settings),
+                "replicaCount": 1,
+                "containerSpec": {
+                    "imageUri": settings.image_uri,
+                    "command": ["nvidia-smi", "-L"],
+                },
+            }
+        ],
+    }
+
+
+def probe_outcome(job: dict[str, Any]) -> str:
+    """Classify a probe job as `available`, `no GPU`, `waiting`, or `error: <message>`.
+
+    A probe is `available` as soon as it is RUNNING: it already has its machine.
+    """
+    state = job.get("state")
+    if state in ("JOB_STATE_RUNNING", "JOB_STATE_SUCCEEDED"):
+        return "available"
+    if never_started(job):
+        return "no GPU"
+    if state in ("JOB_STATE_FAILED", "JOB_STATE_CANCELLED", "JOB_STATE_EXPIRED"):
+        message = job.get("error", {}).get("message", state.removeprefix("JOB_STATE_"))
+        return f"error: {message}"
+    return "waiting"
+
+
+def cmd_probe(
+    settings: VertexSettings,
+    *,
+    regions: Sequence[str] | None = None,
+    wait_minutes: float = 20,
+    poll_seconds: float = 30,
+    sleep: Any = time.sleep,
+    clock: Any = time.monotonic,
+) -> dict[str, str]:
+    """Submit one probe job per region to see which regions have a GPU free right now.
+
+    Quota only says how many GPUs a region may give us, not whether it has any
+    free, so the only way to know is to ask for one. By default this probes every
+    region with quota for `settings.accelerator_type`. It polls until every probe
+    has an answer or `wait_minutes` pass, then cancels any probe still waiting so
+    it doesn't take a GPU later. Nothing is written to the repo.
+
+    Returns `{region: outcome}`, with outcomes as in `probe_outcome`.
+    """
+    accelerator = f"{settings.accelerator_count}x {settings.accelerator_type}"
+    if regions is None:
+        print(
+            f"Looking up regions with {settings.accelerator_type} quota...", flush=True
+        )
+        gpu_type = settings.accelerator_type.removeprefix("NVIDIA_")
+        quotas = _fetch_gpu_quota(settings)
+        regions = sorted(r for r, gpus in quotas.items() if gpus.get(gpu_type, 0) != 0)
+        if not regions:
+            print(f"No region has quota for {settings.accelerator_type}.")
+            return {}
+    print(
+        f"Probing {len(regions)} region(s) for {settings.machine_type} + {accelerator}: "
+        + ", ".join(regions),
+        flush=True,
+    )
+
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
+    job_names: dict[str, str] = {}
+    outcomes: dict[str, str] = {}
+    # Regions whose probe is submitted but has no answer yet. Kept up to date from
+    # the first submission on, so Ctrl-C at any point cancels exactly these.
+    waiting: list[str] = []
+    start = clock()
+    try:
+        with tempfile.TemporaryDirectory(prefix="yessir-probe-") as tmp:
+            spec_path = Path(tmp) / "probe_spec.json"
+            spec_path.write_text(
+                json.dumps(build_probe_job_spec(settings)), encoding="utf-8"
+            )
+            for region in regions:
+                try:
+                    stdout = _run_checked(
+                        [
+                            "gcloud",
+                            "ai",
+                            "custom-jobs",
+                            "create",
+                            "--project",
+                            settings.project,
+                            "--region",
+                            region,
+                            "--display-name",
+                            f"gpuprobe-{region}-{stamp}",
+                            "--config",
+                            str(spec_path),
+                            "--format=json",
+                        ]
+                    )
+                except RuntimeError as e:
+                    # One region refusing the job (e.g. a disabled API) shouldn't stop the rest.
+                    reason = str(e).splitlines()[-1]
+                    outcomes[region] = f"error: could not submit ({reason})"
+                    print(f"  {region}: could not submit: {reason}", flush=True)
+                    continue
+                job_names[region] = str(json.loads(stdout).get("name", ""))
+                outcomes[region] = "waiting"
+                waiting.append(region)
+                job_id = job_names[region].rsplit("/", 1)[-1]
+                print(f"  {region}: submitted (job {job_id})", flush=True)
+
+        print(
+            f"Checking every {poll_seconds:g}s for up to {wait_minutes:g} min "
+            "(Ctrl-C cancels the remaining probes)...",
+            flush=True,
+        )
+        while waiting and clock() - start < wait_minutes * 60:
+            sleep(poll_seconds)
+            for region in list(waiting):
+                job = json.loads(
+                    _run_checked(
+                        [
+                            "gcloud",
+                            "ai",
+                            "custom-jobs",
+                            "describe",
+                            job_names[region],
+                            "--region",
+                            region,
+                            "--format=json",
+                        ]
+                    )
+                )
+                outcome = probe_outcome(job)
+                if outcome != "waiting":
+                    outcomes[region] = outcome
+                    waiting.remove(region)
+                    print(
+                        f"  [{_elapsed(clock() - start)}] {region}: {outcome}",
+                        flush=True,
+                    )
+            if waiting:
+                print(
+                    f"  [{_elapsed(clock() - start)}] still waiting: "
+                    + ", ".join(waiting),
+                    flush=True,
+                )
+    except KeyboardInterrupt:
+        # Ctrl-C is how you stop early once you've seen enough, so it isn't an
+        # error: cancel what's left (below) and still print the summary.
+        print("\nInterrupted.", flush=True)
+    finally:
+        # Also runs on Ctrl-C, so an abandoned probe can't grab a GPU later.
+        if waiting:
+            print(f"Cancelling {len(waiting)} unanswered probe(s)...", flush=True)
+        for region in waiting:
+            res = subprocess.run(
+                [
+                    "gcloud",
+                    "ai",
+                    "custom-jobs",
+                    "cancel",
+                    job_names[region],
+                    "--region",
+                    region,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            # Vertex cancels asynchronously: success means the request was accepted.
+            if res.returncode == 0:
+                print(f"  {region}: cancel requested", flush=True)
+            else:
+                print(
+                    f"  {region}: could not cancel {job_names[region]}: "
+                    f"{res.stderr.strip()}",
+                    flush=True,
+                )
+
+    stopped_after = _elapsed(clock() - start)
+    width = max(len(r) for r in regions)
+    print(f"\n{'REGION':<{width}}  OUTCOME")
+    for region in regions:
+        # A region has no outcome if Ctrl-C came before its probe was submitted.
+        outcome = outcomes.setdefault(region, "not submitted")
+        if outcome == "waiting":
+            outcome = f"no answer after {stopped_after} (probe cancelled)"
+        print(f"{region:<{width}}  {outcome}")
+    return outcomes
+
+
+def _elapsed(seconds: float) -> str:
+    """Format a duration as `MmSSs`, e.g. `3m05s`."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m{secs:02d}s"
 
 
 class RunNotFoundError(ValueError):
@@ -1039,6 +1255,23 @@ def run_vertex_cli(
         help="List regions with non-zero Vertex AI custom-training quota for any GPU type",
     )
 
+    p_probe = sub.add_parser(
+        "probe",
+        help="Submit a tiny GPU job per region to see which regions have a GPU free right now",
+    )
+    p_probe.add_argument(
+        "regions",
+        nargs="*",
+        help="Regions to probe (default: every region with quota for vertex.toml's accelerator_type)",
+    )
+    p_probe.add_argument(
+        "--wait",
+        type=float,
+        default=20,
+        metavar="MINUTES",
+        help="How long to wait for answers before cancelling the remaining probes (default: 20)",
+    )
+
     p_logs = sub.add_parser(
         "logs",
         help="Write a job's status and logs to vertex.log in its local run directory",
@@ -1114,6 +1347,8 @@ def run_vertex_cli(
         cmd_clean(settings, yes=parsed.yes, results_root=results_root)
     elif parsed.subcommand == "quota":
         cmd_quota(settings)
+    elif parsed.subcommand == "probe":
+        cmd_probe(settings, regions=parsed.regions or None, wait_minutes=parsed.wait)
 
 
 def main(argv: Sequence[str] | None = None) -> None:
