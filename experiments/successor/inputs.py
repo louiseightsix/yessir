@@ -1,4 +1,4 @@
-"""Shared model input primitives (`TokenType`, `EmbeddingMode`, `OutputCorruptionType`, `SuccessorProblem`, `validate_problem`, `parse_alphabet_sizes_csv`, `parse_offsets_csv`, `parse_offsets_spec`, `resolve_offsets_for_alphabet_size`, `corrupt_output_token`, `corrupt_output_tokens`, `sections_to_example`, `build_example`, `resolve_symbol_pool`, `iter_problems`, `add_common_dataset_args`) for `successor`."""
+"""Shared model input primitives (`TokenType`, `EmbeddingMode`, `OutputCorruptionType`, `SuccessorProblem`, `validate_problem`, `parse_alphabet_sizes_csv`, `parse_offsets_csv`, `parse_offsets_spec`, `parse_corruption_types_csv`, `parse_corrupt_positions_csv`, `resolve_offsets_for_alphabet_size`, `corrupt_output_token`, `corrupt_output_tokens`, `sections_to_example`, `build_example`, `resolve_symbol_pool`, `iter_problems`, `add_common_dataset_args`) for `successor`."""
 
 import argparse
 import math
@@ -14,7 +14,6 @@ from yessir.special_tokens import SpecialToken
 from yessir.vocab import TokenSequence
 
 OffsetSpec = tuple[int, ...] | Literal["all", "nonzero"]
-_ALL_SYMBOLS: tuple[int, ...] = tuple(SymbolSet.ALL)
 
 
 @unique
@@ -23,7 +22,7 @@ class OutputCorruptionType(StrEnum):
 
     WRONG_IN_ALPHABET = "wrong_in_alphabet"  # Uniform symbol from alphabet \ {o_j}
     OUT_OF_ALPHABET = (
-        "out_of_alphabet"  # Uniform symbol byte from SymbolSet.ALL \ alphabet
+        "out_of_alphabet"  # Uniform symbol byte from symbol_pool \ alphabet
     )
     SEP = "sep"  # SpecialToken.SEP
 
@@ -175,11 +174,66 @@ def resolve_offsets_for_alphabet_size(
     return tuple(resolved)
 
 
+def parse_corruption_types_csv(
+    raw: str, *, field_name: str
+) -> tuple[OutputCorruptionType, ...]:
+    """Parse a comma-separated string like `'wrong_in_alphabet,sep'` into distinct `OutputCorruptionType`s."""
+    if not isinstance(raw, str):
+        raise TypeError(f"{field_name} must be a str, got {type(raw).__name__}")
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"{field_name} must contain at least 1 corruption type")
+
+    values: list[OutputCorruptionType] = []
+    for part in parts:
+        try:
+            ctype = OutputCorruptionType(part)
+        except ValueError as exc:
+            valid = ", ".join(member.value for member in OutputCorruptionType)
+            raise ValueError(
+                f"invalid corruption type {part!r} in {field_name}={raw!r}; expected one of {{{valid}}}"
+            ) from exc
+        values.append(ctype)
+
+    if len(set(values)) != len(values):
+        raise ValueError(f"{field_name} must not contain duplicates, got {raw!r}")
+    return tuple(values)
+
+
+def parse_corrupt_positions_csv(raw: str, *, field_name: str) -> tuple[int, ...]:
+    """Parse a comma-separated string like `'0,2'` into distinct non-negative prefix indices."""
+    if not isinstance(raw, str):
+        raise TypeError(f"{field_name} must be a str, got {type(raw).__name__}")
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"{field_name} must contain at least 1 position")
+
+    values: list[int] = []
+    for part in parts:
+        try:
+            pos = int(part)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid integer {part!r} in {field_name}={raw!r}"
+            ) from exc
+        if pos < 0:
+            raise ValueError(
+                f"each position in {field_name} must be >= 0, got {pos} in {raw!r}"
+            )
+        values.append(pos)
+
+    if len(set(values)) != len(values):
+        raise ValueError(f"{field_name} must not contain duplicates, got {raw!r}")
+    return tuple(values)
+
+
 def corrupt_output_token(
     token: int,
     alphabet: Sequence[int],
     corruption_type: OutputCorruptionType,
     rng: random.Random,
+    *,
+    symbol_pool: TokenSequence = SymbolSet.ALL,
 ) -> int:
     """Sample a single corrupted replacement byte for `token` under `corruption_type`."""
     kind = OutputCorruptionType(corruption_type)
@@ -193,12 +247,13 @@ def corrupt_output_token(
             )
         return rng.choice(candidates)
     alphabet_set = set(alphabet)
-    out_candidates = [sym for sym in _ALL_SYMBOLS if sym not in alphabet_set]
-    if not out_candidates:
+    outside_pool = [sym for sym in symbol_pool if sym not in alphabet_set]
+    if not outside_pool:
         raise ValueError(
-            "out_of_alphabet corruption requires alphabet size < 240 (at least 1 byte in SymbolSet.ALL \\ alphabet)"
+            f"out_of_alphabet corruption requires alphabet size < {len(symbol_pool)} "
+            "(at least 1 byte in symbol_pool \\ alphabet)"
         )
-    return rng.choice(out_candidates)
+    return rng.choice(outside_pool)
 
 
 def corrupt_output_tokens(
@@ -206,6 +261,7 @@ def corrupt_output_tokens(
     alphabet: Sequence[int],
     *,
     corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    symbol_pool: TokenSequence = SymbolSet.ALL,
     rate: float | None = None,
     positions: Sequence[int] | None = None,
     rng: random.Random,
@@ -231,7 +287,9 @@ def corrupt_output_tokens(
             return tuple(out_list)
         for idx, tok in enumerate(out_list):
             if rng.random() < rate:
-                out_list[idx] = corrupt_output_token(tok, alphabet, kind, rng)
+                out_list[idx] = corrupt_output_token(
+                    tok, alphabet, kind, rng, symbol_pool=symbol_pool
+                )
         return tuple(out_list)
 
     assert positions is not None
@@ -249,7 +307,9 @@ def corrupt_output_tokens(
             )
         seen.add(pos)
     for pos in positions:
-        out_list[pos] = corrupt_output_token(out_list[pos], alphabet, kind, rng)
+        out_list[pos] = corrupt_output_token(
+            out_list[pos], alphabet, kind, rng, symbol_pool=symbol_pool
+        )
     return tuple(out_list)
 
 

@@ -10,10 +10,12 @@ from experiments.successor.inputs import (
     OffsetSpec,
     OutputCorruptionType,
     parse_alphabet_sizes_csv,
+    parse_corrupt_positions_csv,
+    parse_corruption_types_csv,
     parse_offsets_csv,
     parse_offsets_spec,
 )
-from yessir.alphabet import SymbolSet, SymbolSetName
+from yessir.alphabet import SymbolSetName
 from yessir.defaults import (
     DEFAULT_LR,
     DEFAULT_MAX_GRAD_NORM,
@@ -149,6 +151,19 @@ class SuccessorConfig(ExperimentConfig):
     )
     eval_ood_offsets: str | None = field(
         default=None, metadata={"domain": "comma-separated ints >= 0 or None"}
+    )
+    save_checkpoint: bool = False
+    eval_output_corruption_types: str | None = field(
+        default=None,
+        metadata={"domain": "comma-separated OutputCorruptionType values or None"},
+    )
+    eval_output_corruption_positions: str | None = field(
+        default=None,
+        metadata={"domain": "comma-separated ints in 0..x_length-2 or None"},
+    )
+    eval_output_corruption_count: int | None = field(
+        default=None,
+        metadata={"domain": "int in 1..x_length-1 or None", "min": 1},
     )
 
     def __post_init__(self) -> None:
@@ -305,11 +320,86 @@ class SuccessorConfig(ExperimentConfig):
                 )
             if (
                 self.output_corruption_type == OutputCorruptionType.OUT_OF_ALPHABET
-                and max(train_sizes) >= len(SymbolSet.ALL)
+                and max(train_sizes) >= pool_len
             ):
                 raise ValueError(
                     f"output_corruption_type='out_of_alphabet' requires all training alphabet sizes "
-                    f"< {len(SymbolSet.ALL)}, got max {max(train_sizes)}"
+                    f"< {pool_len} (len(symbol_pool)), got max {max(train_sizes)}"
+                )
+
+        if (
+            self.eval_output_corruption_types is not None
+            and not self.eval_output_corruption_types.strip()
+        ):
+            object.__setattr__(self, "eval_output_corruption_types", None)
+        if (
+            self.eval_output_corruption_positions is not None
+            and not self.eval_output_corruption_positions.strip()
+        ):
+            object.__setattr__(self, "eval_output_corruption_positions", None)
+
+        if self.eval_output_corruption_types is None:
+            if self.eval_output_corruption_positions is not None:
+                raise ValueError(
+                    "eval_output_corruption_positions requires eval_output_corruption_types to be set"
+                )
+            if self.eval_output_corruption_count is not None:
+                raise ValueError(
+                    "eval_output_corruption_count requires eval_output_corruption_types to be set"
+                )
+        else:
+            eval_corruption_types = parse_corruption_types_csv(
+                self.eval_output_corruption_types,
+                field_name="eval_output_corruption_types",
+            )
+            object.__setattr__(
+                self,
+                "eval_output_corruption_types",
+                ",".join(t.value for t in eval_corruption_types),
+            )
+            if self.x_length < 2:
+                raise ValueError(
+                    f"x_length must be >= 2 when eval_output_corruption_types is set, got {self.x_length}"
+                )
+            if (
+                OutputCorruptionType.OUT_OF_ALPHABET in eval_corruption_types
+                and max(train_sizes) >= pool_len
+            ):
+                raise ValueError(
+                    f"eval_output_corruption_types='out_of_alphabet' requires all training alphabet sizes "
+                    f"< {pool_len} (len(symbol_pool)), got max {max(train_sizes)}"
+                )
+            if (
+                self.eval_output_corruption_positions is not None
+                and self.eval_output_corruption_count is not None
+            ):
+                raise ValueError(
+                    "specify at most one of eval_output_corruption_positions or eval_output_corruption_count"
+                )
+            if self.eval_output_corruption_positions is not None:
+                eval_positions = parse_corrupt_positions_csv(
+                    self.eval_output_corruption_positions,
+                    field_name="eval_output_corruption_positions",
+                )
+                for pos in eval_positions:
+                    if pos >= self.x_length - 1:
+                        raise ValueError(
+                            f"eval_output_corruption_positions entry {pos} must be < x_length - 1 "
+                            f"({self.x_length - 1})"
+                        )
+                object.__setattr__(
+                    self,
+                    "eval_output_corruption_positions",
+                    ",".join(str(p) for p in eval_positions),
+                )
+            if self.eval_output_corruption_count is not None and (
+                isinstance(self.eval_output_corruption_count, bool)
+                or not isinstance(self.eval_output_corruption_count, int)
+                or not (1 <= self.eval_output_corruption_count <= self.x_length - 1)
+            ):
+                raise ValueError(
+                    f"eval_output_corruption_count must be an int in 1..{self.x_length - 1} "
+                    f"(x_length - 1), got {self.eval_output_corruption_count!r}"
                 )
 
         if self.d_scratch < 0:
@@ -418,6 +508,31 @@ class SuccessorConfig(ExperimentConfig):
         if self.eval_ood_offsets is None:
             return ()
         return parse_offsets_csv(self.eval_ood_offsets, field_name="eval_ood_offsets")
+
+    @property
+    def parsed_eval_output_corruption_types(self) -> tuple[OutputCorruptionType, ...]:
+        """Parsed inline output-corruption evaluation probe types (empty tuple if disabled)."""
+        if self.eval_output_corruption_types is None:
+            return ()
+        return parse_corruption_types_csv(
+            self.eval_output_corruption_types,
+            field_name="eval_output_corruption_types",
+        )
+
+    @property
+    def parsed_eval_output_corruption_positions(self) -> tuple[int, ...] | None:
+        """Resolved fixed prefix positions for inline corruption probes (`None` when disabled or count-based)."""
+        if (
+            self.eval_output_corruption_types is None
+            or self.eval_output_corruption_count is not None
+        ):
+            return None
+        if self.eval_output_corruption_positions is None:
+            return (0,)
+        return parse_corrupt_positions_csv(
+            self.eval_output_corruption_positions,
+            field_name="eval_output_corruption_positions",
+        )
 
     def eval_splits(self) -> tuple[EvalSplit, ...]:
         """Build the ordered sequence of evaluation splits (`id` first, followed by enabled OOD splits)."""

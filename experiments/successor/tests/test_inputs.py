@@ -15,6 +15,8 @@ from experiments.successor.inputs import (
     corrupt_output_tokens,
     iter_problems,
     parse_alphabet_sizes_csv,
+    parse_corrupt_positions_csv,
+    parse_corruption_types_csv,
     parse_offsets_csv,
     parse_offsets_spec,
     resolve_offsets_for_alphabet_size,
@@ -522,3 +524,118 @@ def test_output_corruption_primitives_and_labelled_builders():
         build_ar_labelled_example(alphabet, x, output_corruption_rate=0.5)
     with pytest.raises(ValueError, match="rng must be provided"):
         build_cls_labelled_example(alphabet, x, output_corruption_rate=0.5)
+
+
+def test_out_of_alphabet_corruption_respects_restricted_symbol_pool():
+    alphabet = tuple(b"0123")
+    x = tuple(b"130")
+    decimal_pool = tuple(SymbolSet.DECIMAL)
+    small_pool = tuple(SymbolSet.ALL[:16])
+
+    # Restricted pools sample strictly from symbol_pool \ alphabet.
+    rng = random.Random(77)
+    for pool in (decimal_pool, small_pool):
+        sub_alpha = pool[:4]
+        expected_outside = set(pool) - set(sub_alpha)
+        for _ in range(30):
+            tok = corrupt_output_token(
+                sub_alpha[0],
+                sub_alpha,
+                OutputCorruptionType.OUT_OF_ALPHABET,
+                rng,
+                symbol_pool=pool,
+            )
+            assert tok in expected_outside
+
+        clean = (sub_alpha[1], sub_alpha[2], sub_alpha[3])
+        corrupted = corrupt_output_tokens(
+            clean,
+            sub_alpha,
+            corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+            symbol_pool=pool,
+            rate=1.0,
+            rng=random.Random(19),
+        )
+        assert all(tok in expected_outside for tok in corrupted)
+
+    # Labelled builders thread symbol_pool into OUT_OF_ALPHABET corruption.
+    prefix_len = len(alphabet) + len(x) + 3
+    decimal_outside = set(decimal_pool) - set(alphabet)
+    ar_ex = build_ar_labelled_example(
+        alphabet,
+        x,
+        output_corruption_rate=1.0,
+        output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        symbol_pool=decimal_pool,
+        rng=random.Random(5),
+    )
+    assert all(tok in decimal_outside for tok in ar_ex.example.input_ids[prefix_len:])
+
+    cls_ex = build_cls_labelled_example(
+        alphabet,
+        x,
+        output_corruption_rate=1.0,
+        output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        symbol_pool=decimal_pool,
+        rng=random.Random(5),
+    )
+    assert all(tok in decimal_outside for tok in cls_ex.example.input_ids[prefix_len:])
+
+    cls_step_ex = build_cls_step_labelled_example(
+        alphabet,
+        x,
+        k=2,
+        output_corruption_rate=1.0,
+        output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        symbol_pool=decimal_pool,
+        rng=random.Random(5),
+    )
+    assert all(
+        tok in decimal_outside for tok in cls_step_ex.example.input_ids[prefix_len:]
+    )
+
+    # Full-pool alphabets (both restricted pools and B = 240) raise ValueError.
+    with pytest.raises(ValueError, match="requires alphabet size < 10"):
+        corrupt_output_token(
+            decimal_pool[0],
+            decimal_pool,
+            OutputCorruptionType.OUT_OF_ALPHABET,
+            rng,
+            symbol_pool=decimal_pool,
+        )
+    with pytest.raises(ValueError, match="requires alphabet size < 16"):
+        corrupt_output_token(
+            small_pool[0],
+            small_pool,
+            OutputCorruptionType.OUT_OF_ALPHABET,
+            rng,
+            symbol_pool=small_pool,
+        )
+    with pytest.raises(ValueError, match="requires alphabet size < 240"):
+        corrupt_output_token(
+            0,
+            tuple(SymbolSet.ALL),
+            OutputCorruptionType.OUT_OF_ALPHABET,
+            rng,
+            symbol_pool=SymbolSet.ALL,
+        )
+
+    # CSV parsers for corruption types and positions.
+    assert parse_corruption_types_csv("wrong_in_alphabet, sep", field_name="types") == (
+        OutputCorruptionType.WRONG_IN_ALPHABET,
+        OutputCorruptionType.SEP,
+    )
+    with pytest.raises(ValueError, match="at least 1 corruption type"):
+        parse_corruption_types_csv(" , ", field_name="types")
+    with pytest.raises(ValueError, match="invalid corruption type"):
+        parse_corruption_types_csv("bogus", field_name="types")
+    with pytest.raises(ValueError, match="duplicates"):
+        parse_corruption_types_csv("sep,sep", field_name="types")
+
+    assert parse_corrupt_positions_csv("0, 2", field_name="pos") == (0, 2)
+    with pytest.raises(ValueError, match="at least 1 position"):
+        parse_corrupt_positions_csv("  ", field_name="pos")
+    with pytest.raises(ValueError, match="must be >= 0"):
+        parse_corrupt_positions_csv("-1,0", field_name="pos")
+    with pytest.raises(ValueError, match="duplicates"):
+        parse_corrupt_positions_csv("1,1", field_name="pos")

@@ -1,5 +1,6 @@
 """Experiment runner (`run_successor_cls`) and `CLS_VARIANT` descriptor for `successor`."""
 
+import functools
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,10 @@ from experiments.successor.config import (
 )
 from experiments.successor.train_and_evaluate import train_and_evaluate
 from experiments.successor.variants.cls.dataset import SuccessorClsDataset
-from experiments.successor.variants.cls.evaluation import evaluate_cls
+from experiments.successor.variants.cls.evaluation import (
+    evaluate_cls,
+    evaluate_output_corruption_cls,
+)
 from yessir.experiment import ExperimentVariant
 from yessir.heads import HeadType
 from yessir.vocab import VOCAB_SIZE
@@ -61,6 +65,10 @@ def run_successor_cls(
         train_dataset=train_dataset,
         build_eval_dataset=_build_eval_dataset,
         evaluate_fn=evaluate_cls,
+        evaluate_corruption_fn=functools.partial(
+            evaluate_output_corruption_cls,
+            embedding_mode=config.embedding_mode,
+        ),
         device=device,
         dtype=dtype,
     )

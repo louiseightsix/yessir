@@ -1,5 +1,6 @@
 """Shared training, periodic/final multi-split evaluation, and artefact-recording loop (`train_and_evaluate`) for `successor` variants."""
 
+import itertools
 import json
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
@@ -8,7 +9,8 @@ from typing import Any
 import torch
 
 from experiments.successor.config import EvalSplit, SuccessorConfig
-from experiments.successor.evaluation import EvalMetrics
+from experiments.successor.evaluation import EvalMetrics, OutputCorruptionEvalMetrics
+from experiments.successor.inputs import iter_problems
 from yessir.artefacts import write_config_json, write_eval_json
 from yessir.dataset import LabelledExample
 from yessir.heads import HeadType
@@ -39,6 +41,20 @@ def write_eval_splits_json(
     return path
 
 
+def write_eval_corruption_json(
+    out_dir: Path,
+    eval_corruption: dict[str, Any],
+) -> Path:
+    """Write final output-corruption probe results to `out_dir / 'eval_corruption.json'`."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "eval_corruption.json"
+    path.write_text(
+        json.dumps(json_safe(eval_corruption), indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def train_and_evaluate(
     *,
     variant_name: str,
@@ -49,6 +65,7 @@ def train_and_evaluate(
     train_dataset: Iterable[LabelledExample],
     build_eval_dataset: Callable[[EvalSplit], Iterable[LabelledExample]],
     evaluate_fn: Callable[..., EvalMetrics],
+    evaluate_corruption_fn: Callable[..., OutputCorruptionEvalMetrics] | None = None,
     device: str | torch.device | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> dict[str, Any]:
@@ -216,9 +233,80 @@ def train_and_evaluate(
                 {**eval_results, "splits": eval_splits_results},
             )
 
+    eval_corruption_payload: dict[str, Any] | None = None
+    corruption_types = config.parsed_eval_output_corruption_types
+    if corruption_types:
+        if evaluate_corruption_fn is None:
+            raise ValueError(
+                "evaluate_corruption_fn must be provided when eval_output_corruption_types is set"
+            )
+        id_split = splits[0]
+        step_k = config.x_length - 1
+        corrupt_positions = config.parsed_eval_output_corruption_positions
+        num_corrupt_positions = config.eval_output_corruption_count
+        id_problems = list(
+            itertools.islice(
+                iter_problems(
+                    alphabet_sizes=id_split.alphabet_sizes,
+                    offsets=id_split.offsets,
+                    x_length=config.x_length,
+                    symbol_pool=tuple(config.symbol_pool),
+                    seed=id_split.seed,
+                    resample_alphabet=config.resample_alphabet,
+                ),
+                config.num_eval_problems,
+            )
+        )
+        probe_desc = (
+            f"positions={list(corrupt_positions)}"
+            if corrupt_positions is not None
+            else f"count={num_corrupt_positions}"
+        )
+        corruption_results: dict[str, dict[str, float | None]] = {}
+        for ctype in corruption_types:
+            probe_metrics = evaluate_corruption_fn(
+                model,
+                id_problems,
+                step_k=step_k,
+                corrupt_positions=corrupt_positions,
+                num_corrupt_positions=num_corrupt_positions,
+                corruption_type=ctype,
+                include_offset=config.include_offset,
+                symbol_pool=config.symbol_pool,
+                num_problems=config.num_eval_problems,
+                batch_size=config.eval_batch_size,
+                seed=f"{config.eval_seed}:eval:corrupt:{ctype.value}",
+                dtype=resolved_dtype,
+            )
+            corruption_results[ctype.value] = probe_metrics.to_dict()
+            flag_str = (
+                f" flag_acc={probe_metrics.flag_accuracy:.2%}"
+                if probe_metrics.flag_accuracy is not None
+                else ""
+            )
+            print(
+                f"{tag} eval_corruption[{ctype.value}] "
+                f"(step_k={step_k}, {probe_desc}, {config.num_eval_problems} problems): "
+                f"step_acc={probe_metrics.step_accuracy:.2%}{flag_str}",
+                flush=True,
+            )
+        eval_corruption_payload = {
+            "step_k": step_k,
+            "num_problems": config.num_eval_problems,
+            "corrupt_positions": (
+                list(corrupt_positions) if corrupt_positions is not None else None
+            ),
+            "num_corrupt_positions": num_corrupt_positions,
+            "results": corruption_results,
+        }
+
     if out_dir is not None:
         write_eval_json(out_dir, eval_results)
         if has_ood_splits:
             write_eval_splits_json(out_dir, eval_splits_results)
+        if eval_corruption_payload is not None:
+            write_eval_corruption_json(out_dir, eval_corruption_payload)
+        if config.save_checkpoint:
+            torch.save(model.state_dict(), out_dir / "model.pt")
         print(f"{tag} artefacts written to {out_dir}", flush=True)
     return eval_results

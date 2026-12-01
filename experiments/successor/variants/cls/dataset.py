@@ -91,10 +91,10 @@ class SuccessorClsDataset:
                 )
             if corruption_type == OutputCorruptionType.OUT_OF_ALPHABET and max(
                 self._alphabet_sizes
-            ) >= len(SymbolSet.ALL):
+            ) >= len(self._symbol_pool):
                 raise ValueError(
                     f"output_corruption_type='out_of_alphabet' requires all alphabet sizes "
-                    f"< {len(SymbolSet.ALL)}, got max {max(self._alphabet_sizes)}"
+                    f"< {len(self._symbol_pool)} (len(symbol_pool)), got max {max(self._alphabet_sizes)}"
                 )
 
         self._offsets: OffsetSpec
@@ -143,6 +143,7 @@ class SuccessorClsDataset:
                     embedding_mode=self._embedding_mode,
                     output_corruption_rate=self._output_corruption_rate,
                     output_corruption_type=self._output_corruption_type,
+                    symbol_pool=self._symbol_pool,
                     rng=corrupt_rng,
                 )
             else:
@@ -156,6 +157,7 @@ class SuccessorClsDataset:
                     embedding_mode=self._embedding_mode,
                     output_corruption_rate=self._output_corruption_rate,
                     output_corruption_type=self._output_corruption_type,
+                    symbol_pool=self._symbol_pool,
                     rng=corrupt_rng,
                 )
 

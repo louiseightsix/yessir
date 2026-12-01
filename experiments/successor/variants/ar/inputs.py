@@ -10,6 +10,7 @@ from experiments.successor.inputs import (
     validate_problem,
 )
 from experiments.successor.reference import reference_step
+from yessir.alphabet import SymbolSet
 from yessir.dataset import IGNORE_INDEX, LabelledExample
 from yessir.special_tokens import SpecialToken
 from yessir.vocab import TokenSequence
@@ -23,6 +24,7 @@ def build_ar_labelled_example(
     include_offset: bool = False,
     output_corruption_rate: float = 0.0,
     output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    symbol_pool: TokenSequence = SymbolSet.ALL,
     rng: random.Random | None = None,
 ) -> LabelledExample:
     """Build a pure-LM (`input_ids`-only) teacher-forced next-token `LabelledExample` for `(alphabet, x, offset)`.
@@ -53,6 +55,7 @@ def build_ar_labelled_example(
             clean_output,
             alphabet_tokens,
             corruption_type=output_corruption_type,
+            symbol_pool=symbol_pool,
             rate=output_corruption_rate,
             rng=rng,
         )

@@ -66,6 +66,8 @@ def test_dispatch_successor_smoke_run_writes_artefacts(
     assert eval_jsonl_file.is_file()
     assert eval_file.is_file()
     assert not (run_dir / "eval_splits.json").exists()
+    assert not (run_dir / "eval_corruption.json").exists()
+    assert not (run_dir / "model.pt").exists()
 
     config_payload = json.loads(config_file.read_text())
     assert config_payload["experiment"] == "successor"
@@ -440,3 +442,213 @@ def test_successor_output_corruption_training_smoke_run(
     cfg_payload = json.loads((run_dir / "config.json").read_text())
     assert cfg_payload["config"]["output_corruption_rate"] == 0.5
     assert cfg_payload["config"]["output_corruption_type"] == "sep"
+    assert not (run_dir / "model.pt").exists()
+    assert not (run_dir / "eval_corruption.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra_args"),
+    [
+        ("cls", ["--d-position", "8"]),
+        ("ar", []),
+    ],
+)
+def test_successor_save_checkpoint_inline_and_posthoc_corruption_probe(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    variant: str,
+    extra_args: list[str],
+):
+    from experiments.successor.evaluate_corruption import (
+        load_successor_model_from_run_dir,
+    )
+    from experiments.successor.evaluate_corruption import (
+        main as eval_corruption_main,
+    )
+
+    run_dir = tmp_path / f"ckpt_{variant}"
+    eval_results = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "successor",
+            variant,
+            "--out-dir",
+            str(run_dir),
+            "--device",
+            "cpu",
+            "--symbol-set",
+            "decimal",
+            "--alphabet-size",
+            "4",
+            "--offsets",
+            "1,2",
+            "--include-offset",
+            "--x-length",
+            "4",
+            "--save-checkpoint",
+            "--eval-output-corruption-types",
+            "wrong_in_alphabet,out_of_alphabet,sep",
+            "--eval-output-corruption-positions",
+            "0,2",
+            "--max-steps",
+            "2",
+            "--batch-size",
+            "4",
+            "--num-eval-problems",
+            "6",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+            *extra_args,
+        ],
+    )
+    assert eval_results is not None
+    # Existing eval.json keys remain untouched.
+    assert set(eval_results.keys()) == {
+        "exact_match",
+        "step_accuracy",
+        "halt_accuracy",
+    }
+    assert json.loads((run_dir / "eval.json").read_text()) == eval_results
+
+    # Checkpoint and inline eval_corruption.json were written.
+    ckpt_path = run_dir / "model.pt"
+    corrupt_path = run_dir / "eval_corruption.json"
+    assert ckpt_path.is_file()
+    assert corrupt_path.is_file()
+
+    inline_payload = json.loads(corrupt_path.read_text())
+    assert inline_payload["step_k"] == 3
+    assert inline_payload["num_problems"] == 6
+    assert inline_payload["corrupt_positions"] == [0, 2]
+    assert inline_payload["num_corrupt_positions"] is None
+    assert set(inline_payload["results"].keys()) == {
+        "wrong_in_alphabet",
+        "out_of_alphabet",
+        "sep",
+    }
+    for metrics in inline_payload["results"].values():
+        assert 0.0 <= metrics["step_accuracy"] <= 1.0
+        if variant == "ar":
+            assert metrics["flag_accuracy"] is None
+        else:
+            assert 0.0 <= metrics["flag_accuracy"] <= 1.0
+
+    # Reload model from run_dir and verify post-hoc CLI matches inline results identically.
+    model, loaded_cfg, loaded_variant = load_successor_model_from_run_dir(
+        run_dir, device="cpu"
+    )
+    assert loaded_variant == variant
+    assert loaded_cfg.save_checkpoint is True
+    assert loaded_cfg.include_offset is True
+    assert model.training is False
+
+    capsys.readouterr()
+    posthoc_payload = eval_corruption_main(
+        [
+            "--run-dir",
+            str(run_dir),
+            "--types",
+            "wrong_in_alphabet,out_of_alphabet,sep",
+            "--positions",
+            "0,2",
+            "--device",
+            "cpu",
+        ]
+    )
+    stdout_payload = json.loads(capsys.readouterr().out)
+    assert stdout_payload == posthoc_payload
+    assert posthoc_payload["results"] == inline_payload["results"]
+
+    # Post-hoc CLI also supports --count, --step-k, --positions "" (clean baseline), and --out.
+    out_file = tmp_path / f"posthoc_{variant}.json"
+    count_payload = eval_corruption_main(
+        [
+            "--run-dir",
+            str(run_dir),
+            "--types",
+            "wrong_in_alphabet,sep",
+            "--count",
+            "2",
+            "--step-k",
+            "2",
+            "--device",
+            "cpu",
+            "--out",
+            str(out_file),
+        ]
+    )
+    assert out_file.is_file()
+    assert json.loads(out_file.read_text()) == count_payload
+    assert count_payload["step_k"] == 2
+    assert count_payload["corrupt_positions"] is None
+    assert count_payload["num_corrupt_positions"] == 2
+    assert set(count_payload["results"].keys()) == {"wrong_in_alphabet", "sep"}
+
+    clean_payload = eval_corruption_main(
+        [
+            "--run-dir",
+            str(run_dir),
+            "--types",
+            "sep",
+            "--positions",
+            "",
+            "--num-problems",
+            "4",
+            "--device",
+            "cpu",
+        ]
+    )
+    assert clean_payload["corrupt_positions"] == []
+    assert clean_payload["num_corrupt_positions"] is None
+
+    # Missing model.pt raises a clear FileNotFoundError.
+    ckpt_path.unlink()
+    with pytest.raises(FileNotFoundError, match="missing model checkpoint"):
+        load_successor_model_from_run_dir(run_dir, device="cpu")
+
+
+def test_successor_inline_eval_corruption_count_mode(tmp_path: Path):
+    run_dir = tmp_path / "inline_count_ar"
+    run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "successor",
+            "ar",
+            "--out-dir",
+            str(run_dir),
+            "--device",
+            "cpu",
+            "--x-length",
+            "4",
+            "--eval-output-corruption-types",
+            "sep",
+            "--eval-output-corruption-count",
+            "2",
+            "--max-steps",
+            "1",
+            "--batch-size",
+            "2",
+            "--num-eval-problems",
+            "4",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+        ],
+    )
+    payload = json.loads((run_dir / "eval_corruption.json").read_text(encoding="utf-8"))
+    assert payload["step_k"] == 3
+    assert payload["corrupt_positions"] is None
+    assert payload["num_corrupt_positions"] == 2
+    assert set(payload["results"].keys()) == {"sep"}
+    assert not (run_dir / "model.pt").exists()

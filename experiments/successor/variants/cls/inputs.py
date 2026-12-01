@@ -10,6 +10,7 @@ from experiments.successor.inputs import (
     validate_problem,
 )
 from experiments.successor.reference import reference_step
+from yessir.alphabet import SymbolSet
 from yessir.dataset import IGNORE_INDEX, LabelledExample
 from yessir.vocab import TokenSequence
 
@@ -23,6 +24,7 @@ def build_cls_labelled_example(
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
     output_corruption_rate: float = 0.0,
     output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    symbol_pool: TokenSequence = SymbolSet.ALL,
     rng: random.Random | None = None,
 ) -> LabelledExample:
     """Build a single-pass teacher-forced `LabelledExample` for `(alphabet, x, offset)`.
@@ -60,6 +62,7 @@ def build_cls_labelled_example(
             clean_output,
             alphabet_tokens,
             corruption_type=output_corruption_type,
+            symbol_pool=symbol_pool,
             rate=output_corruption_rate,
             rng=rng,
         )
@@ -86,6 +89,7 @@ def build_cls_step_labelled_example(
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
     output_corruption_rate: float = 0.0,
     output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    symbol_pool: TokenSequence = SymbolSet.ALL,
     rng: random.Random | None = None,
 ) -> LabelledExample:
     """Build a single-step `LabelledExample` for step `k` (`0 <= k < len(x)`).
@@ -111,6 +115,7 @@ def build_cls_step_labelled_example(
             clean_output,
             alphabet_tokens,
             corruption_type=output_corruption_type,
+            symbol_pool=symbol_pool,
             rate=output_corruption_rate,
             rng=rng,
         )

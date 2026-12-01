@@ -428,7 +428,7 @@ def test_datasets_output_corruption_preserves_problems_and_labels(
                 == (int(SpecialToken.SEP),) * out_len
             )
 
-    # Dataset validation mirrors config rules.
+    # Dataset validation mirrors config rules (including restricted symbol_pool).
     with pytest.raises(ValueError, match="x_length must be >= 2"):
         SuccessorArDataset(x_length=1, output_corruption_rate=0.5)
     with pytest.raises(ValueError, match="requires all alphabet sizes < 240"):
@@ -437,6 +437,46 @@ def test_datasets_output_corruption_preserves_problems_and_labels(
             output_corruption_rate=0.5,
             output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
         )
+    with pytest.raises(ValueError, match="requires all alphabet sizes < 10"):
+        SuccessorArDataset(
+            alphabet_size=10,
+            symbols=SymbolSet.DECIMAL,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
+    with pytest.raises(ValueError, match="requires all alphabet sizes < 16"):
+        SuccessorClsDataset(
+            alphabet_size=16,
+            symbols=SymbolSet.ALL[:16],
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
+
+    # Restricted symbol_pool keeps OUT_OF_ALPHABET replacements inside symbol_pool \ alphabet.
+    decimal_set = set(SymbolSet.DECIMAL)
+    for ds in (
+        SuccessorArDataset(
+            alphabet_size=4,
+            x_length=3,
+            symbols=SymbolSet.DECIMAL,
+            output_corruption_rate=1.0,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+            seed=19,
+        ),
+        SuccessorClsDataset(
+            alphabet_size=4,
+            x_length=3,
+            symbols=SymbolSet.DECIMAL,
+            output_corruption_rate=1.0,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+            seed=19,
+        ),
+    ):
+        for item in itertools.islice(ds, 10):
+            alphabet = item.example.input_ids[1:5]
+            corrupted_out = item.example.input_ids[prefix_len:]
+            assert corrupted_out
+            assert set(corrupted_out).issubset(decimal_set - set(alphabet))
 
     # CLI flags work end to end.
     main(

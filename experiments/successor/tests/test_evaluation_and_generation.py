@@ -947,6 +947,7 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         step_k=2,
         corrupt_positions=(0,),
         corruption_type=OutputCorruptionType.SEP,
+        include_offset=False,
         num_problems=2,
     )
     assert m_ar_early.step_accuracy == 1.0
@@ -961,6 +962,7 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         step_k=2,
         corrupt_positions=(0,),
         corruption_type=OutputCorruptionType.SEP,
+        include_offset=False,
         num_problems=2,
     )
     assert m_cls_early.step_accuracy == 1.0
@@ -982,6 +984,7 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         step_k=2,
         corrupt_positions=(1,),
         corruption_type=OutputCorruptionType.SEP,
+        include_offset=False,
         num_problems=2,
     )
     assert m_ar_last.step_accuracy == pytest.approx(0.5)
@@ -1064,19 +1067,74 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
             seed=99,
         )
 
-    # Validation errors on probe APIs.
+    # Validation errors on probe APIs (including required include_offset and num_corrupt_positions).
+    with pytest.raises(TypeError, match="include_offset"):
+        evaluate_output_corruption_ar(  # ty: ignore[missing-argument]
+            ar_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+        )
+    with pytest.raises(TypeError, match="include_offset"):
+        evaluate_output_corruption_cls(  # ty: ignore[missing-argument]
+            cls_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+        )
     with pytest.raises(ValueError, match="step_k must be an int >= 1"):
         evaluate_output_corruption_ar(
-            ar_tf, stream, step_k=0, corrupt_positions=(), num_problems=1
+            ar_tf,
+            stream,
+            step_k=0,
+            corrupt_positions=(),
+            include_offset=True,
+            num_problems=1,
         )
     with pytest.raises(ValueError, match="step_k \\(4\\) must be < len\\(x\\) \\(4\\)"):
         evaluate_output_corruption_cls(
-            cls_tf, stream, step_k=4, corrupt_positions=(0,), num_problems=1
+            cls_tf,
+            stream,
+            step_k=4,
+            corrupt_positions=(0,),
+            include_offset=True,
+            num_problems=1,
         )
     with pytest.raises(ValueError, match="out of range"):
         evaluate_output_corruption_ar(
-            ar_tf, stream, step_k=2, corrupt_positions=(2,), num_problems=1
+            ar_tf,
+            stream,
+            step_k=2,
+            corrupt_positions=(2,),
+            include_offset=True,
+            num_problems=1,
         )
+    with pytest.raises(
+        ValueError,
+        match="specify exactly one of corrupt_positions or num_corrupt_positions",
+    ):
+        evaluate_output_corruption_ar(
+            ar_tf, stream, step_k=2, include_offset=True, num_problems=1
+        )
+    with pytest.raises(
+        ValueError,
+        match="specify exactly one of corrupt_positions or num_corrupt_positions",
+    ):
+        evaluate_output_corruption_cls(
+            cls_tf,
+            stream,
+            step_k=2,
+            corrupt_positions=(0,),
+            num_corrupt_positions=1,
+            include_offset=True,
+            num_problems=1,
+        )
+    for bad_m in (0, 3, True):
+        with pytest.raises(
+            ValueError, match="num_corrupt_positions must be an int in 1..2"
+        ):
+            evaluate_output_corruption_ar(
+                ar_tf,
+                stream,
+                step_k=2,
+                num_corrupt_positions=bad_m,
+                include_offset=True,
+                num_problems=1,
+            )
     cls_nope_tf = Transformer(
         head_type=HeadType.PARALLEL_CLASSIFICATION,
         num_classes=(VOCAB_SIZE, VOCAB_SIZE),
@@ -1089,7 +1147,12 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
     )
     with pytest.raises(ValueError, match="SubspaceLMHead"):
         evaluate_output_corruption_ar(
-            cls_nope_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+            cls_nope_tf,
+            stream,
+            step_k=1,
+            corrupt_positions=(0,),
+            include_offset=True,
+            num_problems=1,
         )
     with pytest.raises(ValueError, match="2-head ParallelClassificationHead"):
         evaluate_output_corruption_cls(
@@ -1097,9 +1160,196 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
             stream,
             step_k=1,
             corrupt_positions=(0,),
+            include_offset=True,
             embedding_mode=EmbeddingMode.NOPE,
             num_problems=1,
         )
+
+
+def test_evaluate_output_corruption_prng_decoupling_count_and_symbol_pool():
+    from experiments.successor.evaluation import parse_prompt_prefix
+    from experiments.successor.inputs import (
+        OutputCorruptionType,
+        iter_problems,
+    )
+    from experiments.successor.variants.ar.evaluation import (
+        evaluate_output_corruption_ar,
+    )
+    from experiments.successor.variants.cls.evaluation import (
+        evaluate_output_corruption_cls,
+    )
+    from yessir.alphabet import SymbolSet
+
+    class _RecorderArModel:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seen: list[tuple[int, ...]] = []
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz, seq_len = input_ids.shape
+            logits = torch.zeros(b_sz, seq_len, VOCAB_SIZE)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                self.seen.append(tuple(input_ids[b, :n].tolist()))
+            return logits
+
+    class _RecorderClsModel:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seen: list[tuple[int, ...]] = []
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz = input_ids.size(0)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                self.seen.append(tuple(input_ids[b, :n].tolist()))
+            return (
+                torch.zeros(b_sz, VOCAB_SIZE),
+                torch.zeros(b_sz, VOCAB_SIZE),
+            )
+
+    # 1. PRNG decoupling on Problem 0: under resample_alphabet=False, B=4, offsets=(1,),
+    # corrupt_positions=(0,), WRONG_IN_ALPHABET, passing the SAME seed to iter_problems
+    # and evaluate_output_corruption_* must allow candidates[2] to be chosen on Problem 0
+    # (impossible when both instantiate unseparated random.Random(seed)).
+    for eval_fn, model_cls in (
+        (evaluate_output_corruption_ar, _RecorderArModel),
+        (evaluate_output_corruption_cls, _RecorderClsModel),
+    ):
+        picked_candidate_2 = False
+        for s in range(40):
+            prob = next(
+                iter_problems(
+                    alphabet_size=4,
+                    offsets=(1,),
+                    x_length=3,
+                    symbol_pool=tuple(SymbolSet.DECIMAL[:4]),
+                    seed=s,
+                    resample_alphabet=False,
+                )
+            )
+            recorder = model_cls()
+            eval_fn(
+                recorder,  # ty: ignore[invalid-argument-type]
+                [prob],
+                step_k=2,
+                corrupt_positions=(0,),
+                corruption_type=OutputCorruptionType.WRONG_IN_ALPHABET,
+                include_offset=False,
+                symbol_pool=SymbolSet.DECIMAL,
+                num_problems=1,
+                seed=s,
+            )
+            o_0 = reference_step(prob.alphabet, prob.x, 0, offset=1)[0]
+            candidates = [sym for sym in prob.alphabet if sym != o_0]
+            # Prefix length is 1 + 4 + 1 + 3 + 1 = 10; position 10 is corrupted o_0.
+            corrupted_o0 = recorder.seen[0][10]
+            if corrupted_o0 == candidates[2]:
+                picked_candidate_2 = True
+                break
+        assert picked_candidate_2
+
+    # 2. num_corrupt_positions sweeps corruption count m independently of recency,
+    # and include_offset=True preserves [OFFSET] [SEP] in every probe input.
+    decimal_pool = tuple(SymbolSet.DECIMAL)
+    probs = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=4,
+                offsets="nonzero",
+                x_length=5,
+                symbol_pool=decimal_pool,
+                seed=123,
+            ),
+            12,
+        )
+    )
+    for eval_fn, model_cls in (
+        (evaluate_output_corruption_ar, _RecorderArModel),
+        (evaluate_output_corruption_cls, _RecorderClsModel),
+    ):
+        rec = model_cls()
+        eval_fn(
+            rec,  # ty: ignore[invalid-argument-type]
+            probs,
+            step_k=4,
+            num_corrupt_positions=2,
+            corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+            include_offset=True,
+            symbol_pool=decimal_pool,
+            num_problems=12,
+            seed="123:eval:corrupt:out_of_alphabet",
+        )
+        corrupted_index_sets: set[tuple[int, ...]] = set()
+        for prob, seen_ids in zip(probs, rec.seen, strict=True):
+            prefix_len = len(prob.alphabet) + len(prob.x) + 5
+            parsed_alpha, parsed_x, parsed_off = parse_prompt_prefix(
+                seen_ids[:prefix_len]
+            )
+            assert parsed_alpha == prob.alphabet
+            assert parsed_x == prob.x
+            assert parsed_off == prob.offset
+            clean_prefix = tuple(
+                reference_step(prob.alphabet, prob.x, j, offset=prob.offset)[0]
+                for j in range(4)
+            )
+            seen_prefix = seen_ids[prefix_len:]
+            assert len(seen_prefix) == 4
+            diff_positions = tuple(
+                j
+                for j, (a, b) in enumerate(zip(clean_prefix, seen_prefix, strict=True))
+                if a != b
+            )
+            assert len(diff_positions) == 2
+            corrupted_index_sets.add(diff_positions)
+            # OUT_OF_ALPHABET stays strictly inside decimal_pool \ prob.alphabet.
+            outside = set(decimal_pool) - set(prob.alphabet)
+            for j in diff_positions:
+                assert seen_prefix[j] in outside
+        assert len(corrupted_index_sets) > 1
+
+    # 3. Full-pool alphabet raises ValueError on OUT_OF_ALPHABET in both probe helpers.
+    full_dec_probs = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=10,
+                offsets=(1,),
+                x_length=3,
+                symbol_pool=decimal_pool,
+                seed=7,
+            ),
+            2,
+        )
+    )
+    for eval_fn, model_cls in (
+        (evaluate_output_corruption_ar, _RecorderArModel),
+        (evaluate_output_corruption_cls, _RecorderClsModel),
+    ):
+        with pytest.raises(ValueError, match="requires alphabet size < 10"):
+            eval_fn(
+                model_cls(),  # ty: ignore[invalid-argument-type]
+                full_dec_probs,
+                step_k=2,
+                corrupt_positions=(0,),
+                corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+                include_offset=False,
+                symbol_pool=decimal_pool,
+                num_problems=2,
+            )
 
 
 def test_evaluate_ar_metrics_and_validation():
