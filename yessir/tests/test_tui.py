@@ -237,6 +237,110 @@ def test_duplicate_run_alert_and_confirmation():
     assert state.handle_key("r") == EditorOutcome.RUN
 
 
+def test_duplicate_run_matching_overlays_defaults_for_missing_keys():
+    # Older saved run predating additive `opt_limit` and `flag` fields.
+    legacy_cfg = _SmallConfig().to_dict()
+    del legacy_cfg["opt_limit"]
+    del legacy_cfg["flag"]
+
+    # Saved run containing an unknown removed field must not falsely match.
+    extra_key_cfg = {**legacy_cfg, "removed_legacy_field": True}
+
+    state = ConfigEditorState(
+        _SmallConfig,
+        existing_runs=[
+            ("2026-11-12-legacy-missing-fields", legacy_cfg),
+            ("2026-11-12-legacy-extra-key", extra_key_cfg),
+        ],
+    )
+
+    # Current config keeps the new fields at their defaults -> legacy run matches.
+    assert state.matching_runs() == ["2026-11-12-legacy-missing-fields"]
+
+    # Changing a newly added field (`flag`) away from its default clears the match.
+    flag_idx = next(i for i, s in enumerate(state.specs) if s.name == "flag")
+    state.cursor = flag_idx
+    state.handle_key("RIGHT")
+    assert state.values["flag"] is True
+    assert state.matching_runs() == []
+
+    # Restoring `flag` to its default matches again; changing `opt_limit` clears it.
+    state.handle_key("LEFT")
+    assert state.matching_runs() == ["2026-11-12-legacy-missing-fields"]
+    opt_idx = next(i for i, s in enumerate(state.specs) if s.name == "opt_limit")
+    state.cursor = opt_idx
+    state.handle_key("RIGHT")
+    assert state.values["opt_limit"] == 2
+    assert state.matching_runs() == []
+
+
+def test_duplicate_run_matching_preserves_explicit_none_and_variant_defaults():
+    # Pre-branch `SuccessorClsConfig` missing the additive fields and `save_checkpoint`.
+    old_successor_cfg = SuccessorClsConfig().to_dict()
+    for added_key in (
+        "alphabet_sizes",
+        "offsets",
+        "include_offset",
+        "output_corruption_rate",
+        "output_corruption_type",
+        "eval_ood_alphabet_sizes",
+        "eval_ood_offsets",
+        "save_checkpoint",
+    ):
+        del old_successor_cfg[added_key]
+
+    # Run that explicitly set a non-None default (`max_grad_norm=1.0`) to `None`.
+    explicit_none_cfg = {**old_successor_cfg, "max_grad_norm": None}
+
+    state = ConfigEditorState(
+        SuccessorClsConfig,
+        existing_runs=[
+            ("2026-11-12-old-successor", old_successor_cfg),
+            ("2026-11-12-no-grad-clip", explicit_none_cfg),
+        ],
+    )
+    assert state.matching_runs() == ["2026-11-12-old-successor"]
+
+    # Changing `include_offset` away from its default (`False`) breaks the match.
+    inc_idx = next(i for i, s in enumerate(state.specs) if s.name == "include_offset")
+    state.cursor = inc_idx
+    state.handle_key("RIGHT")
+    assert state.matching_runs() == []
+    state.handle_key("LEFT")
+    assert state.matching_runs() == ["2026-11-12-old-successor"]
+
+    # Variant-scoped runs overlay the active variant's defaults, not another variant's.
+    v_a = ExperimentVariant(
+        name="cls",
+        description="Parallel classification.",
+        config_cls=_SmallConfig,
+        run=lambda cfg, out=None, *, device="auto", dtype="auto": {},
+    )
+    v_b = ExperimentVariant(
+        name="ar",
+        description="Autoregressive generation.",
+        config_cls=_VariantBConfig,
+        run=lambda cfg, out=None, *, device="auto", dtype="auto": {},
+    )
+    old_ar_cfg = _VariantBConfig().to_dict()
+    del old_ar_cfg["extra_mode"]
+    variant_state = ConfigEditorState(
+        _SmallConfig,
+        variants=(v_a, v_b),
+        initial_variant="ar",
+        existing_runs_by_variant={"cls": [], "ar": [("2026-11-12-old-ar", old_ar_cfg)]},
+    )
+    assert variant_state.matching_runs() == ["2026-11-12-old-ar"]
+    extra_idx = next(
+        i for i, s in enumerate(variant_state.specs) if s.name == "extra_mode"
+    )
+    variant_state.cursor = extra_idx
+    variant_state.handle_key("ENTER")
+    variant_state.edit_buffer = "slow"
+    variant_state.handle_key("ENTER")
+    assert variant_state.matching_runs() == []
+
+
 @dataclass(frozen=True, kw_only=True)
 class _VariantBConfig(_SmallConfig):
     rate: float = 0.75

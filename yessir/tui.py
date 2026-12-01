@@ -314,12 +314,13 @@ class ConfigEditorState[ConfigT: ExperimentConfig]:
         cfg, _ = self.validate()
         if cfg is None:
             return []
+        defaults = self.config_cls().to_dict()
         target = cfg.to_dict()
         if self._variants:
             runs = self._existing_runs_by_variant.get(self.values["variant"], ())
         else:
             runs = self._existing_runs
-        return [name for name, cfg_dict in runs if cfg_dict == target]
+        return [name for name, cfg_dict in runs if {**defaults, **cfg_dict} == target]
 
     def _try_run(self) -> EditorOutcome:
         """Validate and check for duplicate runs before returning `EditorOutcome.RUN`."""

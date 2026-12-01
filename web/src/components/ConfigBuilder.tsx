@@ -190,10 +190,22 @@ function formatCliFlag(field: FieldSchema, value: unknown): string {
 
 function configsEqual(
   fields: FieldSchema[],
+  defaults: Record<string, unknown>,
   a: Record<string, unknown>,
   b: Record<string, unknown>,
 ): boolean {
-  return fields.every((f) => a[f.name] === b[f.name]);
+  const known = new Set(fields.map((f) => f.name));
+  for (const k of Object.keys(a)) {
+    if (!known.has(k) && (!(k in b) || a[k] !== b[k])) return false;
+  }
+  for (const k of Object.keys(b)) {
+    if (!known.has(k) && (!(k in a) || a[k] !== b[k])) return false;
+  }
+  return fields.every((f) => {
+    const valA = f.name in a ? a[f.name] : defaults[f.name];
+    const valB = f.name in b ? b[f.name] : defaults[f.name];
+    return valA === valB;
+  });
 }
 
 /** Variant defaults overlaid with a past run's values for the fields this variant has. */
@@ -310,7 +322,11 @@ export default function ConfigBuilder({ experiment, schema, existingRuns }: Prop
 
   const matchingRuns = validation.valid
     ? existingRuns
-        .filter((run) => run.variant === activeVariant.name && configsEqual(activeVariant.fields, values, run.config))
+        .filter(
+          (run) =>
+            run.variant === activeVariant.name &&
+            configsEqual(activeVariant.fields, activeVariant.default_config, values, run.config),
+        )
         .map((run) => run.name)
     : [];
 
