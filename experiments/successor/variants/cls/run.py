@@ -6,6 +6,7 @@ from typing import Any
 from experiments.successor.config import (
     CLS_DESCRIPTION,
     ClsSupervision,
+    EvalSplit,
     SuccessorClsConfig,
 )
 from experiments.successor.train_and_evaluate import train_and_evaluate
@@ -25,23 +26,32 @@ def run_successor_cls(
 ) -> dict[str, Any]:
     """Train and evaluate the `cls` variant of `successor` according to `config`."""
     train_dataset = SuccessorClsDataset(
-        alphabet_size=config.alphabet_size,
+        alphabet_sizes=config.training_alphabet_sizes,
+        offsets=config.parsed_offsets,
+        include_offset=config.include_offset,
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,
         supervision=config.supervision,
         embedding_mode=config.embedding_mode,
+        output_corruption_rate=config.output_corruption_rate,
+        output_corruption_type=config.output_corruption_type,
         seed=config.seed,
     )
-    eval_dataset = SuccessorClsDataset(
-        alphabet_size=config.alphabet_size,
-        x_length=config.x_length,
-        symbols=config.symbol_pool,
-        resample_alphabet=config.resample_alphabet,
-        supervision=ClsSupervision.SINGLE_PASS,
-        embedding_mode=config.embedding_mode,
-        seed=config.eval_seed,
-    )
+
+    def _build_eval_dataset(split: EvalSplit) -> SuccessorClsDataset:
+        return SuccessorClsDataset(
+            alphabet_sizes=split.alphabet_sizes,
+            offsets=split.offsets,
+            include_offset=config.include_offset,
+            x_length=config.x_length,
+            symbols=config.symbol_pool,
+            resample_alphabet=config.resample_alphabet,
+            supervision=ClsSupervision.SINGLE_PASS,
+            embedding_mode=config.embedding_mode,
+            seed=split.seed,
+        )
+
     return train_and_evaluate(
         variant_name="cls",
         config=config,
@@ -49,7 +59,7 @@ def run_successor_cls(
         head_type=HeadType.PARALLEL_CLASSIFICATION,
         num_classes=(VOCAB_SIZE, VOCAB_SIZE),
         train_dataset=train_dataset,
-        eval_dataset=eval_dataset,
+        build_eval_dataset=_build_eval_dataset,
         evaluate_fn=evaluate_cls,
         device=device,
         dtype=dtype,

@@ -1,17 +1,18 @@
-"""Shared training, periodic/final evaluation, and artefact-recording loop (`train_and_evaluate`) for `successor` variants."""
+"""Shared training, periodic/final multi-split evaluation, and artefact-recording loop (`train_and_evaluate`) for `successor` variants."""
 
+import json
 from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 import torch
 
-from experiments.successor.config import SuccessorConfig
+from experiments.successor.config import EvalSplit, SuccessorConfig
 from experiments.successor.evaluation import EvalMetrics
 from yessir.artefacts import write_config_json, write_eval_json
 from yessir.dataset import LabelledExample
 from yessir.heads import HeadType
-from yessir.metrics import MetricsLogger
+from yessir.metrics import MetricsLogger, json_safe
 from yessir.model import Transformer
 from yessir.training import (
     build_lr_scheduler,
@@ -24,6 +25,20 @@ from yessir.training import (
 )
 
 
+def write_eval_splits_json(
+    out_dir: Path,
+    eval_splits: dict[str, dict[str, float | None]],
+) -> Path:
+    """Write the full `EvalMetrics` diagnostic breakdown per split to `out_dir / 'eval_splits.json'`."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "eval_splits.json"
+    path.write_text(
+        json.dumps(json_safe(eval_splits), indent=2, allow_nan=False) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def train_and_evaluate(
     *,
     variant_name: str,
@@ -32,12 +47,12 @@ def train_and_evaluate(
     head_type: HeadType,
     num_classes: Sequence[int] | None = None,
     train_dataset: Iterable[LabelledExample],
-    eval_dataset: Iterable[LabelledExample],
+    build_eval_dataset: Callable[[EvalSplit], Iterable[LabelledExample]],
     evaluate_fn: Callable[..., EvalMetrics],
     device: str | torch.device | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> dict[str, Any]:
-    """Run training, periodic/final evaluation, and artefact logging for one `successor` variant."""
+    """Run training, periodic/final evaluation across `config.eval_splits()`, and artefact logging for one `successor` variant."""
     resolved_device = resolve_device(device)
     resolved_dtype = resolve_dtype(resolved_device, dtype)
     resolved_dtype_name = dtype_name(resolved_dtype)
@@ -45,8 +60,13 @@ def train_and_evaluate(
     dest = str(out_dir) if out_dir is not None else "no-save"
     interval = config.effective_eval_every
     eval_every_str = str(interval) if interval is not None else "final"
+    b_str = (
+        config.alphabet_sizes
+        if config.alphabet_sizes is not None
+        else str(config.alphabet_size)
+    )
     print(
-        f"{tag} Starting run: B={config.alphabet_size}, L={config.x_length}, "
+        f"{tag} Starting run: B={b_str}, L={config.x_length}, "
         f"mode={config.embedding_mode_label}, layers={config.n_layers}, heads={config.n_heads}, "
         f"d_model={config.d_model}, max_steps={config.max_steps}, eval_every={eval_every_str}, "
         f"batch_size={config.batch_size}, accum={config.grad_accum_steps}, lr={config.lr}, "
@@ -90,6 +110,9 @@ def train_and_evaluate(
         min_lr_ratio=config.min_lr_ratio,
     )
     train_stream = iter(train_dataset)
+    splits = config.eval_splits()
+    has_ood_splits = len(splits) > 1
+    eval_datasets = {split.name: build_eval_dataset(split) for split in splits}
 
     tokens_seen = 0
 
@@ -123,6 +146,7 @@ def train_and_evaluate(
 
     completed_steps = 0
     eval_results: dict[str, Any] = {}
+    eval_splits_results: dict[str, dict[str, float | None]] = {}
     while completed_steps < config.max_steps:
         remaining = config.max_steps - completed_steps
         chunk_steps = remaining if interval is None else min(interval, remaining)
@@ -140,37 +164,61 @@ def train_and_evaluate(
         )
         completed_steps += chunk_steps
 
-        metrics = evaluate_fn(
-            model,
-            eval_dataset,
-            num_problems=config.num_eval_problems,
-            batch_size=config.eval_batch_size,
-            dtype=resolved_dtype,
-        )
-        eval_results = {
-            "exact_match": metrics.exact_match,
-            "step_accuracy": metrics.step_accuracy,
-            "halt_accuracy": metrics.halt_accuracy,
-        }
-        split_metrics: dict[str, float | None] = {
-            **eval_results,
-            "wrap_around_accuracy": metrics.wrap_around_accuracy,
-        }
+        eval_results = {}
+        eval_splits_results = {}
+        for split in splits:
+            per_size: dict[int, EvalMetrics] | None = (
+                {} if split.slice_by == "alphabet_size" else None
+            )
+            per_offset: dict[int, EvalMetrics] | None = (
+                {} if split.slice_by == "offset" else None
+            )
+            metrics = evaluate_fn(
+                model,
+                eval_datasets[split.name],
+                num_problems=config.num_eval_problems,
+                batch_size=config.eval_batch_size,
+                per_alphabet_size_metrics=per_size,
+                per_offset_metrics=per_offset,
+                dtype=resolved_dtype,
+            )
+            eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
+            eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy
+            eval_results[f"{split.prefix}halt_accuracy"] = metrics.halt_accuracy
+            eval_splits_results[split.name] = metrics.to_dict()
+
+            if per_size is not None:
+                for b in split.alphabet_sizes:
+                    if b in per_size:
+                        eval_splits_results[f"{split.name}_b{b}"] = per_size[
+                            b
+                        ].to_dict()
+            if per_offset is not None and isinstance(split.offsets, tuple):
+                for n in split.offsets:
+                    if n in per_offset:
+                        eval_splits_results[f"{split.name}_n{n}"] = per_offset[
+                            n
+                        ].to_dict()
+
+            split_label = f"eval[{split.name}]" if has_ood_splits else "eval"
+            print(
+                f"{tag} {split_label} ({config.num_eval_problems} problems): "
+                f"step={completed_steps}/{config.max_steps} "
+                f"exact_match={metrics.exact_match:.2%} "
+                f"step_acc={metrics.step_accuracy:.2%} "
+                f"halt_acc={metrics.halt_accuracy:.2%}",
+                flush=True,
+            )
+
         if eval_logger is not None:
             eval_logger.log(
                 completed_steps,
-                {**eval_results, "splits": {"id": split_metrics}},
+                {**eval_results, "splits": eval_splits_results},
             )
-        print(
-            f"{tag} eval ({config.num_eval_problems} problems): "
-            f"step={completed_steps}/{config.max_steps} "
-            f"exact_match={metrics.exact_match:.2%} "
-            f"step_acc={metrics.step_accuracy:.2%} "
-            f"halt_acc={metrics.halt_accuracy:.2%}",
-            flush=True,
-        )
 
     if out_dir is not None:
         write_eval_json(out_dir, eval_results)
+        if has_ood_splits:
+            write_eval_splits_json(out_dir, eval_splits_results)
         print(f"{tag} artefacts written to {out_dir}", flush=True)
     return eval_results

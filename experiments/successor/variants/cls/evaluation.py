@@ -1,12 +1,27 @@
-"""Free-running rollout evaluation (`evaluate_cls`) for the `cls` variant of `successor`."""
+"""Free-running rollout evaluation (`evaluate_cls`) and forced-prefix output-corruption probe (`evaluate_output_corruption_cls`) for the `cls` variant of `successor`."""
 
 import itertools
+import random
 from collections.abc import Iterable, Sequence
 
 import torch
 
-from experiments.successor.evaluation import EvalMetrics, parse_prompt_prefix
-from experiments.successor.inputs import TokenType
+from experiments.successor.evaluation import (
+    EvalMetrics,
+    MetricAccumulator,
+    OutputCorruptionEvalMetrics,
+    parse_prompt_prefix,
+    resolve_problem_offset,
+)
+from experiments.successor.inputs import (
+    EmbeddingMode,
+    OutputCorruptionType,
+    SuccessorProblem,
+    TokenType,
+    build_example,
+    corrupt_output_tokens,
+)
+from experiments.successor.reference import reference_step
 from yessir.batch import collate, collate_left_padded
 from yessir.dataset import IGNORE_INDEX, LabelledExample
 from yessir.example import Example
@@ -219,16 +234,17 @@ def evaluate_cls(
     *,
     num_problems: int,
     batch_size: int = 64,
+    per_alphabet_size_metrics: dict[int, EvalMetrics] | None = None,
+    per_offset_metrics: dict[int, EvalMetrics] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> EvalMetrics:
     """Evaluate `model` via batched free-running rollout on `num_problems` problems from `dataset`.
 
-    Starting from each problem's `[BOS] alphabet [SEP] x [SEP]` prompt, feeds the
-    model's own predicted `o_k` tokens forward step by step (`KVCache`-accelerated)
-    and stops per problem as soon as `pred_flag == FLAG_FINISHED` or `L` steps have
-    been emitted (`experiments/successor/spec/variants/cls.md` §3–§4), matching
-    `greedy_generate_cls` and preventing unreached post-halt steps from scoring in
-    `step_accuracy`.
+    Starting from each problem's prompt prefix (`[BOS] alphabet [SEP] [s_n [SEP]] x [SEP]`),
+    feeds the model's own predicted `o_k` tokens forward step by step (`KVCache`-accelerated)
+    and stops per problem as soon as `pred_flag == FLAG_FINISHED` or `L` steps have been
+    emitted (`experiments/successor/spec/variants/cls.md` §3–§4), matching `greedy_generate_cls`
+    and preventing unreached post-halt steps from scoring in `step_accuracy`.
     """
     if num_problems < 1:
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")
@@ -246,25 +262,24 @@ def evaluate_cls(
 
     targets_per_problem: list[list[tuple[int, int]]] = []
     prefixes: list[Example] = []
-    problems_ax: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+    problems_meta: list[tuple[tuple[int, ...], tuple[int, ...], int]] = []
     max_steps_all: list[int] = []
     for item in items:
         target_steps = _validate_cls_item(item)
         n_steps = len(target_steps)
         prefix_len = len(item.example) - n_steps + 1
         prefix = _slice_prefix_example(item.example, prefix_len)
+        alphabet, x, parsed_offset = parse_prompt_prefix(prefix.input_ids)
+        offset = resolve_problem_offset(alphabet, x, target_steps[0][0], parsed_offset)
         targets_per_problem.append(target_steps)
         prefixes.append(prefix)
-        problems_ax.append(parse_prompt_prefix(prefix.input_ids))
+        problems_meta.append((alphabet, x, offset))
         max_steps_all.append(n_steps)
 
     model.eval()
-    em_count = 0
-    total_steps = 0
-    step_ok_count = 0
-    halt_ok_count = 0
-    wrap_steps = 0
-    wrap_ok_count = 0
+    overall = MetricAccumulator()
+    by_size: dict[int, MetricAccumulator] = {}
+    by_offset: dict[int, MetricAccumulator] = {}
 
     with amp_ctx:
         for start in range(0, num_problems, batch_size):
@@ -275,37 +290,195 @@ def evaluate_cls(
                 device=device,
             )
             targets_chunk = targets_per_problem[start : start + batch_size]
-            ax_chunk = problems_ax[start : start + batch_size]
+            meta_chunk = problems_meta[start : start + batch_size]
 
-            for emitted_steps, target_steps, (alphabet, x) in zip(
-                emitted_chunk, targets_chunk, ax_chunk, strict=True
+            for emitted_steps, target_steps, (alphabet, x, offset) in zip(
+                emitted_chunk, targets_chunk, meta_chunk, strict=True
             ):
                 n_steps = len(target_steps)
-                total_steps += n_steps
-                last_sym = alphabet[-1]
+                base = len(alphabet)
+                rank_by_symbol = {sym: idx for idx, sym in enumerate(alphabet)}
+                step_ok = 0
+                wrap_steps = 0
+                wrap_ok = 0
                 for k in range(n_steps):
-                    is_wrap = x[k] == last_sym
+                    is_wrap = rank_by_symbol[x[k]] + offset >= base
                     if is_wrap:
                         wrap_steps += 1
                     if (
                         k < len(emitted_steps)
                         and emitted_steps[k][0] == target_steps[k][0]
                     ):
-                        step_ok_count += 1
+                        step_ok += 1
                         if is_wrap:
-                            wrap_ok_count += 1
+                            wrap_ok += 1
 
                 halt_ok = (len(emitted_steps) == n_steps) and all(
                     emitted_steps[k][1] == target_steps[k][1] for k in range(n_steps)
                 )
-                if halt_ok:
-                    halt_ok_count += 1
-                if emitted_steps == target_steps:
-                    em_count += 1
+                exact_match = emitted_steps == target_steps
+                overall.record(
+                    exact_match=exact_match,
+                    n_steps=n_steps,
+                    step_ok=step_ok,
+                    halt_ok=halt_ok,
+                    wrap_steps=wrap_steps,
+                    wrap_ok=wrap_ok,
+                )
+                if per_alphabet_size_metrics is not None:
+                    by_size.setdefault(base, MetricAccumulator()).record(
+                        exact_match=exact_match,
+                        n_steps=n_steps,
+                        step_ok=step_ok,
+                        halt_ok=halt_ok,
+                        wrap_steps=wrap_steps,
+                        wrap_ok=wrap_ok,
+                    )
+                if per_offset_metrics is not None:
+                    by_offset.setdefault(offset, MetricAccumulator()).record(
+                        exact_match=exact_match,
+                        n_steps=n_steps,
+                        step_ok=step_ok,
+                        halt_ok=halt_ok,
+                        wrap_steps=wrap_steps,
+                        wrap_ok=wrap_ok,
+                    )
 
-    return EvalMetrics(
-        exact_match=em_count / num_problems,
-        step_accuracy=step_ok_count / total_steps,
-        halt_accuracy=halt_ok_count / num_problems,
-        wrap_around_accuracy=(wrap_ok_count / wrap_steps if wrap_steps > 0 else None),
+    if per_alphabet_size_metrics is not None:
+        per_alphabet_size_metrics.clear()
+        for size, acc in by_size.items():
+            per_alphabet_size_metrics[size] = acc.to_metrics()
+    if per_offset_metrics is not None:
+        per_offset_metrics.clear()
+        for off, acc in by_offset.items():
+            per_offset_metrics[off] = acc.to_metrics()
+
+    return overall.to_metrics()
+
+
+@torch.no_grad()
+def evaluate_output_corruption_cls(
+    model: Transformer,
+    problems: Iterable[SuccessorProblem],
+    *,
+    step_k: int,
+    corrupt_positions: Sequence[int],
+    corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+    include_offset: bool = False,
+    embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    num_problems: int,
+    batch_size: int = 64,
+    seed: int = 0,
+    dtype: str | torch.dtype | None = None,
+) -> OutputCorruptionEvalMetrics:
+    """Probe step-`k` (`1 <= k < L`) accuracy on a forced output prefix with selected positions corrupted.
+
+    Constructs the clean forced prefix `output = (o_0, ..., o_{k-1})` for each problem,
+    mutates `input_ids` at `corrupt_positions` (`< step_k`) according to `corruption_type`
+    while preserving `TokenType.OUTPUT` and `position_ids`, and scores step-`k` accuracy
+    directly at query index `P - 1 + k` without premature halting
+    (`experiments/successor/spec/task.md` §2).
+    """
+    if isinstance(step_k, bool) or not isinstance(step_k, int) or step_k < 1:
+        raise ValueError(f"step_k must be an int >= 1, got {step_k!r}")
+    if num_problems < 1:
+        raise ValueError(f"num_problems must be >= 1, got {num_problems}")
+    if batch_size < 1:
+        raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+
+    kind = OutputCorruptionType(corruption_type)
+    mode = EmbeddingMode(embedding_mode)
+    sampled = list(itertools.islice(problems, num_problems))
+    if len(sampled) < num_problems:
+        raise ValueError(
+            f"problems stream exhausted early: needed {num_problems}, got {len(sampled)}"
+        )
+
+    rng = random.Random(seed)
+    examples: list[Example] = []
+    target_symbols: list[int] = []
+    target_flags: list[int] = []
+    is_wraps: list[bool] = []
+    for problem in sampled:
+        if step_k >= len(problem.x):
+            raise ValueError(f"step_k ({step_k}) must be < len(x) ({len(problem.x)})")
+        clean_prefix = tuple(
+            reference_step(problem.alphabet, problem.x, j, offset=problem.offset)[0]
+            for j in range(step_k)
+        )
+        corrupted_prefix = corrupt_output_tokens(
+            clean_prefix,
+            problem.alphabet,
+            corruption_type=kind,
+            positions=corrupt_positions,
+            rng=rng,
+        )
+        examples.append(
+            build_example(
+                problem.alphabet,
+                problem.x,
+                output=corrupted_prefix,
+                offset=problem.offset if include_offset else None,
+                embedding_mode=mode,
+            )
+        )
+        target_o_k, target_flag_k = reference_step(
+            problem.alphabet, problem.x, step_k, offset=problem.offset
+        )
+        target_symbols.append(target_o_k)
+        target_flags.append(int(target_flag_k))
+        is_wraps.append(
+            problem.alphabet.index(problem.x[step_k]) + problem.offset
+            >= len(problem.alphabet)
+        )
+
+    device = model.device
+    amp_ctx = autocast_context(device, dtype)
+    model.eval()
+    step_ok = 0
+    flag_ok = 0
+    wrap_total = 0
+    wrap_ok = 0
+
+    with amp_ctx:
+        for start in range(0, num_problems, batch_size):
+            chunk_examples = examples[start : start + batch_size]
+            chunk_symbols = target_symbols[start : start + batch_size]
+            chunk_flags = target_flags[start : start + batch_size]
+            chunk_wraps = is_wraps[start : start + batch_size]
+            batch = collate(chunk_examples).to(device)
+            out = model(
+                batch.input_ids,
+                batch.lengths,
+                token_type_ids=batch.token_type_ids,
+                position_ids=batch.position_ids,
+            )
+            if not isinstance(out, tuple) or len(out) != 2:
+                raise ValueError(
+                    "evaluate_output_corruption_cls requires a Transformer with a 2-head ParallelClassificationHead"
+                )
+            logits_o, logits_flag = out
+            preds_o = logits_o.argmax(dim=-1).tolist()
+            preds_flag = logits_flag.argmax(dim=-1).tolist()
+            for pred_o, pred_flag, tgt_o, tgt_flag, is_wrap in zip(
+                preds_o,
+                preds_flag,
+                chunk_symbols,
+                chunk_flags,
+                chunk_wraps,
+                strict=True,
+            ):
+                if is_wrap:
+                    wrap_total += 1
+                if pred_o == tgt_o:
+                    step_ok += 1
+                    if is_wrap:
+                        wrap_ok += 1
+                if pred_flag == tgt_flag:
+                    flag_ok += 1
+
+    return OutputCorruptionEvalMetrics(
+        step_accuracy=step_ok / num_problems,
+        wrap_around_accuracy=(wrap_ok / wrap_total if wrap_total > 0 else None),
+        flag_accuracy=flag_ok / num_problems,
     )

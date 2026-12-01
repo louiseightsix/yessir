@@ -65,6 +65,7 @@ def test_dispatch_successor_smoke_run_writes_artefacts(
     assert train_file.is_file()
     assert eval_jsonl_file.is_file()
     assert eval_file.is_file()
+    assert not (run_dir / "eval_splits.json").exists()
 
     config_payload = json.loads(config_file.read_text())
     assert config_payload["experiment"] == "successor"
@@ -294,3 +295,148 @@ def test_successor_periodic_eval_every_records_history_without_perturbing_traini
     assert {
         k: eval_rows[-1][k] for k in ("exact_match", "step_accuracy", "halt_accuracy")
     } == res_periodic
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra_args"),
+    [
+        ("cls", ["--d-position", "8"]),
+        ("ar", []),
+    ],
+)
+def test_successor_ood_splits_write_eval_splits_json_and_slices(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    variant: str,
+    extra_args: list[str],
+):
+    run_dir = tmp_path / f"ood_{variant}"
+    eval_results = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "successor",
+            variant,
+            "--out-dir",
+            str(run_dir),
+            "--alphabet-sizes",
+            "5,6",
+            "--offsets",
+            "1,2",
+            "--include-offset",
+            "--eval-ood-alphabet-sizes",
+            "4,8",
+            "--eval-ood-offsets",
+            "3,4",
+            "--max-steps",
+            "2",
+            "--eval-every",
+            "1",
+            "--batch-size",
+            "4",
+            "--num-eval-problems",
+            "12",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+            *extra_args,
+        ],
+    )
+    assert eval_results is not None
+    expected_headline_keys = {
+        "exact_match",
+        "step_accuracy",
+        "halt_accuracy",
+        "ood_alphabet_size_exact_match",
+        "ood_alphabet_size_step_accuracy",
+        "ood_alphabet_size_halt_accuracy",
+        "ood_offset_exact_match",
+        "ood_offset_step_accuracy",
+        "ood_offset_halt_accuracy",
+    }
+    assert set(eval_results.keys()) == expected_headline_keys
+
+    eval_splits_file = run_dir / "eval_splits.json"
+    assert eval_splits_file.is_file()
+    eval_splits = json.loads(eval_splits_file.read_text())
+    expected_split_keys = {
+        "id",
+        "ood_alphabet_size",
+        "ood_alphabet_size_b4",
+        "ood_alphabet_size_b8",
+        "ood_offset",
+        "ood_offset_n3",
+        "ood_offset_n4",
+    }
+    assert set(eval_splits.keys()) == expected_split_keys
+    for split_metrics in eval_splits.values():
+        assert set(split_metrics.keys()) == {
+            "exact_match",
+            "step_accuracy",
+            "halt_accuracy",
+            "wrap_around_accuracy",
+        }
+
+    eval_rows = [
+        json.loads(line) for line in (run_dir / "eval.jsonl").read_text().splitlines()
+    ]
+    assert [row["step"] for row in eval_rows] == [1, 2]
+    assert eval_rows[-1]["splits"] == eval_splits
+    assert json.loads((run_dir / "eval.json").read_text()) == eval_results
+
+    out = capsys.readouterr().out
+    assert f"[successor:{variant}] Starting run: B=5,6, L=3" in out
+    assert f"[successor:{variant}] eval[id]" in out
+    assert f"[successor:{variant}] eval[ood_alphabet_size]" in out
+    assert f"[successor:{variant}] eval[ood_offset]" in out
+
+
+@pytest.mark.parametrize(
+    ("variant", "extra_args"),
+    [
+        ("cls", ["--d-position", "8"]),
+        ("ar", []),
+    ],
+)
+def test_successor_output_corruption_training_smoke_run(
+    tmp_path: Path,
+    variant: str,
+    extra_args: list[str],
+):
+    run_dir = tmp_path / f"corrupt_{variant}"
+    eval_results = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "successor",
+            variant,
+            "--out-dir",
+            str(run_dir),
+            "--output-corruption-rate",
+            "0.5",
+            "--output-corruption-type",
+            "sep",
+            "--max-steps",
+            "2",
+            "--batch-size",
+            "4",
+            "--num-eval-problems",
+            "4",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+            *extra_args,
+        ],
+    )
+    assert eval_results is not None
+    cfg_payload = json.loads((run_dir / "config.json").read_text())
+    assert cfg_payload["config"]["output_corruption_rate"] == 0.5
+    assert cfg_payload["config"]["output_corruption_type"] == "sep"

@@ -5,7 +5,7 @@ import itertools
 import pytest
 
 from experiments.successor.config import ClsSupervision
-from experiments.successor.inputs import EmbeddingMode, TokenType
+from experiments.successor.inputs import EmbeddingMode, OutputCorruptionType, TokenType
 from experiments.successor.reference import reference_step
 from experiments.successor.variants.ar.dataset import (
     SuccessorArDataset,
@@ -264,3 +264,200 @@ def test_ar_dataset_yields_one_labelled_example_per_problem_and_cli(
     )
     for item_fixed in itertools.islice(fixed_ar, 4):
         assert item_fixed.example.input_ids[1:4] == tuple(b"012")
+
+
+def test_datasets_multi_alphabet_size_offsets_and_padding_collation(
+    capsys: pytest.CaptureFixture[str],
+):
+    from yessir.batch import collate_labelled
+
+    ar_ds = SuccessorArDataset(
+        alphabet_sizes=(3, 6),
+        offsets="nonzero",
+        include_offset=True,
+        x_length=3,
+        seed=21,
+    )
+    cls_ds = SuccessorClsDataset(
+        alphabet_sizes=(3, 6),
+        offsets="nonzero",
+        include_offset=True,
+        x_length=3,
+        seed=21,
+    )
+    ar_items = list(itertools.islice(ar_ds, 16))
+    cls_items = list(itertools.islice(cls_ds, 16))
+
+    # Both datasets see the same mixed sequence lengths (B=3 vs B=6).
+    assert {len(it.example) for it in ar_items} == {3 + 3 + 5 + 3, 6 + 3 + 5 + 3}
+    assert {len(it.example) for it in cls_items} == {3 + 3 + 5 + 2, 6 + 3 + 5 + 2}
+
+    # Verify in-context offset symbol matches the label transition on every item.
+    for item in cls_items:
+        ids = item.example.input_ids
+        seps = [i for i, tok in enumerate(ids) if tok == SpecialToken.SEP]
+        assert len(seps) == 3
+        alphabet = ids[1 : seps[0]]
+        offset_sym = ids[seps[0] + 1 : seps[1]]
+        assert len(offset_sym) == 1
+        offset = alphabet.index(offset_sym[0])
+        assert 1 <= offset < len(alphabet)
+        x = ids[seps[1] + 1 : seps[2]]
+        expected_steps = tuple(
+            (o_k, int(flag_k))
+            for o_k, flag_k in (
+                reference_step(alphabet, x, k, offset=offset) for k in range(len(x))
+            )
+        )
+        assert item.labels[seps[2] :] == expected_steps
+
+    # Mixed-B batches collate cleanly with IGNORE_INDEX right-padding in both variants.
+    ar_batch, ar_labels = collate_labelled(ar_items)
+    assert ar_batch.input_ids.shape == (16, 6 + 3 + 5 + 3)
+    assert ar_labels.shape == (16, 6 + 3 + 5 + 3)
+    cls_batch, cls_labels = collate_labelled(cls_items)
+    assert cls_batch.input_ids.shape == (16, 6 + 3 + 5 + 2)
+    assert cls_labels.shape == (16, 6 + 3 + 5 + 2, 2)
+
+    # Validation errors on dataset init.
+    with pytest.raises(ValueError, match="only one of alphabet_size or alphabet_sizes"):
+        SuccessorArDataset(alphabet_size=5, alphabet_sizes=(5, 6))
+    with pytest.raises(ValueError, match="include_offset must be True"):
+        SuccessorClsDataset(alphabet_size=5, offsets=(1, 2), include_offset=False)
+    with pytest.raises(ValueError, match="include_offset must be True"):
+        SuccessorArDataset(alphabet_size=5, offsets="nonzero", include_offset=False)
+
+    # CLI flags `--alphabet-sizes`, `--offsets`, `--include-offset` work end to end.
+    main(
+        [
+            "-n",
+            "1",
+            "--alphabet-sizes",
+            "4,5",
+            "--offsets",
+            "1,2",
+            "--include-offset",
+            "-L",
+            "2",
+            "--seed",
+            "3",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
+    ar_main(
+        [
+            "-n",
+            "1",
+            "--alphabet-sizes",
+            "4,5",
+            "--offsets",
+            "nonzero",
+            "--include-offset",
+            "-L",
+            "2",
+            "--seed",
+            "3",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
+
+
+def test_datasets_output_corruption_preserves_problems_and_labels(
+    capsys: pytest.CaptureFixture[str],
+):
+    prefix_len = 1 + 4 + 1 + 3 + 1
+    ar_clean = list(
+        itertools.islice(SuccessorArDataset(alphabet_size=4, x_length=3, seed=31), 5)
+    )
+    ar_sep = list(
+        itertools.islice(
+            SuccessorArDataset(
+                alphabet_size=4,
+                x_length=3,
+                output_corruption_rate=1.0,
+                output_corruption_type=OutputCorruptionType.SEP,
+                seed=31,
+            ),
+            5,
+        )
+    )
+    for clean_item, sep_item in zip(ar_clean, ar_sep, strict=True):
+        assert clean_item.labels == sep_item.labels
+        assert (
+            clean_item.example.input_ids[:prefix_len]
+            == sep_item.example.input_ids[:prefix_len]
+        )
+        assert sep_item.example.input_ids[prefix_len:] == (int(SpecialToken.SEP),) * 3
+
+    for supervision in (ClsSupervision.SINGLE_PASS, ClsSupervision.RANDOM_STEP):
+        cls_clean = list(
+            itertools.islice(
+                SuccessorClsDataset(
+                    alphabet_size=4,
+                    x_length=3,
+                    supervision=supervision,
+                    seed=31,
+                ),
+                8,
+            )
+        )
+        cls_sep = list(
+            itertools.islice(
+                SuccessorClsDataset(
+                    alphabet_size=4,
+                    x_length=3,
+                    supervision=supervision,
+                    output_corruption_rate=1.0,
+                    output_corruption_type=OutputCorruptionType.SEP,
+                    seed=31,
+                ),
+                8,
+            )
+        )
+        for clean_item, sep_item in zip(cls_clean, cls_sep, strict=True):
+            assert clean_item.labels == sep_item.labels
+            assert clean_item.example.token_type_ids == sep_item.example.token_type_ids
+            assert clean_item.example.position_ids == sep_item.example.position_ids
+            assert (
+                clean_item.example.input_ids[:prefix_len]
+                == sep_item.example.input_ids[:prefix_len]
+            )
+            out_len = len(sep_item.example) - prefix_len
+            assert (
+                sep_item.example.input_ids[prefix_len:]
+                == (int(SpecialToken.SEP),) * out_len
+            )
+
+    # Dataset validation mirrors config rules.
+    with pytest.raises(ValueError, match="x_length must be >= 2"):
+        SuccessorArDataset(x_length=1, output_corruption_rate=0.5)
+    with pytest.raises(ValueError, match="requires all alphabet sizes < 240"):
+        SuccessorClsDataset(
+            alphabet_size=240,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
+
+    # CLI flags work end to end.
+    main(
+        [
+            "-n",
+            "1",
+            "--output-corruption-rate",
+            "1.0",
+            "--output-corruption-type",
+            "sep",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out
+    ar_main(
+        [
+            "-n",
+            "1",
+            "--output-corruption-rate",
+            "1.0",
+            "--output-corruption-type",
+            "out_of_alphabet",
+        ]
+    )
+    assert "Example 0:" in capsys.readouterr().out

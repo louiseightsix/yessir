@@ -5,6 +5,7 @@ from typing import Any
 
 from experiments.successor.config import (
     AR_DESCRIPTION,
+    EvalSplit,
     SuccessorArConfig,
 )
 from experiments.successor.train_and_evaluate import train_and_evaluate
@@ -23,26 +24,35 @@ def run_successor_ar(
 ) -> dict[str, Any]:
     """Train and evaluate the pure-LM `ar` variant of `successor` according to `config`."""
     train_dataset = SuccessorArDataset(
-        alphabet_size=config.alphabet_size,
+        alphabet_sizes=config.training_alphabet_sizes,
+        offsets=config.parsed_offsets,
+        include_offset=config.include_offset,
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,
+        output_corruption_rate=config.output_corruption_rate,
+        output_corruption_type=config.output_corruption_type,
         seed=config.seed,
     )
-    eval_dataset = SuccessorArDataset(
-        alphabet_size=config.alphabet_size,
-        x_length=config.x_length,
-        symbols=config.symbol_pool,
-        resample_alphabet=config.resample_alphabet,
-        seed=config.eval_seed,
-    )
+
+    def _build_eval_dataset(split: EvalSplit) -> SuccessorArDataset:
+        return SuccessorArDataset(
+            alphabet_sizes=split.alphabet_sizes,
+            offsets=split.offsets,
+            include_offset=config.include_offset,
+            x_length=config.x_length,
+            symbols=config.symbol_pool,
+            resample_alphabet=config.resample_alphabet,
+            seed=split.seed,
+        )
+
     return train_and_evaluate(
         variant_name="ar",
         config=config,
         out_dir=out_dir,
         head_type=HeadType.SUBSPACE_LM,
         train_dataset=train_dataset,
-        eval_dataset=eval_dataset,
+        build_eval_dataset=_build_eval_dataset,
         evaluate_fn=evaluate_ar,
         device=device,
         dtype=dtype,

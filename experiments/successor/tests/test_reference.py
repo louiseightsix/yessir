@@ -57,6 +57,48 @@ def test_example_2_random_base_3():
     )
 
 
+def test_example_3_offset_2_base_5():
+    """Example 3 from spec: alphabet = '01234', offset = 2, x = '134' -> o = '301'."""
+    alphabet = b"01234"
+    x = b"134"
+
+    assert reference_step(alphabet, x, k=0, offset=2) == (
+        ord("3"),
+        SpecialToken.FLAG_CONTINUE,
+    )
+    assert reference_step(alphabet, x, k=1, offset=2) == (
+        ord("0"),
+        SpecialToken.FLAG_CONTINUE,
+    )
+    assert reference_step(alphabet, x, k=2, offset=2) == (
+        ord("1"),
+        SpecialToken.FLAG_FINISHED,
+    )
+
+
+def test_offset_zero_and_predecessor():
+    """offset=0 is identity copy; offset=B-1 is cyclic predecessor (-1)."""
+    alphabet = b"0123"
+    x = b"031"
+
+    assert [reference_step(alphabet, x, k, offset=0)[0] for k in range(3)] == [
+        ord("0"),
+        ord("3"),
+        ord("1"),
+    ]
+    assert [reference_step(alphabet, x, k, offset=3)[0] for k in range(3)] == [
+        ord("3"),
+        ord("2"),
+        ord("0"),
+    ]
+
+
+@pytest.mark.parametrize("bad_offset", [-1, 4, 10, True, False])
+def test_rejects_invalid_offset(bad_offset):
+    with pytest.raises(ValueError, match="offset must be an int in 0..3"):
+        reference_step(b"0123", b"130", k=0, offset=bad_offset)
+
+
 def test_single_symbol_sequence():
     """An input of length 1 should immediately emit FLAG_FINISHED on k=0."""
     alphabet = b"AB"

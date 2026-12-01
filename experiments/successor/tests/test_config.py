@@ -13,13 +13,22 @@ from experiments.successor.config import (
     SuccessorConfig,
     SymbolSetName,
 )
-from experiments.successor.inputs import EmbeddingMode
+from experiments.successor.inputs import EmbeddingMode, OutputCorruptionType
 from yessir.alphabet import SymbolSet
 
 
 def test_default_config_is_valid():
     ar_cfg = SuccessorArConfig()
     assert ar_cfg.alphabet_size == 4
+    assert ar_cfg.alphabet_sizes is None
+    assert ar_cfg.training_alphabet_sizes == (4,)
+    assert ar_cfg.offsets == "1"
+    assert ar_cfg.parsed_offsets == (1,)
+    assert ar_cfg.include_offset is False
+    assert ar_cfg.eval_ood_alphabet_sizes is None
+    assert ar_cfg.parsed_eval_ood_alphabet_sizes == ()
+    assert ar_cfg.eval_ood_offsets is None
+    assert ar_cfg.parsed_eval_ood_offsets == ()
     assert ar_cfg.x_length == 3
     assert ar_cfg.symbol_set == SymbolSetName.ALL
     assert ar_cfg.symbol_pool_size is None
@@ -248,6 +257,175 @@ def test_json_round_trip():
         SuccessorArConfig.from_dict(json.loads(json.dumps(ar_fixed.to_dict())))
         == ar_fixed
     )
+
+    multi_cfg = SuccessorClsConfig(
+        alphabet_sizes="5, 6, 8",
+        offsets="1, 2",
+        include_offset=True,
+        eval_ood_alphabet_sizes="7, 10",
+        eval_ood_offsets="3, 4",
+    )
+    assert multi_cfg.alphabet_sizes == "5,6,8"
+    assert multi_cfg.offsets == "1,2"
+    assert multi_cfg.eval_ood_alphabet_sizes == "7,10"
+    assert multi_cfg.eval_ood_offsets == "3,4"
+    assert (
+        SuccessorClsConfig.from_dict(json.loads(json.dumps(multi_cfg.to_dict())))
+        == multi_cfg
+    )
+
+
+def test_variable_alphabet_sizes_offsets_and_ood_validation():
+    # Whitespace-only optional CSVs normalise to None.
+    cfg_blank = SuccessorConfig(
+        alphabet_sizes="  ",
+        eval_ood_alphabet_sizes="",
+        eval_ood_offsets="   ",
+    )
+    assert cfg_blank.alphabet_sizes is None
+    assert cfg_blank.eval_ood_alphabet_sizes is None
+    assert cfg_blank.eval_ood_offsets is None
+
+    # Valid fixed +n offset without include_offset (n < B).
+    cfg_plus2 = SuccessorConfig(alphabet_size=5, offsets="2", include_offset=False)
+    assert cfg_plus2.parsed_offsets == (2,)
+
+    # Valid shorthand offsets with include_offset=True and OOD alphabet sizes.
+    cfg_shorthand = SuccessorConfig(
+        alphabet_sizes="4,6",
+        offsets=" nonzero ",
+        include_offset=True,
+        eval_ood_alphabet_sizes="5,8",
+    )
+    assert cfg_shorthand.offsets == "nonzero"
+    assert cfg_shorthand.parsed_offsets == "nonzero"
+    assert cfg_shorthand.parsed_eval_ood_alphabet_sizes == (5, 8)
+
+    # alphabet_sizes requires default alphabet_size=4 and sizes <= len(symbol_pool).
+    with pytest.raises(ValueError, match="alphabet_size must remain at its default 4"):
+        SuccessorConfig(alphabet_size=5, alphabet_sizes="5,6")
+    with pytest.raises(ValueError, match="exceeds symbol_pool size"):
+        SuccessorConfig(
+            symbol_set=SymbolSetName.DECIMAL,
+            symbol_pool_size=6,
+            alphabet_sizes="4,7",
+        )
+
+    # offsets bounds and include_offset coupling.
+    with pytest.raises(ValueError, match="must be < min\\(training alphabet sizes\\)"):
+        SuccessorConfig(alphabet_sizes="4,6", offsets="4", include_offset=True)
+    with pytest.raises(ValueError, match="include_offset must be True"):
+        SuccessorConfig(alphabet_size=5, offsets="1,2", include_offset=False)
+    for shorthand in ("all", "nonzero"):
+        with pytest.raises(ValueError, match="include_offset must be True"):
+            SuccessorConfig(offsets=shorthand, include_offset=False)
+
+    # eval_ood_alphabet_sizes rules: disjoint, <= pool, > max(offsets).
+    with pytest.raises(ValueError, match="disjoint from training alphabet sizes"):
+        SuccessorConfig(alphabet_sizes="5,6", eval_ood_alphabet_sizes="6,8")
+    with pytest.raises(ValueError, match="exceeds symbol_pool size"):
+        SuccessorConfig(
+            symbol_set=SymbolSetName.DECIMAL,
+            alphabet_size=4,
+            eval_ood_alphabet_sizes="11",
+        )
+    with pytest.raises(ValueError, match="must be > max\\(offsets\\)"):
+        SuccessorConfig(
+            alphabet_sizes="5,6",
+            offsets="3",
+            eval_ood_alphabet_sizes="3,7",
+        )
+
+    # eval_ood_offsets rules: include_offset=True, explicit training offsets, disjoint, < min(B).
+    with pytest.raises(ValueError, match="include_offset must be True"):
+        SuccessorConfig(alphabet_size=5, offsets="1", eval_ood_offsets="2")
+    with pytest.raises(ValueError, match="requires explicit training offsets"):
+        SuccessorConfig(
+            alphabet_size=5,
+            offsets="nonzero",
+            include_offset=True,
+            eval_ood_offsets="0",
+        )
+    with pytest.raises(ValueError, match="disjoint from training offsets"):
+        SuccessorConfig(
+            alphabet_size=6,
+            offsets="1,2",
+            include_offset=True,
+            eval_ood_offsets="2,3",
+        )
+    with pytest.raises(ValueError, match="must be < min\\(training alphabet sizes\\)"):
+        SuccessorConfig(
+            alphabet_sizes="5,8",
+            offsets="1,2",
+            include_offset=True,
+            eval_ood_offsets="5",
+        )
+
+    # eval_splits() builds id only by default, and adds OOD splits when configured.
+    default_splits = SuccessorConfig(eval_seed=777).eval_splits()
+    assert [s.name for s in default_splits] == ["id"]
+    assert default_splits[0].seed == 777
+    assert default_splits[0].slice_by is None
+
+    ood_cfg = SuccessorConfig(
+        alphabet_sizes="5,6",
+        offsets="1,2",
+        include_offset=True,
+        eval_seed=777,
+        eval_ood_alphabet_sizes="4,8",
+        eval_ood_offsets="3,4",
+    )
+    ood_splits = ood_cfg.eval_splits()
+    assert [s.name for s in ood_splits] == ["id", "ood_alphabet_size", "ood_offset"]
+    assert ood_splits[1].alphabet_sizes == (4, 8)
+    assert ood_splits[1].offsets == (1, 2)
+    assert ood_splits[1].slice_by == "alphabet_size"
+    assert ood_splits[1].seed == "777:eval:ood_alphabet_size"
+    assert ood_splits[2].alphabet_sizes == (5, 6)
+    assert ood_splits[2].offsets == (3, 4)
+    assert ood_splits[2].slice_by == "offset"
+    assert ood_splits[2].seed == "777:eval:ood_offset"
+
+
+def test_output_corruption_config_validation_and_round_trip():
+    default_cfg = SuccessorConfig()
+    assert default_cfg.output_corruption_rate == 0.0
+    assert default_cfg.output_corruption_type == OutputCorruptionType.WRONG_IN_ALPHABET
+
+    noisy_cfg = SuccessorClsConfig(
+        output_corruption_rate=0.5,
+        output_corruption_type=OutputCorruptionType.SEP,
+    )
+    restored = SuccessorClsConfig.from_dict(json.loads(json.dumps(noisy_cfg.to_dict())))
+    assert restored == noisy_cfg
+    assert isinstance(restored.output_corruption_type, OutputCorruptionType)
+
+    for bad_rate in (-0.1, 1.1, float("nan"), float("inf")):
+        with pytest.raises(
+            ValueError, match="output_corruption_rate must be in 0.0..1.0"
+        ):
+            SuccessorConfig(output_corruption_rate=bad_rate)
+    with pytest.raises(
+        ValueError,
+        match="output_corruption_type is unused when output_corruption_rate == 0.0",
+    ):
+        SuccessorConfig(
+            output_corruption_rate=0.0,
+            output_corruption_type=OutputCorruptionType.SEP,
+        )
+    with pytest.raises(
+        ValueError, match="x_length must be >= 2 when output_corruption_rate > 0"
+    ):
+        SuccessorConfig(x_length=1, output_corruption_rate=0.5)
+    with pytest.raises(
+        ValueError,
+        match="output_corruption_type='out_of_alphabet' requires all training alphabet sizes",
+    ):
+        SuccessorConfig(
+            alphabet_size=240,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
 
 
 def test_config_import_does_not_load_torch():
