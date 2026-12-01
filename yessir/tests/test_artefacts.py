@@ -313,6 +313,35 @@ def test_study_run_note_roundtrip_and_validation(tmp_path: Path):
         StudyRun.from_dict({"run_name": "some-run", "note": ["not", "a", "str"]})
 
 
+def test_study_headline_metric_roundtrip_and_validation(tmp_path: Path):
+    study = Study(
+        title="Zero-shot base extrapolation",
+        status=StudyStatus.IN_PROGRESS,
+        kind=StudyKind.COMPARISON,
+        question="Which setups generalise to base 12?",
+        headline_metric="ood_base12_exact_match",
+    )
+    path = write_study_json("addition", "base-extrap", study, studies_root=tmp_path)
+    raw = json.loads(path.read_text())
+    assert raw["headline_metric"] == "ood_base12_exact_match"
+    assert read_study_json(path) == study
+
+    default_path = write_study_json(
+        "addition",
+        "in-domain",
+        Study(title="In-domain"),
+        studies_root=tmp_path,
+    )
+    assert "headline_metric" not in json.loads(default_path.read_text())
+
+    with pytest.raises(TypeError, match="Study.headline_metric"):
+        Study(title="Bad metric", headline_metric=42)  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ValueError, match="Study.headline_metric"):
+        Study(title="Blank metric", headline_metric="   ")
+    with pytest.raises(TypeError, match="Study 'headline_metric'"):
+        Study.from_dict({"title": "Bad metric", "headline_metric": 42})
+
+
 def test_study_validation_errors(tmp_path: Path):
     with pytest.raises(ValueError, match="Study.title"):
         Study(title="   ")

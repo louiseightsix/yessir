@@ -11,9 +11,10 @@ export function getStaticPaths() {
 
 const { experiment } = Astro.params;
 const exp = getExperiment(experiment);
-const metric = exp.headlineMetric;
+const defaultMetric = exp.headlineMetric;
 
 const studies: StudySummary[] = exp.studies.map((study) => {
+  const metric = study.headlineMetric ?? defaultMetric;
   const entries = resolveStudyRuns(exp, study);
   const bars: RunBar[] = entries.map(({ runName, label, run }) => {
     const name = label ?? runName;
@@ -35,6 +36,7 @@ const studies: StudySummary[] = exp.studies.map((study) => {
     kind: study.kind,
     question: study.question,
     conclusion: study.conclusion,
+    metric,
     bars,
     best: validValues.length > 0 ? Math.max(...validValues) : null,
     updated: studyUpdated(entries, study),
@@ -51,5 +53,5 @@ const studies: StudySummary[] = exp.studies.map((study) => {
     <span class="path-hint">studies/{exp.name}/*.json</span>
   </header>
 
-  <StudiesList client:load studies={studies} headlineMetric={metric} experiment={experiment} />
+  <StudiesList client:load studies={studies} headlineMetric={defaultMetric} experiment={experiment} />
 </Shell>

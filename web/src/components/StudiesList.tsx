@@ -20,6 +20,8 @@ export interface StudySummary {
   kind: string | null;
   question: string | null;
   conclusion: string | null;
+  /** Metric plotted by the bars and `best`, or null if none. */
+  metric: string | null;
   bars: RunBar[];
   /** Best headline value over valid runs, or null. */
   best: number | null;
@@ -50,7 +52,7 @@ function barStyle(bar: RunBar): { height: number; background: string } {
   };
 }
 
-function StudyRow({ s }: { s: StudySummary }) {
+function StudyRow({ s, showMetric }: { s: StudySummary; showMetric: boolean }) {
   return (
     <div className="study-row">
       <div className="study-badges">
@@ -83,6 +85,7 @@ function StudyRow({ s }: { s: StudySummary }) {
               {s.bars.length} {s.bars.length === 1 ? "run" : "runs"} · best{" "}
               <span className="mono study-best">{s.best !== null ? s.best.toFixed(2) : "—"}</span>
             </span>
+            {showMetric && s.metric && <span className="study-metric">{s.metric}</span>}
           </>
         ) : (
           <span className="muted small-text">No runs yet</span>
@@ -122,18 +125,21 @@ export default function StudiesList({ studies, headlineMetric, experiment }: Pro
     ...otherStatuses.map((st) => ({ status: st, label: st.replaceAll("_", " ") })),
   ].filter((sec) => filter === "all" || sec.status === filter);
 
+  const hasCustomMetric = studies.some((s) => s.metric !== null && s.metric !== headlineMetric);
+  const legendMetric = hasCustomMetric ? "headline metric" : headlineMetric;
+
   return (
     <>
       <div className="studies-toolbar">
         <FilterChips label="Filter by status" options={options} selected={filter} onSelect={setFilter} />
-        {headlineMetric && (
+        {legendMetric && (
           <div className="bars-legend">
             <span className="bars-legend-key" aria-hidden="true">
               <span style={{ height: 14, background: "var(--c-accent)" }} />
               <span style={{ height: 8, background: "var(--c-accent-soft)" }} />
               <span style={{ height: 14, background: "var(--c-border)" }} />
             </span>
-            {headlineMetric} per run · dark ≥ 0.95 · grey = still running
+            {legendMetric} per run · dark ≥ 0.95 · grey = still running
           </div>
         )}
       </div>
@@ -152,7 +158,7 @@ export default function StudiesList({ studies, headlineMetric, experiment }: Pro
               <div className="panel table-scroll">
                 <div className="study-rows">
                   {items.map((s) => (
-                    <StudyRow key={s.slug} s={s} />
+                    <StudyRow key={s.slug} s={s} showMetric={hasCustomMetric} />
                   ))}
                 </div>
               </div>

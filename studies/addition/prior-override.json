@@ -3,6 +3,7 @@
   "status": "draft",
   "kind": "sweep",
   "question": "As the share of training problems using canonical numerals ('0'..'9' in order) increases, does the model still follow a permuted canonical alphabet at evaluation time or fall back to memorised canonical arithmetic?",
+  "headline_metric": "permuted_exact_match",
   "notes": [
     "Sweep p_prior (e.g. 0.0, 0.5, 0.9, 0.99) and evaluate on the permuted split over B >= 3 bases.",
     "Compare per-base prior_intrusion against each base's 1 / (B - 1) chance share of in-alphabet value errors alongside permuted exact_match."

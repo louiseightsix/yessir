@@ -3,6 +3,7 @@
   "status": "in_progress",
   "kind": "comparison",
   "question": "Which variants and positional schemes (token_type_pe, token_type_nope, nope, explicit base-B addressing) can generalise zero-shot to operands longer than max_length?",
+  "headline_metric": "extrap_len_exact_match",
   "notes": [
     "Sinusoidal position_ids (token_type_pe) solve columns up to max_length and fail on unseen positions; nope and explicit base-B addressing have no hard position ceiling.",
     "Confound for addressed_* at max_length = 20: evaluating on L = 21..40 introduces unseen address widths or most-significant address digits in every base, and in B = 10 the digit s_2 in the 10^1 slot appears only on the carry-overflow column k = 20 during training—directly conflicting with non-overflow columns k = 20..29 at test time. Check per-base extrap_len splits and address_accuracy, or adjust max_length to separate unseen address digits from genuine length extrapolation."

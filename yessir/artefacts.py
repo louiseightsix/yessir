@@ -304,6 +304,7 @@ class Study:
     status: StudyStatus = StudyStatus.DRAFT
     kind: StudyKind | None = None
     question: str | None = None
+    headline_metric: str | None = None
     notes: Sequence[str] = ()
     runs: Sequence[StudyRun] = ()
     conclusion: str | None = None
@@ -324,6 +325,15 @@ class Study:
             raise TypeError(
                 f"Study.question must be a str or None, got {type(self.question).__name__}"
             )
+        if self.headline_metric is not None:
+            if not isinstance(self.headline_metric, str):
+                raise TypeError(
+                    f"Study.headline_metric must be a str or None, got {type(self.headline_metric).__name__}"
+                )
+            if not self.headline_metric.strip():
+                raise ValueError(
+                    f"Study.headline_metric must be a non-empty string or None, got {self.headline_metric!r}"
+                )
         if isinstance(self.notes, (str, bytes)):
             raise TypeError(
                 f"Study.notes must be a sequence of str, got {type(self.notes).__name__}"
@@ -359,6 +369,8 @@ class Study:
             "kind": self.kind.value if self.kind is not None else None,
             "question": self.question,
         }
+        if self.headline_metric is not None:
+            payload["headline_metric"] = self.headline_metric
         if self.notes:
             payload["notes"] = list(self.notes)
         payload["runs"] = [r.to_dict() for r in self.runs]
@@ -378,6 +390,11 @@ class Study:
         raw_kind = data.get("kind")
         kind = StudyKind(raw_kind) if raw_kind is not None else None
         question = data.get("question")
+        headline_metric = data.get("headline_metric")
+        if headline_metric is not None and not isinstance(headline_metric, str):
+            raise TypeError(
+                f"Study 'headline_metric' must be a string or null, got {type(headline_metric).__name__}"
+            )
         raw_notes = data.get("notes")
         if raw_notes is None:
             notes: tuple[str, ...] = ()
@@ -395,6 +412,7 @@ class Study:
             status=status,
             kind=kind,
             question=question,
+            headline_metric=headline_metric,
             notes=notes,
             runs=runs,
             conclusion=conclusion,

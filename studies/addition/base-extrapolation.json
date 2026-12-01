@@ -3,6 +3,7 @@
   "status": "in_progress",
   "kind": "comparison",
   "question": "Which variants and training setups generalise zero-shot to bases larger than any seen during training (e.g. B = 12 or 16 when training on bases <= 10)?",
+  "headline_metric": "ood_base12_exact_match",
   "notes": [
     "Stricter than base interpolation: digit ranks and carry thresholds beyond max(train_bases) are never seen during training, testing whether the model learns a size-invariant rank and wrap-around algorithm.",
     "Key levers to test: training base set span and density, variant and embedding mode, sum_first vs. carry_first emission order, and weight decay; evaluate across checkpoints since OOD base accuracy can peak mid-training and decay with overtraining.",
