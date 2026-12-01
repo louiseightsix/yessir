@@ -16,10 +16,12 @@ from yessir.vertex import (
     VertexJobRecord,
     VertexSettings,
     build_custom_job_spec,
+    build_probe_job_spec,
     cmd_build_image,
     cmd_clean,
     cmd_list,
     cmd_logs,
+    cmd_probe,
     cmd_pull,
     cmd_submit,
     find_local_vertex_runs,
@@ -29,6 +31,7 @@ from yessir.vertex import (
     is_commit_pushed_to_remote,
     load_vertex_settings,
     never_started,
+    probe_outcome,
     read_vertex_json,
     run_vertex_cli,
     write_vertex_json,
@@ -752,6 +755,111 @@ def test_never_started_only_for_stockouts():
     )
     # Still waiting: may yet start.
     assert not never_started({"state": "JOB_STATE_PENDING"})
+
+
+def test_probe_outcome_classifies_job_states():
+    assert probe_outcome({"state": "JOB_STATE_PENDING"}) == "waiting"
+    assert probe_outcome({"state": "JOB_STATE_QUEUED"}) == "waiting"
+    # RUNNING already means it got a machine; no need to wait for it to finish.
+    assert probe_outcome({"state": "JOB_STATE_RUNNING"}) == "available"
+    assert probe_outcome({"state": "JOB_STATE_SUCCEEDED"}) == "available"
+    assert (
+        probe_outcome(
+            {
+                "state": "JOB_STATE_FAILED",
+                "error": {
+                    "code": 14,
+                    "message": "Resources are insufficient in region",
+                },
+            }
+        )
+        == "no GPU"
+    )
+    assert (
+        probe_outcome(
+            {"state": "JOB_STATE_FAILED", "error": {"code": 3, "message": "exit 1"}}
+        )
+        == "error: exit 1"
+    )
+
+
+def test_build_probe_job_spec_uses_real_hardware_and_skips_entrypoint():
+    spec = build_probe_job_spec(_sample_settings())
+    (pool,) = spec["workerPoolSpecs"]
+    assert pool["machineSpec"] == {
+        "machineType": "g2-standard-4",
+        "acceleratorType": "NVIDIA_L4",
+        "acceleratorCount": 1,
+    }
+    assert pool["containerSpec"]["command"] == ["nvidia-smi", "-L"]
+    assert "scheduling" not in spec
+
+
+def test_cmd_probe_reports_each_region_and_cancels_unanswered_probes(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    # us-east4 gets a GPU on the first poll, us-central1 stocks out on the
+    # second, and asia-south1 never answers, so it gets cancelled.
+    states: dict[str, list[dict[str, Any]]] = {
+        "us-east4": [{"state": "JOB_STATE_RUNNING"}],
+        "us-central1": [
+            {"state": "JOB_STATE_PENDING"},
+            {
+                "state": "JOB_STATE_FAILED",
+                "error": {
+                    "code": 14,
+                    "message": "Resources are insufficient in region",
+                },
+            },
+        ],
+        "asia-south1": [{"state": "JOB_STATE_PENDING"}],
+    }
+    calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        region = cmd[cmd.index("--region") + 1]
+        if cmd[3] == "create":
+            name = f"projects/123/locations/{region}/customJobs/{region}"
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"name": name}), "")
+        if cmd[3] == "describe":
+            history = states[region]
+            job = history.pop(0) if len(history) > 1 else history[0]
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(job), "")
+        assert cmd[3] == "cancel"
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    now = [0.0]
+    outcomes = cmd_probe(
+        _sample_settings(),
+        regions=["us-east4", "us-central1", "asia-south1"],
+        wait_minutes=2,
+        poll_seconds=60,
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+        clock=lambda: now[0],
+    )
+
+    assert outcomes == {
+        "us-east4": "available",
+        "us-central1": "no GPU",
+        "asia-south1": "waiting",
+    }
+    cancelled = [c for c in calls if c[3] == "cancel"]
+    assert cancelled == [
+        [
+            "gcloud",
+            "ai",
+            "custom-jobs",
+            "cancel",
+            "projects/123/locations/asia-south1/customJobs/asia-south1",
+            "--region",
+            "asia-south1",
+        ]
+    ]
+    out = capsys.readouterr().out
+    assert "asia-south1  still waiting after 2 min (probe cancelled)" in out
 
 
 def _fail_if_asked(prompt: str) -> str:
