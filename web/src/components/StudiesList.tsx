@@ -1,16 +1,11 @@
 // Studies landing page: status filter chips and the In progress / Concluded /
 // Draft sections. Summaries arrive already prepared by the Astro page.
 import { useState } from "react";
+import { type RunBar, selectStudyBars } from "../lib/studies";
 import { KindBadge, StatusBadge } from "./badges";
 import { FilterChips } from "./controls";
 
-/** One bar per run in study order. */
-export interface RunBar {
-  /** Headline metric, or null while running / flawed / missing. */
-  value: number | null;
-  state: "evaluated" | "in_progress" | "flawed" | "missing";
-  title: string;
-}
+export type { RunBar };
 
 export interface StudySummary {
   slug: string;
@@ -53,6 +48,7 @@ function barStyle(bar: RunBar): { height: number; background: string } {
 }
 
 function StudyRow({ s, showMetric }: { s: StudySummary; showMetric: boolean }) {
+  const { visible: visibleBars, hiddenCount } = selectStudyBars(s.bars);
   return (
     <div className="study-row">
       <div className="study-badges">
@@ -77,9 +73,17 @@ function StudyRow({ s, showMetric }: { s: StudySummary; showMetric: boolean }) {
         {s.bars.length > 0 ? (
           <>
             <div className="study-bars">
-              {s.bars.map((b, i) => (
-                <span key={i} title={b.title} style={barStyle(b)} />
+              {visibleBars.map((b, i) => (
+                <span key={i} className="study-bar" title={b.title} style={barStyle(b)} />
               ))}
+              {hiddenCount > 0 && (
+                <span
+                  className="study-bars-more"
+                  title={`${hiddenCount} more ${hiddenCount === 1 ? "run" : "runs"} not shown`}
+                >
+                  +{hiddenCount}
+                </span>
+              )}
             </div>
             <span className="muted small-text">
               {s.bars.length} {s.bars.length === 1 ? "run" : "runs"} · best{" "}

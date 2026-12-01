@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { EvalPoint } from "./data.ts";
-import { compareSweepValues, peakMetric, sortSweepPoints, sweptSetting } from "./studies.ts";
+import {
+  compareSweepValues,
+  peakMetric,
+  type RunBar,
+  selectStudyBars,
+  sortSweepPoints,
+  sweptSetting,
+} from "./studies.ts";
 
 describe("sweptSetting", () => {
   it("returns the sole varying hyperparameter", () => {
@@ -152,5 +159,69 @@ describe("peakMetric", () => {
     assert.equal(peakMetric({ evalPoints }, "missing_metric"), null);
     assert.equal(peakMetric({ evalPoints: [] }, "exact_match"), null);
     assert.equal(peakMetric(null, "exact_match"), null);
+  });
+});
+
+describe("selectStudyBars", () => {
+  const evalBar = (title: string, value: number | null): RunBar => ({
+    title,
+    value,
+    state: "evaluated",
+  });
+
+  it("keeps bars unchanged in study order when at or below the limit", () => {
+    const bars: RunBar[] = [
+      evalBar("a", 0.2),
+      evalBar("b", 0.9),
+      { title: "c", value: null, state: "in_progress" },
+      evalBar("d", 0.5),
+    ];
+    const result = selectStudyBars(bars, 8);
+    assert.deepEqual(
+      result.visible.map((b) => b.title),
+      ["a", "b", "c", "d"],
+    );
+    assert.equal(result.hiddenCount, 0);
+  });
+
+  it("picks the top-scoring evaluated runs descending and preserves study order on ties", () => {
+    const bars: RunBar[] = [
+      evalBar("r1", 0.1),
+      evalBar("r2", 0.98),
+      evalBar("r3", 0.5),
+      evalBar("r4", 1.0),
+      evalBar("r5", 0.98),
+      evalBar("r6", 0.0),
+      evalBar("r7", 0.75),
+      evalBar("r8", 0.8),
+      evalBar("r9", 0.95),
+      evalBar("r10", 1.0),
+    ];
+    const result = selectStudyBars(bars, 8);
+    assert.deepEqual(
+      result.visible.map((b) => b.title),
+      ["r4", "r10", "r2", "r5", "r9", "r8", "r7", "r3"],
+    );
+    assert.equal(result.hiddenCount, 2);
+  });
+
+  it("fills remaining slots with in_progress, unscored evaluated, flawed, then missing", () => {
+    const bars: RunBar[] = [
+      { title: "miss1", value: null, state: "missing" },
+      { title: "flaw1", value: null, state: "flawed" },
+      evalBar("null1", null),
+      { title: "run1", value: null, state: "in_progress" },
+      evalBar("ok1", 0.4),
+      evalBar("ok2", 0.9),
+      { title: "run2", value: null, state: "in_progress" },
+      { title: "flaw2", value: null, state: "flawed" },
+      { title: "miss2", value: null, state: "missing" },
+    ];
+    const result = selectStudyBars(bars, 6);
+    assert.deepEqual(
+      result.visible.map((b) => b.title),
+      ["ok2", "ok1", "run1", "run2", "null1", "flaw1"],
+    );
+    assert.equal(result.hiddenCount, 3);
   });
 });

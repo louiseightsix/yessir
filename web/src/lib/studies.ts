@@ -146,3 +146,53 @@ export function studyUpdated(entries: StudyEntry[], study: StudyData): string {
   const dates = entries.map((e) => e.runName.slice(0, 10)).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
   return dates.length > 0 ? dates.sort().at(-1)! : study.fileModified;
 }
+
+/** One bar per run in the studies list sparkline. */
+export interface RunBar {
+  /** Headline metric, or null while running / flawed / missing. */
+  value: number | null;
+  state: "evaluated" | "in_progress" | "flawed" | "missing";
+  title: string;
+}
+
+export const MAX_STUDY_BARS = 8;
+
+function barRank(bar: RunBar): number {
+  if (bar.state === "evaluated" && bar.value !== null && Number.isFinite(bar.value)) return 0;
+  if (bar.state === "in_progress") return 1;
+  if (bar.state === "evaluated") return 2;
+  if (bar.state === "flawed") return 3;
+  return 4;
+}
+
+/**
+ * Cap a study row's sparkline to at most `limit` bars.
+ *
+ * Studies with `limit` or fewer runs keep their original study order. Larger
+ * studies show the highest-scoring evaluated runs sorted descending (ties
+ * broken by study order), filling any remaining slots with `in_progress`,
+ * evaluated runs without a score, `flawed`, then `missing`.
+ */
+export function selectStudyBars(
+  bars: readonly RunBar[],
+  limit: number = MAX_STUDY_BARS,
+): { visible: RunBar[]; hiddenCount: number } {
+  const cap = Math.max(0, limit);
+  if (bars.length <= cap) {
+    return { visible: [...bars], hiddenCount: 0 };
+  }
+  const ranked = bars
+    .map((bar, index) => ({ bar, index, rank: barRank(bar) }))
+    .sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if (a.rank === 0) {
+        const diff = (b.bar.value as number) - (a.bar.value as number);
+        if (diff !== 0) return diff;
+      }
+      return a.index - b.index;
+    });
+  return {
+    visible: ranked.slice(0, cap).map((item) => item.bar),
+    hiddenCount: bars.length - cap,
+  };
+}

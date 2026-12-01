@@ -102,9 +102,15 @@
   gap: 3px;
   height: 28px;
 }
-.study-bars > span {
+.study-bar {
   width: 9px;
   border-radius: 2px;
+}
+.study-bars-more {
+  margin-left: 3px;
+  font: var(--fs-tiny) var(--font-mono);
+  line-height: 1;
+  color: var(--c-muted);
 }
 .study-best {
   color: var(--c-ink);
