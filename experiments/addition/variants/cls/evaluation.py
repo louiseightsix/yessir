@@ -390,7 +390,7 @@ def evaluate_cls(
         oracle_ok_counts = [sum(1 for ok in row if ok is True) for row in oracle_ok]
 
     evaluated: list[
-        tuple[tuple[int, ...], tuple[ColumnStep, ...], tuple[StepPrediction, ...]]
+        tuple[AdditionProblem, tuple[ColumnStep, ...], tuple[StepPrediction, ...]]
     ] = []
     for prob, steps, raw_emitted in zip(
         problem_list, oracle_steps, emitted, strict=True
@@ -403,7 +403,7 @@ def evaluate_cls(
             )
             for k, (pred_o, pred_c, pred_flag) in enumerate(raw_emitted)
         )
-        evaluated.append((prob.alphabet, steps, step_preds_tuple))
+        evaluated.append((prob, steps, step_preds_tuple))
 
     return score_predictions(
         evaluated,

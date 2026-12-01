@@ -619,7 +619,7 @@ def test_partially_trained_step_ar_transformer_exact_match_matches_rollout(
             embedding_mode=embedding_mode,
             seed=7,
         ),
-        max_steps=60,
+        max_steps=140,
         batch_size=8,
         lr=2e-3,
     )

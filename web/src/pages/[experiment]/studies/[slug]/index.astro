@@ -6,7 +6,15 @@ import Shell from "../../../../layouts/Shell.astro";
 import { rampColours } from "../../../../lib/chart";
 import { getExperiment, getSiteData } from "../../../../lib/data";
 import { formatDuration, formatLoss, formatValue, splitRunName } from "../../../../lib/format";
-import { isValid, resolveStudyRuns, studyUpdated, sweptSetting } from "../../../../lib/studies";
+import {
+  isValid,
+  peakMetric,
+  resolveStudyRuns,
+  sortSweepPoints,
+  studyUpdated,
+  sweptSetting,
+  type PeakMetric,
+} from "../../../../lib/studies";
 
 export function getStaticPaths() {
   return getSiteData().experiments.flatMap((e) =>
@@ -45,6 +53,25 @@ for (const m of metricNames) {
 const validLosses = valid.map((r) => r.trainPoints.at(-1)?.loss).filter((v): v is number => typeof v === "number");
 const bestLoss = validLosses.length > 0 ? Math.min(...validLosses) : null;
 
+// Peak headline metric from `eval.jsonl`, surfaced alongside final-step `eval.json`
+// so mid-training peaks and overtraining decay are visible without opening each run.
+const headlinePeaks = new Map<string, PeakMetric | null>(
+  found.map((r) => [r.name, peakMetric(r, metric)]),
+);
+const hasHeadlinePeaks = Boolean(metric && found.some((r) => headlinePeaks.get(r.name) !== null));
+const headlineInTable = Boolean(metric && metricNames[0] === metric);
+const validPeakValues = valid
+  .map((r) => headlinePeaks.get(r.name)?.value)
+  .filter((v): v is number => typeof v === "number");
+const bestPeak = validPeakValues.length > 0 ? Math.max(...validPeakValues) : null;
+
+function formatStep(step: number): string {
+  if (step >= 1000 && step % 100 === 0) {
+    return `${(step / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return String(step);
+}
+
 // Colours follow the run, in study order. Flawed and missing runs get grey and no curve.
 const charted = entries.filter((e) => e.run !== null && e.run.status !== "flawed");
 const colours = rampColours(charted.length);
@@ -59,17 +86,21 @@ const lossSeries: LossSeries[] = charted.map((e) => ({
 // From the charted runs only, so a longer flawed run doesn't stretch the x axis.
 const totalSteps = Math.max(0, ...charted.map((e) => e.run!.totalSteps ?? 0)) || null;
 
-// Sweep chart: headline metric against the swept setting, valid runs only, sorted by the setting.
+// Sweep chart: headline metric against the swept setting, valid runs only, sorted numerically with `null` last.
 let sweepPoints: SweepPoint[] = [];
 if (study.kind === "sweep" && swept && metric) {
-  const withValues = valid.filter((r) => typeof r.evalMetrics?.[metric] === "number");
-  const allNumeric = withValues.every((r) => typeof r.config[swept] === "number");
-  sweepPoints = withValues
-    .map((r) => ({ raw: r.config[swept], value: r.evalMetrics![metric] }))
-    .sort((a, b) =>
-      allNumeric ? (a.raw as number) - (b.raw as number) : String(a.raw).localeCompare(String(b.raw)),
-    )
-    .map(({ raw, value }) => ({ x: typeof raw === "string" ? raw : formatValue(raw), value }));
+  sweepPoints = sortSweepPoints(
+    valid
+      .filter((r) => typeof r.evalMetrics?.[metric] === "number")
+      .map((r) => {
+        const raw = r.config[swept];
+        return {
+          raw,
+          x: typeof raw === "string" ? raw : formatValue(raw),
+          value: r.evalMetrics![metric],
+        };
+      }),
+  );
 }
 ---
 
@@ -159,10 +190,22 @@ if (study.kind === "sweep" && swept && metric) {
                 <th scope="col">Label</th>
                 <th scope="col">Run</th>
                 <th scope="col">Changed from default</th>
-                {metricNames.map((m) => (
-                  <th scope="col" class="num">
-                    {m}
+                {hasHeadlinePeaks && !headlineInTable && (
+                  <th scope="col" class="num" title={`Peak ${metric} across eval.jsonl checkpoints`}>
+                    peak {metric}
                   </th>
+                )}
+                {metricNames.map((m, i) => (
+                  <>
+                    <th scope="col" class="num">
+                      {m}
+                    </th>
+                    {hasHeadlinePeaks && headlineInTable && i === 0 && (
+                      <th scope="col" class="num" title={`Peak ${metric} across eval.jsonl checkpoints`}>
+                        peak
+                      </th>
+                    )}
+                  </>
                 ))}
                 <th scope="col" class="num">
                   final loss
@@ -178,6 +221,18 @@ if (study.kind === "sweep" && swept && metric) {
                 const isFlawed = run?.status === "flawed";
                 const ok = isValid(run);
                 const last = run?.trainPoints.at(-1);
+                const peak = run ? (headlinePeaks.get(run.name) ?? null) : null;
+                const headlineFinal = metric ? run?.evalMetrics?.[metric] : undefined;
+                const peakDecayed =
+                  peak !== null &&
+                  typeof headlineFinal === "number" &&
+                  peak.value - headlineFinal > 0.005;
+                const peakTitle =
+                  peak === null
+                    ? undefined
+                    : peakDecayed
+                      ? `Peaked at step ${peak.step} (${(peak.value - (headlineFinal as number)).toFixed(4)} above final)`
+                      : `Reached at step ${peak.step}`;
                 return (
                   <tr class:list={{ "row-flawed": isFlawed }}>
                     <td>
@@ -201,17 +256,57 @@ if (study.kind === "sweep" && swept && metric) {
                     <td>
                       <div class="cell-wrap">{run ? <DiffChips changed={run.changed} /> : "—"}</div>
                     </td>
-                    {metricNames.map((m) => {
+                    {hasHeadlinePeaks && !headlineInTable && (
+                      <td class="num">
+                        <div class="peak-cell">
+                          <MetricCell
+                            value={peak?.value}
+                            muted={!ok}
+                            best={ok && peak !== null && peak.value === bestPeak}
+                          />
+                          {peak !== null && (
+                            <span class:list={["peak-step", { "is-muted": !ok }]} title={peakTitle}>
+                              @{formatStep(peak.step)}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                    )}
+                    {metricNames.map((m, i) => {
                       const v = run?.evalMetrics?.[m];
                       return (
-                        <td class="num">
-                          <MetricCell
-                            value={v}
-                            bar={m === metric}
-                            muted={!ok}
-                            best={ok && typeof v === "number" && v === best[m]}
-                          />
-                        </td>
+                        <>
+                          <td class="num">
+                            <MetricCell
+                              value={v}
+                              bar={m === metric}
+                              muted={!ok}
+                              best={ok && typeof v === "number" && v === best[m]}
+                            />
+                          </td>
+                          {hasHeadlinePeaks && headlineInTable && i === 0 && (
+                            <td class="num">
+                              <div class="peak-cell">
+                                <MetricCell
+                                  value={peak?.value}
+                                  muted={!ok}
+                                  best={ok && peak !== null && peak.value === bestPeak}
+                                />
+                                {peak !== null && (
+                                  <span
+                                    class:list={[
+                                      "peak-step",
+                                      { "is-decayed": ok && peakDecayed, "is-muted": !ok },
+                                    ]}
+                                    title={peakTitle}
+                                  >
+                                    @{formatStep(peak.step)}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </>
                       );
                     })}
                     <td class="num">
@@ -387,6 +482,23 @@ if (study.kind === "sweep" && swept && metric) {
   }
   .study-table :global(.metric-bar) {
     width: 72px;
+  }
+  .peak-cell {
+    display: inline-flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 1px;
+  }
+  .peak-step {
+    font: var(--fs-small) var(--font-mono);
+    color: var(--c-muted);
+    line-height: 1.2;
+  }
+  .peak-step.is-decayed {
+    color: var(--c-ink-3);
+  }
+  .peak-step.is-muted {
+    color: var(--c-disabled);
   }
   .final-loss {
     font-family: var(--font-mono);

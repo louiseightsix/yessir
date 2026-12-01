@@ -41,6 +41,7 @@ class EvalSplit:
     bases: tuple[int, ...]
     min_length: int
     max_length: int
+    exclude_length_range: tuple[int, int] | None = None
     p_prior: float
     permuted_canonical: bool
     p_chain: float
@@ -91,6 +92,14 @@ class AdditionConfig(ExperimentConfig):
     )
     min_length: int = field(default=1, metadata={"domain": "int >= 1"})
     max_length: int = field(default=20, metadata={"domain": "int >= min_length"})
+    exclude_min_length: int | None = field(
+        default=None,
+        metadata={"domain": "int in (min_length, max_length) or None"},
+    )
+    exclude_max_length: int | None = field(
+        default=None,
+        metadata={"domain": "int in [exclude_min_length, max_length) or None"},
+    )
     symbol_set: SymbolSetName = SymbolSetName.ALL
     symbol_pool_size: int | None = field(
         default=None, metadata={"domain": "int in 2..len(symbol_set) or None"}
@@ -164,6 +173,7 @@ class AdditionConfig(ExperimentConfig):
         default=40, metadata={"domain": "int > max_length or None", "step": 5}
     )
     eval_permuted_canonical: bool = True
+    eval_carry_chain: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol_set", SymbolSetName(self.symbol_set))
@@ -243,6 +253,32 @@ class AdditionConfig(ExperimentConfig):
             raise ValueError(
                 f"max_length ({self.max_length}) must be >= min_length ({self.min_length})"
             )
+        for name, val in (
+            ("exclude_min_length", self.exclude_min_length),
+            ("exclude_max_length", self.exclude_max_length),
+        ):
+            if val is not None and (isinstance(val, bool) or not isinstance(val, int)):
+                raise ValueError(f"{name} must be an int or None, got {val!r}")
+        if (self.exclude_min_length is None) != (self.exclude_max_length is None):
+            raise ValueError(
+                "exclude_min_length and exclude_max_length must either both be set or both be None, "
+                f"got ({self.exclude_min_length!r}, {self.exclude_max_length!r})"
+            )
+        if self.exclude_min_length is not None and self.exclude_max_length is not None:
+            if self.exclude_min_length > self.exclude_max_length:
+                raise ValueError(
+                    f"exclude_min_length ({self.exclude_min_length}) must be <= "
+                    f"exclude_max_length ({self.exclude_max_length})"
+                )
+            if not (
+                self.min_length < self.exclude_min_length
+                and self.exclude_max_length < self.max_length
+            ):
+                raise ValueError(
+                    f"exclude_length_range ({self.exclude_min_length}, {self.exclude_max_length}) "
+                    f"must be a strict interior sub-range of "
+                    f"min_length..max_length ({self.min_length}..{self.max_length})"
+                )
         if (
             self.eval_extrap_max_length is not None
             and self.eval_extrap_max_length <= self.max_length
@@ -251,6 +287,25 @@ class AdditionConfig(ExperimentConfig):
                 f"eval_extrap_max_length ({self.eval_extrap_max_length}) must be > "
                 f"max_length ({self.max_length}), or None to disable"
             )
+        if self.eval_carry_chain:
+            if self.max_length < 4:
+                raise ValueError(
+                    f"eval_carry_chain=True requires max_length >= 4, got {self.max_length}"
+                )
+            if self.exclude_length_range is not None:
+                ex_min, ex_max = self.exclude_length_range
+                cc_min = max(self.min_length, 4)
+                for b in train_bases:
+                    valid_lengths = [
+                        length
+                        for length in range(cc_min, self.max_length + 1)
+                        if not (ex_min <= length <= ex_max)
+                    ]
+                    if not valid_lengths:
+                        raise ValueError(
+                            f"eval_carry_chain=True leaves no valid operand lengths for base {b} "
+                            f"in [{cc_min}, {self.max_length}] outside [{ex_min}, {ex_max}]"
+                        )
 
         if not (0.0 <= self.p_prior <= 1.0):
             raise ValueError(f"p_prior must be in 0.0..1.0, got {self.p_prior}")
@@ -331,6 +386,13 @@ class AdditionConfig(ExperimentConfig):
             )
 
     @property
+    def exclude_length_range(self) -> tuple[int, int] | None:
+        """Held-out interior operand-length band `(exclude_min_length, exclude_max_length)`, or `None`."""
+        if self.exclude_min_length is None or self.exclude_max_length is None:
+            return None
+        return (self.exclude_min_length, self.exclude_max_length)
+
+    @property
     def parsed_bases(self) -> tuple[int, ...]:
         """Validated tuple of training bases."""
         return parse_bases_csv(self.bases, field_name="bases")
@@ -393,6 +455,7 @@ class AdditionConfig(ExperimentConfig):
     def eval_splits(self) -> tuple[EvalSplit, ...]:
         """Build the ordered sequence of evaluation splits (`id` first, followed by enabled OOD splits)."""
         train_bases = self.parsed_bases
+        exclude_range = self.exclude_length_range
         splits: list[EvalSplit] = [
             EvalSplit(
                 name="id",
@@ -400,6 +463,7 @@ class AdditionConfig(ExperimentConfig):
                 bases=train_bases,
                 min_length=self.min_length,
                 max_length=self.max_length,
+                exclude_length_range=exclude_range,
                 p_prior=self.p_prior,
                 permuted_canonical=False,
                 p_chain=self.eval_p_chain,
@@ -415,10 +479,27 @@ class AdditionConfig(ExperimentConfig):
                     bases=(b,),
                     min_length=self.min_length,
                     max_length=self.max_length,
+                    exclude_length_range=exclude_range,
                     p_prior=0.0,
                     permuted_canonical=False,
                     p_chain=self.eval_p_chain,
                     seed=self._split_seed(split_name),
+                )
+            )
+        if exclude_range is not None:
+            ex_min, ex_max = exclude_range
+            splits.append(
+                EvalSplit(
+                    name="interp_len",
+                    prefix="interp_len_",
+                    bases=train_bases,
+                    min_length=ex_min,
+                    max_length=ex_max,
+                    exclude_length_range=None,
+                    p_prior=self.p_prior,
+                    permuted_canonical=False,
+                    p_chain=self.eval_p_chain,
+                    seed=self._split_seed("interp_len"),
                 )
             )
         if self.eval_extrap_max_length is not None:
@@ -429,6 +510,7 @@ class AdditionConfig(ExperimentConfig):
                     bases=train_bases,
                     min_length=self.max_length + 1,
                     max_length=self.eval_extrap_max_length,
+                    exclude_length_range=None,
                     p_prior=self.p_prior,
                     permuted_canonical=False,
                     p_chain=self.eval_p_chain,
@@ -447,10 +529,26 @@ class AdditionConfig(ExperimentConfig):
                     bases=permuted_bases,
                     min_length=self.min_length,
                     max_length=self.max_length,
+                    exclude_length_range=exclude_range,
                     p_prior=0.0,
                     permuted_canonical=True,
                     p_chain=self.eval_p_chain,
                     seed=self._split_seed("permuted"),
+                )
+            )
+        if self.eval_carry_chain:
+            splits.append(
+                EvalSplit(
+                    name="carry_chain",
+                    prefix="carry_chain_",
+                    bases=train_bases,
+                    min_length=max(self.min_length, 4),
+                    max_length=self.max_length,
+                    exclude_length_range=exclude_range,
+                    p_prior=self.p_prior,
+                    permuted_canonical=False,
+                    p_chain=1.0,
+                    seed=self._split_seed("carry_chain"),
                 )
             )
         return tuple(splits)
@@ -581,7 +679,7 @@ class AdditionArConfig(AdditionConfig):
 def _validate_zero_preamble_lengths(
     config: AdditionConfig, *, include_alphabet: bool
 ) -> None:
-    """Validate that `max_length >= B` across training and OOD bases when `include_alphabet=False`."""
+    """Validate that `max_length >= B` (and gap bounds allow `L >= B`) when `include_alphabet=False`."""
     if include_alphabet:
         return
     max_train_base = max(config.parsed_bases)
@@ -590,6 +688,39 @@ def _validate_zero_preamble_lengths(
             f"include_alphabet=False requires max_length ({config.max_length}) >= "
             f"max(bases) ({max_train_base}) so every alphabet symbol appears in operand addresses"
         )
+    if config.exclude_length_range is not None:
+        ex_min, ex_max = config.exclude_length_range
+        for b in config.parsed_bases:
+            eff_min = max(config.min_length, b)
+            valid_lengths = [
+                length
+                for length in range(eff_min, config.max_length + 1)
+                if not (ex_min <= length <= ex_max)
+            ]
+            if not valid_lengths:
+                raise ValueError(
+                    f"include_alphabet=False leaves no valid training lengths for base {b} "
+                    f"in [{eff_min}, {config.max_length}] outside [{ex_min}, {ex_max}]"
+                )
+            if config.eval_carry_chain:
+                cc_eff_min = max(config.min_length, 4, b)
+                cc_valid = [
+                    length
+                    for length in range(cc_eff_min, config.max_length + 1)
+                    if not (ex_min <= length <= ex_max)
+                ]
+                if not cc_valid:
+                    raise ValueError(
+                        f"include_alphabet=False with eval_carry_chain=True leaves no valid "
+                        f"operand lengths for base {b} in [{cc_eff_min}, {config.max_length}] "
+                        f"outside [{ex_min}, {ex_max}]"
+                    )
+        if ex_max < max_train_base:
+            raise ValueError(
+                f"include_alphabet=False requires exclude_max_length ({ex_max}) >= "
+                f"max(bases) ({max_train_base}) so interp_len can sample L >= B "
+                f"within [{ex_min}, {ex_max}]"
+            )
     for b in config.parsed_eval_ood_bases:
         if config.max_length < b:
             raise ValueError(

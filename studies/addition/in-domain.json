@@ -4,7 +4,7 @@
   "kind": "comparison",
   "question": "Which variants, embedding modes, and training setups reliably converge to ~100% in-domain exact match, and how do they compare in steps and wall-clock time to converge?",
   "notes": [
-    "At fixed batch_size on L = 1..20, full-trace ar and addressed_ar supervise all K + 1 columns per problem (~14x more column transitions per optimiser step) than single-step harnessed variants, so compare on wall-clock time and supervised tokens as well as optimiser steps.",
+    "At fixed batch_size on L = 1..20, full-trace variants (cls, ar, addressed_ar) supervise all K + 1 columns per problem (~14x more column transitions per optimiser step) than single-step variants (step_ar, step_fork, addressed_step_ar), which draw 1 column per dataset item. Compare on supervised tokens and train_elapsed_sec (excluding periodic eval rollouts, which are asymmetric across variants) rather than raw elapsed_sec.",
     "For harder representations (nope, addressed_step_ar, and zero-preamble include_alphabet = false), key levers to test include carry_first vs. sum_first emission order, explicit query tokens, and longer step budgets for delayed grokking.",
     "Note that include_alphabet = false clamps each problem's minimum operand length to max(min_length, B), so length-matched comparisons against include_alphabet = true require min_length >= max_base."
   ],

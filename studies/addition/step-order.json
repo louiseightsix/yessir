@@ -5,7 +5,8 @@
   "question": "In sequential variants (step_ar, ar, addressed_step_ar, addressed_ar), how does emitting the outgoing carry before the sum digit (carry_first) compare against emitting the sum digit first (sum_first) for convergence and zero-shot base generalisation?",
   "notes": [
     "Predicting the monotone carry threshold c_{k+1} first turns o_k into conditional subtraction, which may unlock convergence when positional or alphabet grounding is harder (nope, addressed_step_ar, include_alphabet = false).",
-    "Check whether sum_first instead learns a stronger modular arithmetic circuit for zero-shot base transfer when grounding is easier (e.g. token_type_nope)."
+    "Check whether sum_first instead learns a stronger modular arithmetic circuit for zero-shot base transfer when grounding is easier (e.g. token_type_nope).",
+    "Inspect marginal carry_out_accuracy alongside digit_accuracy and carry_accuracy (which is joint (o_k, c_{k+1}) accuracy on carry-active columns, so a correct carry with a wrong sum digit scores 0 on carry_accuracy)."
   ],
   "runs": [],
   "conclusion": null

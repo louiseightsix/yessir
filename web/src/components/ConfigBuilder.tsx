@@ -1,34 +1,21 @@
 import { useEffect, useState } from "react";
+import {
+  buildCliCommand,
+  configsEqual,
+  parseNumericInputValue,
+  parseTextInputValue,
+  switchVariantValues,
+  validateConfig,
+  valuesFromRun,
+  type ExistingRunConfig,
+  type ExperimentSchema,
+  type FieldSchema,
+  type VariantSchema,
+} from "../lib/configBuilder";
 import { DiffChips } from "./badges";
 import { SegmentedControl } from "./controls";
 
-export interface FieldSchema {
-  name: string;
-  type: "int" | "float" | "bool" | "enum" | "str";
-  is_optional: boolean;
-  default: unknown;
-  domain: string;
-  step: number;
-  choices: unknown[] | null;
-}
-
-export interface VariantSchema {
-  name: string;
-  description: string;
-  default_config: Record<string, unknown>;
-  fields: FieldSchema[];
-}
-
-export interface ExperimentSchema {
-  description: string;
-  variants: VariantSchema[];
-}
-
-export interface ExistingRunConfig {
-  name: string;
-  variant?: string;
-  config: Record<string, unknown>;
-}
+export type { ExistingRunConfig, ExperimentSchema, FieldSchema, VariantSchema };
 
 interface Props {
   experiment: string;
@@ -37,177 +24,6 @@ interface Props {
 }
 
 const NONE_SENTINEL = "__NONE__";
-
-const SYMBOL_SET_LENGTHS: Record<string, number> = {
-  all: 240,
-  decimal: 10,
-  hex: 16,
-};
-
-// ---------------------------------------------------------------------------
-// Validation: a checklist instead of the first error
-// ---------------------------------------------------------------------------
-
-interface Check {
-  ok: boolean;
-  text: string;
-}
-
-interface ValidationResult {
-  valid: boolean;
-  /** Shown in the validity card: every failing check, plus the cross-field rules even when they pass. */
-  checks: Check[];
-  /** Derived values, e.g. "d_model=512 · pool=240". */
-  summary?: string;
-}
-
-/** Per-field problems: half-typed numbers, None where not allowed, non-integers. */
-function fieldChecks(
-  fields: FieldSchema[],
-  values: Record<string, unknown>,
-  drafts: Record<string, string>,
-): Check[] {
-  const failures: Check[] = [];
-  for (const field of fields) {
-    if (field.name in drafts) {
-      failures.push({ ok: false, text: `${field.name}: enter a valid ${field.type}` });
-      continue;
-    }
-    const v = values[field.name];
-    if (v === null && !field.is_optional) {
-      failures.push({ ok: false, text: `${field.name} cannot be None` });
-    } else if (field.type === "int" && v !== null && (typeof v !== "number" || !Number.isInteger(v))) {
-      failures.push({ ok: false, text: `${field.name} must be an integer, got ${String(v)}` });
-    }
-  }
-  return failures;
-}
-
-/**
- * The successor rules, mirroring `experiments/successor/config.py` (keep in sync).
- * Cross-field rules are always listed; single-field range rules only when they fail.
- */
-function successorChecks(values: Record<string, unknown>): { checks: Check[]; summary: string } {
-  const always: Check[] = [];
-  const onlyIfFailing: Check[] = [];
-
-  const symbolSet = String(values.symbol_set ?? "all");
-  const fullPoolLen = SYMBOL_SET_LENGTHS[symbolSet] ?? 240;
-  const symbolPoolSize = values.symbol_pool_size as number | null;
-  always.push({
-    ok: symbolPoolSize === null || (symbolPoolSize >= 2 && symbolPoolSize <= fullPoolLen),
-    text:
-      symbolPoolSize === null
-        ? `symbol_pool_size None uses all of '${symbolSet}' (${fullPoolLen})`
-        : `symbol_pool_size ${symbolPoolSize} within 2..len('${symbolSet}') ${fullPoolLen}`,
-  });
-  const poolLen = symbolPoolSize !== null ? symbolPoolSize : fullPoolLen;
-
-  const alphabetSize = Number(values.alphabet_size);
-  always.push({
-    ok: alphabetSize >= 2 && alphabetSize <= poolLen,
-    text: `alphabet_size ${alphabetSize} within 2..${poolLen} (symbol pool)`,
-  });
-
-  const embeddingMode = String(values.embedding_mode);
-  const dPosition = Number(values.d_position);
-  const usesPe = embeddingMode === "token_type_pe";
-  always.push({
-    ok: dPosition >= 0 && dPosition % 2 === 0 && (!usesPe || dPosition > 0),
-    text: usesPe
-      ? `d_position ${dPosition} is even and > 0 ('${embeddingMode}')`
-      : `d_position ${dPosition} is an even int >= 0`,
-  });
-
-  const dScratch = Number(values.d_scratch);
-  const fixedDModel = Boolean(values.fixed_d_model ?? true);
-  const nHeads = Number(values.n_heads);
-  const useTokenType = embeddingMode !== "nope";
-  const dTokenType = useTokenType ? 16 : 0;
-  const effectiveDPosition = usesPe ? dPosition : 0;
-  const effectiveDScratch = fixedDModel
-    ? dScratch + (useTokenType ? 0 : 16) + (usesPe ? 0 : dPosition)
-    : dScratch;
-  const dModel = 256 + dTokenType + effectiveDPosition + effectiveDScratch;
-  always.push({
-    ok: nHeads > 0 && dModel % nHeads === 0,
-    text: `n_heads ${nHeads} divides d_model ${dModel}`,
-  });
-
-  const seed = Number(values.seed);
-  const evalSeed = Number(values.eval_seed);
-  always.push({ ok: seed !== evalSeed, text: `seed ${seed} ≠ eval_seed ${evalSeed}` });
-
-  const atLeast = (name: string, min: number) => {
-    const v = Number(values[name]);
-    if (!(v >= min)) onlyIfFailing.push({ ok: false, text: `${name} must be >= ${min}, got ${v}` });
-  };
-  atLeast("x_length", 1);
-  atLeast("d_scratch", 0);
-  atLeast("n_layers", 1);
-  atLeast("n_heads", 1);
-  atLeast("d_ff", 1);
-  atLeast("max_steps", 1);
-  atLeast("batch_size", 1);
-  atLeast("num_eval_problems", 1);
-  atLeast("eval_batch_size", 1);
-  const lr = Number(values.lr);
-  if (!(lr > 0)) onlyIfFailing.push({ ok: false, text: `lr must be > 0, got ${lr}` });
-
-  return { checks: [...onlyIfFailing, ...always], summary: `d_model=${dModel} · pool=${poolLen}` };
-}
-
-function validateConfig(
-  expName: string,
-  fields: FieldSchema[],
-  values: Record<string, unknown>,
-  drafts: Record<string, string>,
-): ValidationResult {
-  const failures = fieldChecks(fields, values, drafts);
-  // Cross-field rules need every field to hold a real value first.
-  if (failures.length > 0) return { valid: false, checks: failures };
-  if (expName === "successor") {
-    const { checks, summary } = successorChecks(values);
-    return { valid: checks.every((c) => c.ok), checks, summary };
-  }
-  return { valid: true, checks: [] };
-}
-
-// ---------------------------------------------------------------------------
-// Command line
-// ---------------------------------------------------------------------------
-
-function formatCliFlag(field: FieldSchema, value: unknown): string {
-  const flag = `--${field.name.replaceAll("_", "-")}`;
-  if (value === null) {
-    return `${flag} none`;
-  }
-  if (field.type === "bool" && !field.is_optional) {
-    return value ? flag : `--no-${field.name.replaceAll("_", "-")}`;
-  }
-  return `${flag} ${String(value)}`;
-}
-
-function configsEqual(
-  fields: FieldSchema[],
-  a: Record<string, unknown>,
-  b: Record<string, unknown>,
-): boolean {
-  return fields.every((f) => a[f.name] === b[f.name]);
-}
-
-/** Variant defaults overlaid with a past run's values for the fields this variant has. */
-function valuesFromRun(variant: VariantSchema, run: ExistingRunConfig): Record<string, unknown> {
-  const next: Record<string, unknown> = { ...variant.default_config };
-  for (const f of variant.fields) {
-    if (f.name in run.config) next[f.name] = run.config[f.name];
-  }
-  return next;
-}
-
-// ---------------------------------------------------------------------------
-// Component
-// ---------------------------------------------------------------------------
 
 export default function ConfigBuilder({ experiment, schema, existingRuns }: Props) {
   const [variantName, setVariantName] = useState<string>(schema.variants[0]?.name ?? "");
@@ -237,12 +53,14 @@ export default function ConfigBuilder({ experiment, schema, existingRuns }: Prop
 
   function selectVariant(name: string) {
     const target = schema.variants.find((v) => v.name === name) ?? schema.variants[0];
+    if (target.name === activeVariant.name) return;
     setVariantName(target.name);
-    // Keep the values of fields the new variant also has.
-    setValues((current) => {
-      const next: Record<string, unknown> = { ...target.default_config };
-      for (const f of target.fields) {
-        if (f.name in current) next[f.name] = current[f.name];
+    setValues((current) => switchVariantValues(activeVariant, target, current));
+    const targetFields = new Set(target.fields.map((f) => f.name));
+    setDrafts((prev) => {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (targetFields.has(k)) next[k] = v;
       }
       return next;
     });
@@ -273,17 +91,12 @@ export default function ConfigBuilder({ experiment, schema, existingRuns }: Prop
 
   function handleNumericInput(field: FieldSchema, raw: string) {
     setCopied(false);
-    // An optional number left empty means None.
-    if (raw.trim() === "" && field.is_optional) {
-      setFieldValue(field.name, null);
+    const result = parseNumericInputValue(field, raw);
+    if (result.kind === "draft") {
+      setDrafts((prev) => ({ ...prev, [field.name]: result.raw }));
       return;
     }
-    const parsed = Number(raw);
-    if (raw.trim() === "" || Number.isNaN(parsed) || (field.type === "int" && !Number.isInteger(parsed))) {
-      setDrafts((prev) => ({ ...prev, [field.name]: raw }));
-      return;
-    }
-    setFieldValue(field.name, parsed);
+    setFieldValue(field.name, result.value);
   }
 
   function resetToDefaults() {
@@ -300,17 +113,20 @@ export default function ConfigBuilder({ experiment, schema, existingRuns }: Prop
     .filter(isChanged)
     .map((f) => ({ name: f.name, value: f.name in drafts ? drafts[f.name] : values[f.name], default: f.default }));
 
-  const flags = activeVariant.fields
-    .filter((f) => includeDefaults || values[f.name] !== f.default)
-    .map((f) => formatCliFlag(f, values[f.name]));
-  const commandHead = `./yessir.sh run ${experiment} ${activeVariant.name}`;
-  // Shown one flag per line; copied as a single line.
-  const shownCommand = [commandHead, ...flags].join(" \\\n  ");
-  const cliCommand = [commandHead, ...flags].join(" ");
+  const { shownCommand, cliCommand } = buildCliCommand(
+    experiment,
+    activeVariant,
+    values,
+    includeDefaults,
+  );
 
   const matchingRuns = validation.valid
     ? existingRuns
-        .filter((run) => run.variant === activeVariant.name && configsEqual(activeVariant.fields, values, run.config))
+        .filter(
+          (run) =>
+            run.variant === activeVariant.name &&
+            configsEqual(activeVariant.fields, activeVariant.default_config, values, run.config),
+        )
         .map((run) => run.name)
     : [];
 
@@ -395,8 +211,9 @@ export default function ConfigBuilder({ experiment, schema, existingRuns }: Prop
                       <input
                         id={id}
                         type="text"
+                        placeholder={field.is_optional ? "None" : undefined}
                         value={val === null ? "" : String(val)}
-                        onChange={(e) => setFieldValue(field.name, e.target.value)}
+                        onChange={(e) => setFieldValue(field.name, parseTextInputValue(field, e.target.value))}
                       />
                     )}
                     {fieldChanged && (

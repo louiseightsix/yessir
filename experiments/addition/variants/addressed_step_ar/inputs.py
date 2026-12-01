@@ -50,7 +50,7 @@ def build_addressed_step_ar_example(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
-    embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    embedding_mode: EmbeddingMode = EmbeddingMode.NOPE,
     validate: bool = True,
 ) -> Example:
     """Build a step-`k` (`k = len(output)`) `Example` for `addressed_step_ar` (`spec/variants/addressed_step_ar.md` §1, §3).
@@ -127,7 +127,7 @@ def build_addressed_step_ar_step_labelled_example(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
-    embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    embedding_mode: EmbeddingMode = EmbeddingMode.NOPE,
     validate: bool = True,
 ) -> LabelledExample:
     """Build the teacher-forced `LabelledExample` for column `k` (`0 <= k <= K`; `spec/variants/addressed_step_ar.md` §3).

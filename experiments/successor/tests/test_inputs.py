@@ -15,6 +15,8 @@ from experiments.successor.inputs import (
     corrupt_output_tokens,
     iter_problems,
     parse_alphabet_sizes_csv,
+    parse_corrupt_positions_csv,
+    parse_corruption_types_csv,
     parse_offsets_csv,
     parse_offsets_spec,
     resolve_offsets_for_alphabet_size,
@@ -24,7 +26,7 @@ from experiments.successor.variants.cls.inputs import (
     build_cls_labelled_example,
     build_cls_step_labelled_example,
 )
-from yessir.alphabet import SymbolSet
+from yessir.alphabet import SymbolSet, create_alphabet
 from yessir.dataset import IGNORE_INDEX
 from yessir.special_tokens import SpecialToken
 from yessir.vocab import TOKEN_TYPE_RANGE
@@ -389,6 +391,59 @@ def test_iter_problems_multi_size_and_offsets():
         assert p.offset == 1
 
 
+def test_iter_problems_matches_create_alphabet_rng_sequence():
+    pool = tuple(SymbolSet.ALL)
+
+    # Single alphabet size: exact match with `create_alphabet(pool, sample_size=size, rng=rng)`.
+    seed = 2026
+    expected_rng = random.Random(seed)
+    single_problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=6,
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=pool,
+                seed=seed,
+                resample_alphabet=True,
+            ),
+            25,
+        )
+    )
+    for problem in single_problems:
+        expected_alphabet = create_alphabet(pool, sample_size=6, rng=expected_rng)
+        expected_x = tuple(expected_rng.choice(expected_alphabet) for _ in range(4))
+        assert problem.alphabet == expected_alphabet
+        assert problem.x == expected_x
+        assert problem.offset == 1
+
+    # Multi-size + nonzero offsets: exact match across size, alphabet, offset, and x draws.
+    multi_seed = "multi-seed-42"
+    sizes = (3, 5, 8)
+    expected_rng = random.Random(multi_seed)
+    multi_problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_sizes=sizes,
+                offsets="nonzero",
+                x_length=3,
+                symbol_pool=pool,
+                seed=multi_seed,
+                resample_alphabet=True,
+            ),
+            25,
+        )
+    )
+    for problem in multi_problems:
+        size = expected_rng.choice(sizes)
+        expected_alphabet = create_alphabet(pool, sample_size=size, rng=expected_rng)
+        expected_offset = expected_rng.choice(tuple(range(1, size)))
+        expected_x = tuple(expected_rng.choice(expected_alphabet) for _ in range(3))
+        assert problem.alphabet == expected_alphabet
+        assert problem.offset == expected_offset
+        assert problem.x == expected_x
+
+
 def test_iter_problems_eager_validation():
     pool = tuple(SymbolSet.DECIMAL[:4])
     with pytest.raises(ValueError, match="only one of"):
@@ -522,3 +577,190 @@ def test_output_corruption_primitives_and_labelled_builders():
         build_ar_labelled_example(alphabet, x, output_corruption_rate=0.5)
     with pytest.raises(ValueError, match="rng must be provided"):
         build_cls_labelled_example(alphabet, x, output_corruption_rate=0.5)
+    with pytest.raises(ValueError, match="rng must be provided"):
+        build_cls_step_labelled_example(alphabet, x, k=0, output_corruption_rate=0.5)
+
+
+def test_labelled_builders_validate_corruption_boundary_and_x_length():
+    alphabet = tuple(b"0123")
+    x = tuple(b"130")
+    x_single = tuple(b"1")
+    rng = random.Random(7)
+
+    # Invalid rates (negative, > 1.0, NaN, +/-inf) fail even when rate <= 0 or NaN.
+    for bad_rate in (-0.5, 1.5, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="output_corruption_rate"):
+            build_ar_labelled_example(
+                alphabet, x, output_corruption_rate=bad_rate, rng=rng
+            )
+        with pytest.raises(ValueError, match="output_corruption_rate"):
+            build_cls_labelled_example(
+                alphabet, x, output_corruption_rate=bad_rate, rng=rng
+            )
+        with pytest.raises(ValueError, match="output_corruption_rate"):
+            build_cls_step_labelled_example(
+                alphabet, x, k=1, output_corruption_rate=bad_rate, rng=rng
+            )
+
+    # Invalid output_corruption_type is rejected even when output_corruption_rate == 0.0.
+    with pytest.raises(ValueError, match="bogus"):
+        build_ar_labelled_example(
+            alphabet,
+            x,
+            output_corruption_rate=0.0,
+            output_corruption_type="bogus",  # ty: ignore[invalid-argument-type]
+        )
+    with pytest.raises(ValueError, match="bogus"):
+        build_cls_labelled_example(
+            alphabet,
+            x,
+            output_corruption_rate=0.0,
+            output_corruption_type="bogus",  # ty: ignore[invalid-argument-type]
+        )
+    with pytest.raises(ValueError, match="bogus"):
+        build_cls_step_labelled_example(
+            alphabet,
+            x,
+            k=0,
+            output_corruption_rate=0.0,
+            output_corruption_type="bogus",  # ty: ignore[invalid-argument-type]
+        )
+
+    # len(x) == 1 fails when output_corruption_rate > 0, but succeeds at rate 0.0.
+    build_ar_labelled_example(alphabet, x_single, output_corruption_rate=0.0)
+    build_cls_labelled_example(alphabet, x_single, output_corruption_rate=0.0)
+    build_cls_step_labelled_example(alphabet, x_single, k=0, output_corruption_rate=0.0)
+    with pytest.raises(ValueError, match=r"len\(x\) must be >= 2"):
+        build_ar_labelled_example(
+            alphabet, x_single, output_corruption_rate=0.5, rng=rng
+        )
+    with pytest.raises(ValueError, match=r"len\(x\) must be >= 2"):
+        build_cls_labelled_example(
+            alphabet, x_single, output_corruption_rate=0.5, rng=rng
+        )
+    with pytest.raises(ValueError, match=r"len\(x\) must be >= 2"):
+        build_cls_step_labelled_example(
+            alphabet, x_single, k=0, output_corruption_rate=0.5, rng=rng
+        )
+
+    # k == 0 remains valid in build_cls_step_labelled_example when len(x) >= 2 and rate > 0.
+    step0 = build_cls_step_labelled_example(
+        alphabet, x, k=0, output_corruption_rate=1.0, rng=rng
+    )
+    assert step0.labels == (ord("2"), int(SpecialToken.FLAG_CONTINUE))
+    assert len(step0.example) == len(alphabet) + len(x) + 3
+
+
+def test_out_of_alphabet_corruption_respects_restricted_symbol_pool():
+    alphabet = tuple(b"0123")
+    x = tuple(b"130")
+    decimal_pool = tuple(SymbolSet.DECIMAL)
+    small_pool = tuple(SymbolSet.ALL[:16])
+
+    # Restricted pools sample strictly from symbol_pool \ alphabet.
+    rng = random.Random(77)
+    for pool in (decimal_pool, small_pool):
+        sub_alpha = pool[:4]
+        expected_outside = set(pool) - set(sub_alpha)
+        for _ in range(30):
+            tok = corrupt_output_token(
+                sub_alpha[0],
+                sub_alpha,
+                OutputCorruptionType.OUT_OF_ALPHABET,
+                rng,
+                symbol_pool=pool,
+            )
+            assert tok in expected_outside
+
+        clean = (sub_alpha[1], sub_alpha[2], sub_alpha[3])
+        corrupted = corrupt_output_tokens(
+            clean,
+            sub_alpha,
+            corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+            symbol_pool=pool,
+            rate=1.0,
+            rng=random.Random(19),
+        )
+        assert all(tok in expected_outside for tok in corrupted)
+
+    # Labelled builders thread symbol_pool into OUT_OF_ALPHABET corruption.
+    prefix_len = len(alphabet) + len(x) + 3
+    decimal_outside = set(decimal_pool) - set(alphabet)
+    ar_ex = build_ar_labelled_example(
+        alphabet,
+        x,
+        output_corruption_rate=1.0,
+        output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        symbol_pool=decimal_pool,
+        rng=random.Random(5),
+    )
+    assert all(tok in decimal_outside for tok in ar_ex.example.input_ids[prefix_len:])
+
+    cls_ex = build_cls_labelled_example(
+        alphabet,
+        x,
+        output_corruption_rate=1.0,
+        output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        symbol_pool=decimal_pool,
+        rng=random.Random(5),
+    )
+    assert all(tok in decimal_outside for tok in cls_ex.example.input_ids[prefix_len:])
+
+    cls_step_ex = build_cls_step_labelled_example(
+        alphabet,
+        x,
+        k=2,
+        output_corruption_rate=1.0,
+        output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        symbol_pool=decimal_pool,
+        rng=random.Random(5),
+    )
+    assert all(
+        tok in decimal_outside for tok in cls_step_ex.example.input_ids[prefix_len:]
+    )
+
+    # Full-pool alphabets (both restricted pools and B = 240) raise ValueError.
+    with pytest.raises(ValueError, match="requires alphabet size < 10"):
+        corrupt_output_token(
+            decimal_pool[0],
+            decimal_pool,
+            OutputCorruptionType.OUT_OF_ALPHABET,
+            rng,
+            symbol_pool=decimal_pool,
+        )
+    with pytest.raises(ValueError, match="requires alphabet size < 16"):
+        corrupt_output_token(
+            small_pool[0],
+            small_pool,
+            OutputCorruptionType.OUT_OF_ALPHABET,
+            rng,
+            symbol_pool=small_pool,
+        )
+    with pytest.raises(ValueError, match="requires alphabet size < 240"):
+        corrupt_output_token(
+            0,
+            tuple(SymbolSet.ALL),
+            OutputCorruptionType.OUT_OF_ALPHABET,
+            rng,
+            symbol_pool=SymbolSet.ALL,
+        )
+
+    # CSV parsers for corruption types and positions.
+    assert parse_corruption_types_csv("wrong_in_alphabet, sep", field_name="types") == (
+        OutputCorruptionType.WRONG_IN_ALPHABET,
+        OutputCorruptionType.SEP,
+    )
+    with pytest.raises(ValueError, match="at least 1 corruption type"):
+        parse_corruption_types_csv(" , ", field_name="types")
+    with pytest.raises(ValueError, match="invalid corruption type"):
+        parse_corruption_types_csv("bogus", field_name="types")
+    with pytest.raises(ValueError, match="duplicates"):
+        parse_corruption_types_csv("sep,sep", field_name="types")
+
+    assert parse_corrupt_positions_csv("0, 2", field_name="pos") == (0, 2)
+    with pytest.raises(ValueError, match="at least 1 position"):
+        parse_corrupt_positions_csv("  ", field_name="pos")
+    with pytest.raises(ValueError, match="must be >= 0"):
+        parse_corrupt_positions_csv("-1,0", field_name="pos")
+    with pytest.raises(ValueError, match="duplicates"):
+        parse_corrupt_positions_csv("1,1", field_name="pos")

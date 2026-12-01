@@ -360,11 +360,54 @@ def build_addressed_prefix_example(
     return make_example(input_ids, token_type_ids, position_ids, embedding_mode)
 
 
+def resolve_exclude_length_range(
+    exclude_min_length: int | None,
+    exclude_max_length: int | None,
+) -> tuple[int, int] | None:
+    """Pair optional `exclude_min_length` / `exclude_max_length` bounds into a range tuple or `None`."""
+    for name, val in (
+        ("exclude_min_length", exclude_min_length),
+        ("exclude_max_length", exclude_max_length),
+    ):
+        if val is not None and (isinstance(val, bool) or not isinstance(val, int)):
+            raise TypeError(f"{name} must be an int or None, got {val!r}")
+    if (exclude_min_length is None) != (exclude_max_length is None):
+        raise ValueError(
+            "exclude_min_length and exclude_max_length must either both be set or both be None, "
+            f"got ({exclude_min_length!r}, {exclude_max_length!r})"
+        )
+    if exclude_min_length is None or exclude_max_length is None:
+        return None
+    return (exclude_min_length, exclude_max_length)
+
+
+def _validate_exclude_length_range(
+    exclude_length_range: tuple[int, int] | None,
+) -> tuple[int, int] | None:
+    """Validate an optional inclusive `(ex_min, ex_max)` operand-length exclusion range."""
+    if exclude_length_range is None:
+        return None
+    if len(exclude_length_range) != 2:
+        raise ValueError(
+            f"exclude_length_range must be a (min, max) 2-tuple, got {exclude_length_range!r}"
+        )
+    ex_min, ex_max = exclude_length_range
+    for name, val in (("exclude_min_length", ex_min), ("exclude_max_length", ex_max)):
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise TypeError(f"{name} must be an int, got {val!r}")
+    if ex_min > ex_max:
+        raise ValueError(
+            f"exclude_length_range min ({ex_min}) must be <= max ({ex_max})"
+        )
+    return (ex_min, ex_max)
+
+
 def validate_sampling_params(
     *,
     bases: Sequence[int],
     min_length: int,
     max_length: int,
+    exclude_length_range: tuple[int, int] | None = None,
     symbols: TokenSequence = SymbolSet.ALL,
     p_prior: float = 0.0,
     permuted_canonical: bool = False,
@@ -391,6 +434,8 @@ def validate_sampling_params(
             f"max_length ({max_length}) must be >= min_length ({min_length})"
         )
 
+    validated_exclude = _validate_exclude_length_range(exclude_length_range)
+
     if not (0.0 <= p_prior <= 1.0):
         raise ValueError(f"p_prior must be in 0.0..1.0, got {p_prior}")
     if permuted_canonical and p_prior != 0.0:
@@ -416,6 +461,21 @@ def validate_sampling_params(
             f"when include_alphabet=False"
         )
 
+    if validated_exclude is not None:
+        ex_min, ex_max = validated_exclude
+        for base in bases_tuple:
+            eff_min = max(min_length, base) if not include_alphabet else min_length
+            valid_lengths = [
+                length
+                for length in range(eff_min, max_length + 1)
+                if not (ex_min <= length <= ex_max)
+            ]
+            if not valid_lengths:
+                raise ValueError(
+                    f"No valid operand lengths remain for base {base} in "
+                    f"[{eff_min}, {max_length}] after excluding [{ex_min}, {ex_max}]"
+                )
+
     return bases_tuple, symbol_pool
 
 
@@ -425,6 +485,7 @@ def sample_problem(
     bases: tuple[int, ...],
     min_length: int,
     max_length: int,
+    exclude_length_range: tuple[int, int] | None = None,
     symbol_pool: tuple[int, ...],
     p_prior: float = 0.0,
     permuted_canonical: bool = False,
@@ -435,34 +496,70 @@ def sample_problem(
     base = rng.choice(bases)
 
     if permuted_canonical:
-        # A shuffle returns the ascending order 1 time in B! (half the time in
-        # base 2), which would not be a permuted alphabet at all, so redraw
-        # until the order differs from the canonical one.
+        # Sample a derangement of `HEX[:base]` so no symbol keeps its canonical
+        # rank (`alphabet[i] != canonical[i]` for every `i`). In base 2 the only
+        # derangement is the swapped pair `(s_1, s_0)`; for `base >= 3`,
+        # rejection-sampling `rng.sample` has ~1/e (~36.8%) acceptance rate.
         canonical = _HEX_SYMBOLS[:base]
-        alphabet = canonical
-        while alphabet == canonical:
-            alphabet = tuple(rng.sample(canonical, base))
+        if base == 2:
+            alphabet = (canonical[1], canonical[0])
+        else:
+            while True:
+                candidate = tuple(rng.sample(canonical, base))
+                if all(a != c for a, c in zip(candidate, canonical, strict=True)):
+                    alphabet = candidate
+                    break
     elif p_prior > 0.0 and rng.random() < p_prior:
         alphabet = _HEX_SYMBOLS[:base]
     else:
         alphabet = tuple(rng.sample(symbol_pool, base))
 
     eff_min = max(min_length, base) if not include_alphabet else min_length
-    len_a = rng.randint(eff_min, max_length)
-    len_b = rng.randint(eff_min, max_length)
+    if exclude_length_range is None:
+        len_a = rng.randint(eff_min, max_length)
+        len_b = rng.randint(eff_min, max_length)
+    else:
+        ex_min, ex_max = exclude_length_range
+        if ex_min > ex_max:
+            raise ValueError(
+                f"exclude_length_range min ({ex_min}) must be <= max ({ex_max})"
+            )
+        valid_lengths = [
+            length
+            for length in range(eff_min, max_length + 1)
+            if not (ex_min <= length <= ex_max)
+        ]
+        if not valid_lengths:
+            raise ValueError(
+                f"No valid operand lengths remain for base {base} in "
+                f"[{eff_min}, {max_length}] after excluding [{ex_min}, {ex_max}]"
+            )
+        len_a = rng.choice(valid_lengths)
+        len_b = rng.choice(valid_lengths)
 
     a_vals = [rng.randrange(base) for _ in range(len_a)]
     b_vals = [rng.randrange(base) for _ in range(len_b)]
 
     # Carry-chain injection (`spec/task.md` §1): with probability `p_chain`,
-    # set starting column `i` to generate a carry (`v_a + v_b >= B`) and the
-    # next `m` columns to propagate it (`v_a + v_b == B - 1`).
+    # set starting column `i` to unconditionally generate a carry
+    # (`v_a + v_b >= B`, 50%) or unconditionally block one (`v_a + v_b <= B - 2`,
+    # 50% un-triggered foil), drawn uniformly over the `B * (B - 1) / 2` pairs
+    # in each half, and set the next `m` columns to propagate (`v_a + v_b == B - 1`).
     n_shared = min(len_a, len_b)
     if p_chain > 0.0 and n_shared >= 2 and rng.random() < p_chain:
         m = rng.randint(1, n_shared - 1)
         i = rng.randint(0, n_shared - 1 - m)
-        a_vals[i] = rng.randint(1, base - 1)
-        b_vals[i] = rng.randint(base - a_vals[i], base - 1)
+        triggered = rng.random() < 0.5
+        while True:
+            u = rng.randrange(base)
+            v = rng.randrange(base)
+            if triggered:
+                if u + v >= base:
+                    break
+            elif u + v <= base - 2:
+                break
+        a_vals[i] = u
+        b_vals[i] = v
         for j in range(i + 1, i + 1 + m):
             a_vals[j] = rng.randrange(base)
             b_vals[j] = base - 1 - a_vals[j]
@@ -477,6 +574,7 @@ def iter_problems(
     bases: Sequence[int] = (2, 4, 8, 10),
     min_length: int = 1,
     max_length: int = 20,
+    exclude_length_range: tuple[int, int] | None = None,
     symbols: TokenSequence = SymbolSet.ALL,
     p_prior: float = 0.0,
     permuted_canonical: bool = False,
@@ -489,6 +587,7 @@ def iter_problems(
         bases=bases,
         min_length=min_length,
         max_length=max_length,
+        exclude_length_range=exclude_length_range,
         symbols=symbols,
         p_prior=p_prior,
         permuted_canonical=permuted_canonical,
@@ -504,6 +603,7 @@ def iter_problems(
                 bases=bases_tuple,
                 min_length=min_length,
                 max_length=max_length,
+                exclude_length_range=exclude_length_range,
                 symbol_pool=symbol_pool,
                 p_prior=p_prior,
                 permuted_canonical=permuted_canonical,
@@ -519,6 +619,7 @@ def iter_problem_steps(
     bases: Sequence[int] = (2, 4, 8, 10),
     min_length: int = 1,
     max_length: int = 20,
+    exclude_length_range: tuple[int, int] | None = None,
     symbols: TokenSequence = SymbolSet.ALL,
     p_prior: float = 0.0,
     permuted_canonical: bool = False,
@@ -544,6 +645,7 @@ def iter_problem_steps(
         bases=bases,
         min_length=min_length,
         max_length=max_length,
+        exclude_length_range=exclude_length_range,
         symbols=symbols,
         p_prior=p_prior,
         permuted_canonical=permuted_canonical,
@@ -592,6 +694,18 @@ def add_common_dataset_args(
         type=int,
         default=20,
         help="Maximum operand length (default: 20)",
+    )
+    parser.add_argument(
+        "--exclude-min-length",
+        type=int,
+        default=None,
+        help="Optional lower bound of an excluded interior operand-length band (default: None)",
+    )
+    parser.add_argument(
+        "--exclude-max-length",
+        type=int,
+        default=None,
+        help="Optional upper bound of an excluded interior operand-length band (default: None)",
     )
     parser.add_argument(
         "--symbol-set",

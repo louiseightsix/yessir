@@ -5,7 +5,7 @@
   "question": "At a fixed in-context alphabet size B, how do convergence speed and accuracy scale as the symbol pool size grows from B up to the full 240-byte pool?",
   "notes": [
     "Hold alphabet_size B fixed (e.g. B = 4) and sweep symbol_pool_size (e.g. 4, 8, 16, 32, 64, 128, 240), with symbol_set = all and resample_alphabet = true.",
-    "Because model vocab_size (256) stays fixed while each byte's exposure frequency dilutes as B / symbol_pool_size, give large pools enough steps not to mistake slower per-token learning for an accuracy ceiling; at symbol_pool_size = B = 4, use a larger L if needed to avoid heavy train/eval overlap (4! * 4^3 = 1,536 problems at L = 3)."
+    "Because model vocab_size (256) stays fixed while each byte's exposure frequency dilutes as B / symbol_pool_size, give large pools enough steps not to mistake slower per-token learning for an accuracy ceiling. Use x_length >= 8 on small fixed pools (e.g. symbol_pool_size = B = 4) to avoid train/eval overlap, and use num_eval_problems >= 1000 (or larger x_length) for reliable wrap_around_accuracy at large B (128, 240)."
   ],
   "runs": [],
   "conclusion": null

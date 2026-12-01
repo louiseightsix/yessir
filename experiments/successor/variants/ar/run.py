@@ -10,7 +10,10 @@ from experiments.successor.config import (
 )
 from experiments.successor.train_and_evaluate import train_and_evaluate
 from experiments.successor.variants.ar.dataset import SuccessorArDataset
-from experiments.successor.variants.ar.evaluation import evaluate_ar
+from experiments.successor.variants.ar.evaluation import (
+    evaluate_ar,
+    evaluate_output_corruption_ar,
+)
 from yessir.experiment import ExperimentVariant
 from yessir.heads import HeadType
 
@@ -54,6 +57,7 @@ def run_successor_ar(
         train_dataset=train_dataset,
         build_eval_dataset=_build_eval_dataset,
         evaluate_fn=evaluate_ar,
+        evaluate_corruption_fn=evaluate_output_corruption_ar,
         device=device,
         dtype=dtype,
     )

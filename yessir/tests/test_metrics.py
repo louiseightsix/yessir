@@ -4,6 +4,9 @@ import json
 import math
 from pathlib import Path
 
+import pytest
+
+import yessir.metrics as metrics_mod
 from yessir.metrics import MetricsLogger, json_safe
 
 
@@ -63,3 +66,77 @@ def test_metrics_logger_clears_existing_file_on_reuse(tmp_path: Path):
     rec = json.loads(lines[0])
     assert rec["step"] == 1
     assert rec["loss"] == 0.75
+
+
+def test_metrics_logger_pause_resume_excludes_paused_duration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    now = 100.0
+    monkeypatch.setattr(metrics_mod.time, "monotonic", lambda: now)
+
+    logger = MetricsLogger(tmp_path / "train.jsonl")
+    assert logger.active_elapsed_sec() == 0.0
+
+    now = 102.5
+    assert logger.active_elapsed_sec() == 2.5
+
+    logger.pause()
+    now = 107.5
+    # Active elapsed time freezes while paused, while wall-clock `elapsed_sec` advances.
+    assert logger.active_elapsed_sec() == 2.5
+    rec_paused = logger.log(
+        1, {"train_elapsed_sec": logger.active_elapsed_sec(), "loss": 1.0}
+    )
+    assert rec_paused["elapsed_sec"] == 7.5
+    assert rec_paused["train_elapsed_sec"] == 2.5
+
+    logger.resume()
+    now = 110.0
+    assert logger.active_elapsed_sec() == 5.0
+    rec_resumed = logger.log(
+        2, {"train_elapsed_sec": logger.active_elapsed_sec(), "loss": 0.5}
+    )
+    assert rec_resumed["elapsed_sec"] == 10.0
+    assert rec_resumed["train_elapsed_sec"] == 5.0
+
+
+def test_metrics_logger_paused_context_manager_supports_nesting_and_exceptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    now = 10.0
+    monkeypatch.setattr(metrics_mod.time, "monotonic", lambda: now)
+
+    logger = MetricsLogger(tmp_path / "train.jsonl")
+    now = 11.25
+    assert logger.active_elapsed_sec() == 1.25
+
+    with logger.paused():
+        now = 13.0
+        with logger.paused():
+            now = 16.0
+        # Still inside the outer `paused()` block; clock remains frozen.
+        now = 18.0
+        assert logger.active_elapsed_sec() == 1.25
+        now = 20.0
+
+    now = 22.5
+    assert logger.active_elapsed_sec() == 3.75
+
+    # Exceptions inside `paused()` must still resume active-time accounting.
+    with pytest.raises(ValueError, match="boom"), logger.paused():
+        now = 25.5
+        raise ValueError("boom")
+
+    now = 27.0
+    assert logger.active_elapsed_sec() == 5.25
+
+
+def test_metrics_logger_resume_when_not_paused_raises(tmp_path: Path):
+    logger = MetricsLogger(tmp_path / "train.jsonl")
+    with pytest.raises(RuntimeError, match="not paused"):
+        logger.resume()
+
+    logger.pause()
+    logger.resume()
+    with pytest.raises(RuntimeError, match="not paused"):
+        logger.resume()

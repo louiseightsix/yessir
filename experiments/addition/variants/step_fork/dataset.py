@@ -8,6 +8,7 @@ from experiments.addition.inputs import (
     EmbeddingMode,
     add_common_dataset_args,
     iter_problem_steps,
+    resolve_exclude_length_range,
     validate_sampling_params,
 )
 from experiments.addition.variants.step_fork.inputs import (
@@ -41,6 +42,7 @@ class AdditionStepForkDataset:
         bases: Sequence[int] = (2, 4, 8, 10),
         min_length: int = 1,
         max_length: int = 20,
+        exclude_length_range: tuple[int, int] | None = None,
         symbols: TokenSequence = SymbolSet.ALL,
         p_prior: float = 0.0,
         permuted_canonical: bool = False,
@@ -55,6 +57,7 @@ class AdditionStepForkDataset:
             bases=bases,
             min_length=min_length,
             max_length=max_length,
+            exclude_length_range=exclude_length_range,
             symbols=symbols,
             p_prior=p_prior,
             permuted_canonical=permuted_canonical,
@@ -63,6 +66,7 @@ class AdditionStepForkDataset:
         self._bases = bases_tuple
         self._min_length = min_length
         self._max_length = max_length
+        self._exclude_length_range = exclude_length_range
         self._symbol_pool = symbol_pool
         self._p_prior = p_prior
         self._permuted_canonical = permuted_canonical
@@ -76,6 +80,7 @@ class AdditionStepForkDataset:
             bases=self._bases,
             min_length=self._min_length,
             max_length=self._max_length,
+            exclude_length_range=self._exclude_length_range,
             symbols=self._symbol_pool,
             p_prior=self._p_prior,
             permuted_canonical=self._permuted_canonical,
@@ -109,6 +114,9 @@ def _build_from_args(args: argparse.Namespace) -> AdditionStepForkDataset:
         bases=args.bases,
         min_length=args.min_length,
         max_length=args.max_length,
+        exclude_length_range=resolve_exclude_length_range(
+            args.exclude_min_length, args.exclude_max_length
+        ),
         symbols=resolve_symbol_pool_slice(args.symbol_set, args.symbol_pool_size),
         p_prior=args.p_prior,
         permuted_canonical=args.permuted_canonical,

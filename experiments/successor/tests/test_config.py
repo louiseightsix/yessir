@@ -50,12 +50,14 @@ def test_default_config_is_valid():
     assert ar_cfg.log_every == 10
     assert ar_cfg.eval_every is None
     assert ar_cfg.effective_eval_every == 50
+    assert ar_cfg.num_eval_problems == 200
     assert (
         ar_cfg.derived_summary()
         == "d_model=512 (d_pos=0, d_scratch=256), symbol_pool_size=240, eval_every=50"
     )
 
     cls_cfg = SuccessorClsConfig()
+    assert cls_cfg.num_eval_problems == 200
     assert cls_cfg.embedding_mode == EmbeddingMode.TOKEN_TYPE_PE
     assert cls_cfg.use_token_type is True
     assert cls_cfg.fixed_d_model is True
@@ -426,6 +428,131 @@ def test_output_corruption_config_validation_and_round_trip():
             output_corruption_rate=0.5,
             output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
         )
+    with pytest.raises(
+        ValueError,
+        match="requires all training alphabet sizes < 10",
+    ):
+        SuccessorConfig(
+            symbol_set=SymbolSetName.DECIMAL,
+            alphabet_size=10,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
+    with pytest.raises(
+        ValueError,
+        match="requires all training alphabet sizes < 16",
+    ):
+        SuccessorConfig(
+            symbol_pool_size=16,
+            alphabet_size=16,
+            output_corruption_rate=0.5,
+            output_corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+        )
+
+    # save_checkpoint and inline eval_output_corruption_* defaults, normalisation, and validation.
+    assert default_cfg.save_checkpoint is False
+    assert default_cfg.eval_output_corruption_types is None
+    assert default_cfg.eval_output_corruption_positions is None
+    assert default_cfg.eval_output_corruption_count is None
+    assert default_cfg.parsed_eval_output_corruption_types == ()
+    assert default_cfg.parsed_eval_output_corruption_positions is None
+
+    # Whitespace-only optional strings normalise to None.
+    blank_eval_cfg = SuccessorConfig(
+        eval_output_corruption_types="  ",
+        eval_output_corruption_positions=" ",
+    )
+    assert blank_eval_cfg.eval_output_corruption_types is None
+    assert blank_eval_cfg.eval_output_corruption_positions is None
+
+    # Setting eval_output_corruption_types without positions/count defaults positions to (0,).
+    probe_default_pos = SuccessorClsConfig(
+        x_length=4,
+        save_checkpoint=True,
+        eval_output_corruption_types=" wrong_in_alphabet , sep ",
+    )
+    assert probe_default_pos.eval_output_corruption_types == "wrong_in_alphabet,sep"
+    assert probe_default_pos.parsed_eval_output_corruption_types == (
+        OutputCorruptionType.WRONG_IN_ALPHABET,
+        OutputCorruptionType.SEP,
+    )
+    assert probe_default_pos.parsed_eval_output_corruption_positions == (0,)
+    assert (
+        SuccessorClsConfig.from_dict(
+            json.loads(json.dumps(probe_default_pos.to_dict()))
+        )
+        == probe_default_pos
+    )
+
+    # Explicit positions and count round-trip cleanly.
+    probe_pos_cfg = SuccessorArConfig(
+        x_length=4,
+        eval_output_corruption_types="out_of_alphabet",
+        eval_output_corruption_positions="0, 2",
+    )
+    assert probe_pos_cfg.eval_output_corruption_positions == "0,2"
+    assert probe_pos_cfg.parsed_eval_output_corruption_positions == (0, 2)
+
+    probe_count_cfg = SuccessorArConfig(
+        x_length=4,
+        eval_output_corruption_types="sep",
+        eval_output_corruption_count=2,
+    )
+    assert probe_count_cfg.parsed_eval_output_corruption_positions is None
+    assert (
+        SuccessorArConfig.from_dict(json.loads(json.dumps(probe_count_cfg.to_dict())))
+        == probe_count_cfg
+    )
+
+    # Validation errors on eval_output_corruption_*.
+    with pytest.raises(
+        ValueError,
+        match="eval_output_corruption_positions requires eval_output_corruption_types",
+    ):
+        SuccessorConfig(eval_output_corruption_positions="0")
+    with pytest.raises(
+        ValueError,
+        match="eval_output_corruption_count requires eval_output_corruption_types",
+    ):
+        SuccessorConfig(eval_output_corruption_count=1)
+    with pytest.raises(
+        ValueError, match="x_length must be >= 2 when eval_output_corruption_types"
+    ):
+        SuccessorConfig(x_length=1, eval_output_corruption_types="sep")
+    with pytest.raises(
+        ValueError,
+        match="eval_output_corruption_types='out_of_alphabet' requires all training alphabet sizes < 10",
+    ):
+        SuccessorConfig(
+            symbol_set=SymbolSetName.DECIMAL,
+            alphabet_size=10,
+            eval_output_corruption_types="out_of_alphabet",
+        )
+    with pytest.raises(
+        ValueError,
+        match="specify at most one of eval_output_corruption_positions or eval_output_corruption_count",
+    ):
+        SuccessorConfig(
+            x_length=4,
+            eval_output_corruption_types="sep",
+            eval_output_corruption_positions="0",
+            eval_output_corruption_count=1,
+        )
+    with pytest.raises(ValueError, match="must be < x_length - 1"):
+        SuccessorConfig(
+            x_length=3,
+            eval_output_corruption_types="sep",
+            eval_output_corruption_positions="2",
+        )
+    for bad_count in (0, 3, True):
+        with pytest.raises(
+            ValueError, match="eval_output_corruption_count must be an int in 1..2"
+        ):
+            SuccessorConfig(
+                x_length=3,
+                eval_output_corruption_types="sep",
+                eval_output_corruption_count=bad_count,
+            )
 
 
 def test_config_import_does_not_load_torch():

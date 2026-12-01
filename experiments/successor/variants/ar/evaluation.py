@@ -21,12 +21,14 @@ from experiments.successor.inputs import (
     corrupt_output_tokens,
 )
 from experiments.successor.reference import reference_step
+from yessir.alphabet import SymbolSet, create_alphabet
 from yessir.batch import collate, collate_left_padded
 from yessir.dataset import IGNORE_INDEX, LabelledExample
 from yessir.example import Example
 from yessir.model import Transformer
 from yessir.special_tokens import SpecialToken
 from yessir.training import autocast_context
+from yessir.vocab import TokenSequence
 
 
 def _validate_ar_item(item: LabelledExample) -> list[int]:
@@ -35,7 +37,20 @@ def _validate_ar_item(item: LabelledExample) -> list[int]:
         raise ValueError(
             f"expected per-position labels ({len(item.example)}), got {len(item.labels)}"
         )
-    target_tokens = [t for t in item.labels if isinstance(t, int) and t != IGNORE_INDEX]
+    target_tokens: list[int] = []
+    seen_supervised = False
+    for pos, tok in enumerate(item.labels):
+        if isinstance(tok, bool) or not isinstance(tok, int):
+            raise TypeError(
+                f"expected integer per-position labels for ar evaluation, got {tok!r} at position {pos}"
+            )
+        if tok != IGNORE_INDEX:
+            seen_supervised = True
+            target_tokens.append(tok)
+        elif seen_supervised:
+            raise ValueError(
+                "expected non-ignored AR labels to form a contiguous suffix"
+            )
     if len(target_tokens) < 2:
         raise ValueError(
             f"expected non-ignored AR target length >= 2 (L >= 1 symbols + EOS), got {len(target_tokens)}"
@@ -178,6 +193,10 @@ def evaluate_ar(
         prefix_len = len(item.example) - n_steps
         prefix = _slice_prefix_example(item.example, prefix_len)
         alphabet, x, parsed_offset = parse_prompt_prefix(prefix.input_ids)
+        if n_steps != len(x):
+            raise ValueError(
+                f"expected {len(x)} AR symbol targets matching len(x), got {n_steps}"
+            )
         offset = resolve_problem_offset(alphabet, x, targets[0], parsed_offset)
         targets_per_problem.append(targets)
         prefixes.append(prefix)
@@ -270,36 +289,53 @@ def evaluate_output_corruption_ar(
     problems: Iterable[SuccessorProblem],
     *,
     step_k: int,
-    corrupt_positions: Sequence[int],
+    corrupt_positions: Sequence[int] | None = None,
+    num_corrupt_positions: int | None = None,
     corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
-    include_offset: bool = False,
+    include_offset: bool,
+    symbol_pool: TokenSequence = SymbolSet.ALL,
     num_problems: int,
     batch_size: int = 64,
-    seed: int = 0,
+    seed: int | str = 0,
     dtype: str | torch.dtype | None = None,
 ) -> OutputCorruptionEvalMetrics:
     """Probe step-`k` (`1 <= k < L`) accuracy on a forced output prefix with selected positions corrupted.
 
     Constructs the clean forced prefix `output = (o_0, ..., o_{k-1})` for each problem,
-    mutates `input_ids` at `corrupt_positions` (`< step_k`) according to `corruption_type`,
-    and scores step-`k` accuracy directly at query index `P - 1 + k` without premature
-    halting (`experiments/successor/spec/task.md` §2).
+    mutates `input_ids` at either fixed `corrupt_positions` (`< step_k`) or a per-problem
+    random subset of size `num_corrupt_positions` (`1 <= m <= step_k`) according to
+    `corruption_type`, and scores step-`k` accuracy directly at query index `P - 1 + k`
+    without premature halting (`experiments/successor/spec/task.md` §2).
     """
     if isinstance(step_k, bool) or not isinstance(step_k, int) or step_k < 1:
         raise ValueError(f"step_k must be an int >= 1, got {step_k!r}")
+    if (corrupt_positions is None) == (num_corrupt_positions is None):
+        raise ValueError(
+            "specify exactly one of corrupt_positions or num_corrupt_positions"
+        )
+    if num_corrupt_positions is not None and (
+        isinstance(num_corrupt_positions, bool)
+        or not isinstance(num_corrupt_positions, int)
+        or not (1 <= num_corrupt_positions <= step_k)
+    ):
+        raise ValueError(
+            f"num_corrupt_positions must be an int in 1..{step_k} (step_k), "
+            f"got {num_corrupt_positions!r}"
+        )
     if num_problems < 1:
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
     kind = OutputCorruptionType(corruption_type)
+    validated_pool = create_alphabet(symbol_pool)
     sampled = list(itertools.islice(problems, num_problems))
     if len(sampled) < num_problems:
         raise ValueError(
             f"problems stream exhausted early: needed {num_problems}, got {len(sampled)}"
         )
 
-    rng = random.Random(seed)
+    rng = random.Random(f"{seed}:corrupt_probe")
     examples: list[Example] = []
     targets: list[int] = []
     is_wraps: list[bool] = []
@@ -310,11 +346,19 @@ def evaluate_output_corruption_ar(
             reference_step(problem.alphabet, problem.x, j, offset=problem.offset)[0]
             for j in range(step_k)
         )
+        if num_corrupt_positions is not None:
+            positions: Sequence[int] = sorted(
+                rng.sample(range(step_k), num_corrupt_positions)
+            )
+        else:
+            assert corrupt_positions is not None
+            positions = corrupt_positions
         corrupted_prefix = corrupt_output_tokens(
             clean_prefix,
             problem.alphabet,
             corruption_type=kind,
-            positions=corrupt_positions,
+            symbol_pool=validated_pool,
+            positions=positions,
             rng=rng,
         )
         examples.append(

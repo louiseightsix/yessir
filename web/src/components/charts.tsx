@@ -11,6 +11,7 @@ import {
 } from "../lib/chart";
 import { formatLoss, formatMetric } from "../lib/format";
 import { topLevelSplits } from "../lib/splits";
+import { sortSweepPoints } from "../lib/studies";
 import { SegmentedControl } from "./controls";
 
 // ---------------------------------------------------------------------------
@@ -323,7 +324,7 @@ export interface EvalCheckpoint {
 }
 
 /** Number of `--c-series-N` slots in tokens.css. Extra splits are not drawn. */
-const SERIES_SLOTS = 8;
+const SERIES_SLOTS = 12;
 
 /** Names in first-seen order across a list of objects. */
 function unionKeys(objects: Array<Record<string, unknown> | undefined>): string[] {
@@ -547,12 +548,14 @@ export interface SweepPoint {
   /** The swept setting's value, as shown on the x axis. */
   x: string;
   value: number;
+  /** Optional raw config value used to sort mixed numeric and `null` sweeps. */
+  raw?: unknown;
 }
 
 /**
  * Headline metric against the swept setting: a line with dots and value labels.
- * x positions are evenly spaced categories in the order given (the caller sorts),
- * like the mock's 1, 2, 4, 6, 8. Metrics in 0–1 get a fixed 0–1 axis.
+ * x positions are evenly spaced categories sorted numerically (with `null`
+ * sentinels placed cleanly at the end). Metrics in 0–1 get a fixed 0–1 axis.
  */
 export function SweepChart({
   points,
@@ -572,13 +575,14 @@ export function SweepChart({
   const top = 28; // room for the value label above a point at the top
   const bottom = height - 40;
 
-  const categories = [...new Set(points.map((p) => p.x))];
+  const ordered = sortSweepPoints(points);
+  const categories = [...new Set(ordered.map((p) => p.x))];
   const xOf = (x: string) => {
     const i = categories.indexOf(x);
     return round1(categories.length === 1 ? (left + right) / 2 : left + (i / (categories.length - 1)) * (right - left));
   };
 
-  const values = points.map((p) => p.value);
+  const values = ordered.map((p) => p.value);
   const unit = values.every((v) => v >= 0 && v <= 1);
   const maxValue = Math.max(...values, 1e-9);
   const yStep = niceStep(maxValue, 2);
@@ -586,8 +590,8 @@ export function SweepChart({
   const yTicks = unit ? [0, 0.5, 1] : linearTicks(yMax, 2);
   const yOf = (v: number) => round1(bottom - (v / yMax) * (bottom - top));
 
-  const line = points.map((p) => `${xOf(p.x)},${yOf(p.value)}`).join(" ");
-  const ariaLabel = `${metric} by ${setting}: ${points.map((p) => `${p.x} → ${p.value.toFixed(2)}`).join(", ")}`;
+  const line = ordered.map((p) => `${xOf(p.x)},${yOf(p.value)}`).join(" ");
+  const ariaLabel = `${metric} by ${setting}: ${ordered.map((p) => `${p.x} → ${p.value.toFixed(2)}`).join(", ")}`;
 
   return (
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={ariaLabel} className="sweep-chart">
@@ -605,7 +609,7 @@ export function SweepChart({
         </text>
       ))}
       <polyline points={line} fill="none" stroke="var(--c-accent)" strokeWidth={2} />
-      {points.map((p, i) => (
+      {ordered.map((p, i) => (
         <g key={i}>
           <circle cx={xOf(p.x)} cy={yOf(p.value)} r={4.5} fill="#FFFFFF" stroke="var(--c-accent)" strokeWidth={2} />
           <text x={xOf(p.x)} y={yOf(p.value) - 10} textAnchor="middle" className="chart-tick chart-ink chart-halo">

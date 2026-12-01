@@ -6,7 +6,7 @@
   "notes": [
     "Hold symbol_pool_size fixed across the entire sweep (>= max B tested) so only alphabet_size varies; a smaller fixed pool (e.g. symbol_pool_size = 32) speeds up convergence compared to the full 240-byte pool without confounding pool size with B.",
     "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3.",
-    "At n = 1, only 1 / B of steps wrap around, so step_accuracy reaches 1 - 1 / B even if wrap-around fails completely and large B needs enough num_eval_problems to sample wrap-around steps reliably."
+    "At n = 1, only 1 / B of steps wrap around, so step_accuracy reaches 1 - 1 / B even if wrap-around fails completely. Use num_eval_problems >= 1000 (or larger x_length) for reliable wrap_around_accuracy at B = 128 or 240, and use x_length >= 8 on small fixed pools (e.g. B = 4, pool = 4) to avoid train/eval overlap."
   ],
   "runs": [],
   "conclusion": null

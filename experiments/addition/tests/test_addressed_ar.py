@@ -862,6 +862,107 @@ def test_evaluate_addressed_ar_address_idx_eos_and_step_order_taxonomy():
     assert m_coll.procedural_error == 1.0
 
 
+def test_evaluate_addressed_ar_prior_intrusion_on_canonical_address_and_arithmetic():
+    """Canonical `[IDX] '0'` addressing and canonical arithmetic on `permuted` both score `PRIOR_INTRUSION`."""
+    idx = int(AdditionToken.IDX)
+    eos = int(SpecialToken.EOS)
+    q_s = int(AdditionToken.QUERY_SUM)
+    q_c = int(AdditionToken.QUERY_CARRY)
+
+    # Base-10 derangement: permuted `'3' + '4'` -> o_0='1', c_1='7', addr(0)='7'.
+    # Canonical `'3' + '4'` -> o_0='7', c_1='0', addr(0)='0'.
+    prob = AdditionProblem(alphabet=tuple(b"7309418265"), a=tuple(b"3"), b=tuple(b"4"))
+
+    # 1. Full canonical trace (`[IDX] '0' '7' '0' [EOS]`): fails `address_ok` solely
+    #    because of canonical address `'0'` -> `PRIOR_INTRUSION` (not `SYNTAX_MALFORMATION`),
+    #    while `address_accuracy` and `step_accuracy` remain 0.0.
+    canon_noq = [idx, ord("0"), ord("7"), ord("0"), eos]
+    m_canon_noq = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [canon_noq]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+        use_query_tokens=False,
+    )
+    assert m_canon_noq.exact_match == 0.0
+    assert m_canon_noq.address_accuracy == 0.0
+    assert m_canon_noq.step_accuracy == 0.0
+    assert m_canon_noq.prior_intrusion == 1.0
+    assert m_canon_noq.syntax_malformation == 0.0
+
+    # 2. Same with `use_query_tokens=True` (`[IDX] '0' [S] '7' [C] '0' [EOS]`) -> `PRIOR_INTRUSION`.
+    canon_q = [idx, ord("0"), q_s, ord("7"), q_c, ord("0"), eos]
+    m_canon_q = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [canon_q]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+        use_query_tokens=True,
+    )
+    assert m_canon_q.address_accuracy == 0.0
+    assert m_canon_q.prior_intrusion == 1.0
+    assert m_canon_q.syntax_malformation == 0.0
+
+    # 3. Canonical address + swapped query tokens (`[IDX] '0' [C] '7' [S] '0' [EOS]`):
+    #    query tokens are also malformed -> `SYNTAX_MALFORMATION`.
+    bad_queries_q = [idx, ord("0"), q_c, ord("7"), q_s, ord("0"), eos]
+    m_bad_q = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [bad_queries_q]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+        use_query_tokens=True,
+    )
+    assert m_bad_q.syntax_malformation == 1.0
+    assert m_bad_q.prior_intrusion == 0.0
+
+    # 4. Non-canonical wrong address (`[IDX] '5' '1' '7' [EOS]`) -> `SYNTAX_MALFORMATION`.
+    wrong_addr = [idx, ord("5"), ord("1"), ord("7"), eos]
+    m_wrong_addr = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [wrong_addr]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+    )
+    assert m_wrong_addr.syntax_malformation == 1.0
+    assert m_wrong_addr.prior_intrusion == 0.0
+
+    # 5. Right permuted address `[IDX] '7'`, canonical arithmetic sum `'7'` -> `PRIOR_INTRUSION`.
+    perm_addr_canon_val = [idx, ord("7"), ord("7"), ord("0"), eos]
+    m_perm_addr = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [perm_addr_canon_val]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+    )
+    assert m_perm_addr.address_accuracy == 1.0
+    assert m_perm_addr.prior_intrusion == 1.0
+    assert m_perm_addr.procedural_error == 0.0
+
+    # 6. Multi-digit canonical address at `k = 3` in base 3 (`alphabet = b"120"`):
+    #    canonical `addr(3) = ('0', '1')` vs permuted `addr(3) = ('1', '2')`.
+    prob_b3 = AdditionProblem(alphabet=tuple(b"120"), a=tuple(b"000"), b=tuple(b"000"))
+    steps_b3 = reference_add(prob_b3.alphabet, prob_b3.a, prob_b3.b)
+    assert len(steps_b3) == 4  # 222_3 + 222_3 = 1221_3 (4 steps: k = 0, 1, 2, 3)
+    k0_to_2 = list(
+        build_addressed_ar_trace_tokens(
+            steps_b3[:3], prob_b3.alphabet, use_query_tokens=False
+        )
+    )
+    canon_k3 = [
+        *k0_to_2,
+        idx,
+        ord("0"),
+        ord("1"),  # canonical base-3 addr(3)
+        steps_b3[3].sum_digit,
+        steps_b3[3].carry_out,
+        eos,
+    ]
+    m_b3 = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob_b3], [canon_k3]),  # ty: ignore[invalid-argument-type]
+        [prob_b3],
+        num_problems=1,
+    )
+    assert m_b3.address_accuracy == pytest.approx(0.75)
+    assert m_b3.prior_intrusion == 1.0
+    assert m_b3.syntax_malformation == 0.0
+
+
 def test_evaluate_addressed_ar_multidigit_premature_body_eos():
     """Verify multi-digit (`k >= B`) mid-body `[EOS]` handling across triggers 1–3 and query modes."""
     idx = int(AdditionToken.IDX)
@@ -997,6 +1098,203 @@ def test_evaluate_addressed_ar_multidigit_premature_body_eos():
     assert m3.step_accuracy == pytest.approx(0.80)
     assert m3.out_of_alphabet == 1.0
     assert m3.syntax_malformation == 0.0
+
+
+def test_parse_addressed_ar_rollout_corrupted_q0_valid_q1_final_block():
+    """Corrupted `Q_0` with valid `Q_1` in a full final block keeps valid address, halt, and values."""
+    from experiments.addition.variants.addressed_ar.evaluation import (
+        _parse_addressed_ar_rollout,
+    )
+
+    idx = int(AdditionToken.IDX)
+    eos = int(SpecialToken.EOS)
+    q_s = int(AdditionToken.QUERY_SUM)
+    q_c = int(AdditionToken.QUERY_CARRY)
+
+    # Multi-digit final address (`k = 3`, `addr(3) = b"11"` in base 2):
+    # `[IDX] + addr(3) + [wrong_q0, v_0, QUERY_CARRY, v_1, EOS]`.
+    prob4 = AdditionProblem(alphabet=tuple(b"01"), a=tuple(b"111"), b=tuple(b"1"))
+    steps4 = reference_add(prob4.alphabet, prob4.a, prob4.b)
+    assert len(steps4) == 4
+    prefix_0_to_2 = list(
+        build_addressed_ar_trace_tokens(
+            steps4[:3],
+            prob4.alphabet,
+            step_order=StepOrder.SUM_FIRST,
+            use_query_tokens=True,
+        )
+    )
+    v_0 = steps4[3].sum_digit
+    v_1 = steps4[3].carry_out
+    corrupted_q0_rollout = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("x"),  # corrupted Q_0 (non-query byte)
+        v_0,
+        q_c,  # valid Q_1
+        v_1,
+        eos,
+    ]
+    parsed = _parse_addressed_ar_rollout(
+        corrupted_q0_rollout,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert len(parsed) == 4
+    final_pred = parsed[-1]
+    assert final_pred.address_ok is True
+    assert final_pred.syntax_ok is False
+    assert final_pred.halt_ok is True
+    assert final_pred.sum_digit == v_0
+    assert final_pred.carry_out == v_1
+
+    m = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob4], [corrupted_q0_rollout]),  # ty: ignore[invalid-argument-type]
+        [prob4],
+        num_problems=1,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert m.exact_match == 0.0
+    assert m.address_accuracy == 1.0
+    assert m.halt_accuracy == 1.0
+    assert m.digit_accuracy == pytest.approx(0.75)
+    assert m.step_accuracy == pytest.approx(0.75)
+    assert m.syntax_malformation == 1.0
+
+    # Same check under `CARRY_FIRST` (`Q_0 = QUERY_CARRY`, `Q_1 = QUERY_SUM`).
+    prefix_cf = list(
+        build_addressed_ar_trace_tokens(
+            steps4[:3],
+            prob4.alphabet,
+            step_order=StepOrder.CARRY_FIRST,
+            use_query_tokens=True,
+        )
+    )
+    corrupted_q0_cf = [
+        *prefix_cf,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("x"),
+        v_1,  # carry_out first
+        q_s,  # valid Q_1
+        v_0,  # sum_digit second
+        eos,
+    ]
+    parsed_cf = _parse_addressed_ar_rollout(
+        corrupted_q0_cf,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.CARRY_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_cf[-1].address_ok is True
+    assert parsed_cf[-1].syntax_ok is False
+    assert parsed_cf[-1].halt_ok is True
+    assert parsed_cf[-1].sum_digit == v_0
+    assert parsed_cf[-1].carry_out == v_1
+
+    # Genuinely truncated query body (`[IDX] + addr(3) + [Q_0, v_0, EOS]`) and
+    # wrong-length addresses (`addr_short` / `addr_long`) still behave as expected.
+    truncated_q = [*prefix_0_to_2, idx, ord("1"), ord("1"), q_s, v_0, eos]
+    parsed_trunc = _parse_addressed_ar_rollout(
+        truncated_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_trunc[-1].address_ok is True
+    assert parsed_trunc[-1].syntax_ok is False
+    assert parsed_trunc[-1].halt_ok is False
+    assert parsed_trunc[-1].sum_digit == v_0
+    assert parsed_trunc[-1].carry_out == eos
+
+    short_addr_q = [*prefix_0_to_2, idx, ord("1"), q_s, v_0, q_c, v_1, eos]
+    parsed_short = _parse_addressed_ar_rollout(
+        short_addr_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_short[-1].address_ok is False
+    assert parsed_short[-1].syntax_ok is False
+    assert parsed_short[-1].halt_ok is True
+
+    long_addr_q = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("0"),
+        q_s,
+        v_0,
+        q_c,
+        v_1,
+        eos,
+    ]
+    parsed_long = _parse_addressed_ar_rollout(
+        long_addr_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_long[-1].address_ok is False
+    assert parsed_long[-1].syntax_ok is False
+    assert parsed_long[-1].halt_ok is True
+
+    # Over-long wrong address sharing `addr(3)` as prefix + genuinely truncated query body:
+    long_addr_trunc_q = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("0"),
+        q_s,
+        v_0,
+        q_c,
+        eos,
+    ]
+    parsed_long_trunc = _parse_addressed_ar_rollout(
+        long_addr_trunc_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_long_trunc[-1].address_ok is False
+    assert parsed_long_trunc[-1].syntax_ok is False
+    assert parsed_long_trunc[-1].halt_ok is False
+
+    # Two extra address digits sharing `addr(3)` prefix + truncated `[Q_0, v_0, EOS]`:
+    long_addr_trunc_q0 = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("0"),
+        ord("1"),
+        q_s,
+        v_0,
+        eos,
+    ]
+    parsed_long_trunc_q0 = _parse_addressed_ar_rollout(
+        long_addr_trunc_q0,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_long_trunc_q0[-1].address_ok is False
+    assert parsed_long_trunc_q0[-1].syntax_ok is False
+    assert parsed_long_trunc_q0[-1].halt_ok is False
 
 
 def test_evaluate_and_rollout_addressed_ar_with_real_transformer_and_validation():

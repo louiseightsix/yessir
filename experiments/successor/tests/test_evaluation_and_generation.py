@@ -471,6 +471,100 @@ def test_evaluate_cls_validation_errors():
                 num_problems=1,
             )
 
+    # Non-contiguous cls label mask (supervised before ignored, or trailing ignore)
+    ex_two = build_example(b"0123", b"13", b"2")
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_two,
+                    labels=((ord("2"), int(SpecialToken.FLAG_CONTINUE)),)
+                    + ((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_two) - 2)
+                    + ((ord("0"), int(SpecialToken.FLAG_FINISHED)),),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_two,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_two) - 2)
+                    + (
+                        (ord("0"), int(SpecialToken.FLAG_FINISHED)),
+                        (IGNORE_INDEX, IGNORE_INDEX),
+                    ),
+                )
+            ],
+            num_problems=1,
+        )
+
+    # n_steps != len(x) (both fewer and more target steps than len(x))
+    ex_short_out = build_example(b"0123", b"130", b"")
+    with pytest.raises(ValueError, match="expected 3 cls target steps matching len"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_short_out,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_short_out) - 1)
+                    + ((ord("2"), int(SpecialToken.FLAG_FINISHED)),),
+                )
+            ],
+            num_problems=1,
+        )
+    ex_long_out = build_example(b"0123", b"1", b"20")
+    with pytest.raises(ValueError, match="expected 1 cls target steps matching len"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_long_out,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_long_out) - 3)
+                    + (
+                        (ord("2"), int(SpecialToken.FLAG_CONTINUE)),
+                        (ord("0"), int(SpecialToken.FLAG_CONTINUE)),
+                        (ord("1"), int(SpecialToken.FLAG_FINISHED)),
+                    ),
+                )
+            ],
+            num_problems=1,
+        )
+
+    # Hand-constructed Example with out-of-alphabet x[1] raises ValueError (not KeyError)
+    bad_x_cls = Example(
+        input_ids=(
+            int(SpecialToken.BOS),
+            ord("0"),
+            ord("1"),
+            int(SpecialToken.SEP),
+            ord("0"),
+            ord("9"),
+            int(SpecialToken.SEP),
+            ord("1"),
+        ),
+        token_type_ids=(0, 1, 1, 0, 2, 2, 0, 3),
+        position_ids=(0, 0, 1, 0, 0, 1, 0, 1),
+    )
+    with pytest.raises(ValueError, match="position 1 not found in prompt alphabet"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=bad_x_cls,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * 6
+                    + (
+                        (ord("1"), int(SpecialToken.FLAG_CONTINUE)),
+                        (ord("0"), int(SpecialToken.FLAG_FINISHED)),
+                    ),
+                )
+            ],
+            num_problems=1,
+        )
+
     lm_model = Transformer(
         head_type=HeadType.SUBSPACE_LM,
         n_layers=1,
@@ -657,6 +751,64 @@ def test_parse_prompt_prefix_and_resolve_problem_offset():
                 ord("9"),
                 int(SpecialToken.SEP),
                 ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    # Alphabet invariants: len >= 2, no duplicates, all in SYMBOL_RANGE.
+    with pytest.raises(ValueError, match="at least 2 symbols"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="must not contain duplicates"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("0"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="is not a symbol"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                int(SpecialToken.BOS),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="is not a symbol"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.EOS),
+                int(SpecialToken.SEP),
+            )
+        )
+    # Out-of-alphabet x[k] (including k >= 1) raises ValueError, not KeyError.
+    with pytest.raises(ValueError, match="position 1 not found in prompt alphabet"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                ord("9"),
                 int(SpecialToken.SEP),
             )
         )
@@ -947,6 +1099,7 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         step_k=2,
         corrupt_positions=(0,),
         corruption_type=OutputCorruptionType.SEP,
+        include_offset=False,
         num_problems=2,
     )
     assert m_ar_early.step_accuracy == 1.0
@@ -961,6 +1114,7 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         step_k=2,
         corrupt_positions=(0,),
         corruption_type=OutputCorruptionType.SEP,
+        include_offset=False,
         num_problems=2,
     )
     assert m_cls_early.step_accuracy == 1.0
@@ -982,6 +1136,7 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
         step_k=2,
         corrupt_positions=(1,),
         corruption_type=OutputCorruptionType.SEP,
+        include_offset=False,
         num_problems=2,
     )
     assert m_ar_last.step_accuracy == pytest.approx(0.5)
@@ -1064,19 +1219,74 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
             seed=99,
         )
 
-    # Validation errors on probe APIs.
+    # Validation errors on probe APIs (including required include_offset and num_corrupt_positions).
+    with pytest.raises(TypeError, match="include_offset"):
+        evaluate_output_corruption_ar(  # ty: ignore[missing-argument]
+            ar_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+        )
+    with pytest.raises(TypeError, match="include_offset"):
+        evaluate_output_corruption_cls(  # ty: ignore[missing-argument]
+            cls_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+        )
     with pytest.raises(ValueError, match="step_k must be an int >= 1"):
         evaluate_output_corruption_ar(
-            ar_tf, stream, step_k=0, corrupt_positions=(), num_problems=1
+            ar_tf,
+            stream,
+            step_k=0,
+            corrupt_positions=(),
+            include_offset=True,
+            num_problems=1,
         )
     with pytest.raises(ValueError, match="step_k \\(4\\) must be < len\\(x\\) \\(4\\)"):
         evaluate_output_corruption_cls(
-            cls_tf, stream, step_k=4, corrupt_positions=(0,), num_problems=1
+            cls_tf,
+            stream,
+            step_k=4,
+            corrupt_positions=(0,),
+            include_offset=True,
+            num_problems=1,
         )
     with pytest.raises(ValueError, match="out of range"):
         evaluate_output_corruption_ar(
-            ar_tf, stream, step_k=2, corrupt_positions=(2,), num_problems=1
+            ar_tf,
+            stream,
+            step_k=2,
+            corrupt_positions=(2,),
+            include_offset=True,
+            num_problems=1,
         )
+    with pytest.raises(
+        ValueError,
+        match="specify exactly one of corrupt_positions or num_corrupt_positions",
+    ):
+        evaluate_output_corruption_ar(
+            ar_tf, stream, step_k=2, include_offset=True, num_problems=1
+        )
+    with pytest.raises(
+        ValueError,
+        match="specify exactly one of corrupt_positions or num_corrupt_positions",
+    ):
+        evaluate_output_corruption_cls(
+            cls_tf,
+            stream,
+            step_k=2,
+            corrupt_positions=(0,),
+            num_corrupt_positions=1,
+            include_offset=True,
+            num_problems=1,
+        )
+    for bad_m in (0, 3, True):
+        with pytest.raises(
+            ValueError, match="num_corrupt_positions must be an int in 1..2"
+        ):
+            evaluate_output_corruption_ar(
+                ar_tf,
+                stream,
+                step_k=2,
+                num_corrupt_positions=bad_m,
+                include_offset=True,
+                num_problems=1,
+            )
     cls_nope_tf = Transformer(
         head_type=HeadType.PARALLEL_CLASSIFICATION,
         num_classes=(VOCAB_SIZE, VOCAB_SIZE),
@@ -1089,7 +1299,12 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
     )
     with pytest.raises(ValueError, match="SubspaceLMHead"):
         evaluate_output_corruption_ar(
-            cls_nope_tf, stream, step_k=1, corrupt_positions=(0,), num_problems=1
+            cls_nope_tf,
+            stream,
+            step_k=1,
+            corrupt_positions=(0,),
+            include_offset=True,
+            num_problems=1,
         )
     with pytest.raises(ValueError, match="2-head ParallelClassificationHead"):
         evaluate_output_corruption_cls(
@@ -1097,9 +1312,196 @@ def test_evaluate_output_corruption_probe_ar_and_cls():
             stream,
             step_k=1,
             corrupt_positions=(0,),
+            include_offset=True,
             embedding_mode=EmbeddingMode.NOPE,
             num_problems=1,
         )
+
+
+def test_evaluate_output_corruption_prng_decoupling_count_and_symbol_pool():
+    from experiments.successor.evaluation import parse_prompt_prefix
+    from experiments.successor.inputs import (
+        OutputCorruptionType,
+        iter_problems,
+    )
+    from experiments.successor.variants.ar.evaluation import (
+        evaluate_output_corruption_ar,
+    )
+    from experiments.successor.variants.cls.evaluation import (
+        evaluate_output_corruption_cls,
+    )
+    from yessir.alphabet import SymbolSet
+
+    class _RecorderArModel:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seen: list[tuple[int, ...]] = []
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz, seq_len = input_ids.shape
+            logits = torch.zeros(b_sz, seq_len, VOCAB_SIZE)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                self.seen.append(tuple(input_ids[b, :n].tolist()))
+            return logits
+
+    class _RecorderClsModel:
+        device = torch.device("cpu")
+
+        def __init__(self) -> None:
+            self.seen: list[tuple[int, ...]] = []
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz = input_ids.size(0)
+            for b in range(b_sz):
+                n = int(lengths[b].item())
+                self.seen.append(tuple(input_ids[b, :n].tolist()))
+            return (
+                torch.zeros(b_sz, VOCAB_SIZE),
+                torch.zeros(b_sz, VOCAB_SIZE),
+            )
+
+    # 1. PRNG decoupling on Problem 0: under resample_alphabet=False, B=4, offsets=(1,),
+    # corrupt_positions=(0,), WRONG_IN_ALPHABET, passing the SAME seed to iter_problems
+    # and evaluate_output_corruption_* must allow candidates[2] to be chosen on Problem 0
+    # (impossible when both instantiate unseparated random.Random(seed)).
+    for eval_fn, model_cls in (
+        (evaluate_output_corruption_ar, _RecorderArModel),
+        (evaluate_output_corruption_cls, _RecorderClsModel),
+    ):
+        picked_candidate_2 = False
+        for s in range(40):
+            prob = next(
+                iter_problems(
+                    alphabet_size=4,
+                    offsets=(1,),
+                    x_length=3,
+                    symbol_pool=tuple(SymbolSet.DECIMAL[:4]),
+                    seed=s,
+                    resample_alphabet=False,
+                )
+            )
+            recorder = model_cls()
+            eval_fn(
+                recorder,  # ty: ignore[invalid-argument-type]
+                [prob],
+                step_k=2,
+                corrupt_positions=(0,),
+                corruption_type=OutputCorruptionType.WRONG_IN_ALPHABET,
+                include_offset=False,
+                symbol_pool=SymbolSet.DECIMAL,
+                num_problems=1,
+                seed=s,
+            )
+            o_0 = reference_step(prob.alphabet, prob.x, 0, offset=1)[0]
+            candidates = [sym for sym in prob.alphabet if sym != o_0]
+            # Prefix length is 1 + 4 + 1 + 3 + 1 = 10; position 10 is corrupted o_0.
+            corrupted_o0 = recorder.seen[0][10]
+            if corrupted_o0 == candidates[2]:
+                picked_candidate_2 = True
+                break
+        assert picked_candidate_2
+
+    # 2. num_corrupt_positions sweeps corruption count m independently of recency,
+    # and include_offset=True preserves [OFFSET] [SEP] in every probe input.
+    decimal_pool = tuple(SymbolSet.DECIMAL)
+    probs = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=4,
+                offsets="nonzero",
+                x_length=5,
+                symbol_pool=decimal_pool,
+                seed=123,
+            ),
+            12,
+        )
+    )
+    for eval_fn, model_cls in (
+        (evaluate_output_corruption_ar, _RecorderArModel),
+        (evaluate_output_corruption_cls, _RecorderClsModel),
+    ):
+        rec = model_cls()
+        eval_fn(
+            rec,  # ty: ignore[invalid-argument-type]
+            probs,
+            step_k=4,
+            num_corrupt_positions=2,
+            corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+            include_offset=True,
+            symbol_pool=decimal_pool,
+            num_problems=12,
+            seed="123:eval:corrupt:out_of_alphabet",
+        )
+        corrupted_index_sets: set[tuple[int, ...]] = set()
+        for prob, seen_ids in zip(probs, rec.seen, strict=True):
+            prefix_len = len(prob.alphabet) + len(prob.x) + 5
+            parsed_alpha, parsed_x, parsed_off = parse_prompt_prefix(
+                seen_ids[:prefix_len]
+            )
+            assert parsed_alpha == prob.alphabet
+            assert parsed_x == prob.x
+            assert parsed_off == prob.offset
+            clean_prefix = tuple(
+                reference_step(prob.alphabet, prob.x, j, offset=prob.offset)[0]
+                for j in range(4)
+            )
+            seen_prefix = seen_ids[prefix_len:]
+            assert len(seen_prefix) == 4
+            diff_positions = tuple(
+                j
+                for j, (a, b) in enumerate(zip(clean_prefix, seen_prefix, strict=True))
+                if a != b
+            )
+            assert len(diff_positions) == 2
+            corrupted_index_sets.add(diff_positions)
+            # OUT_OF_ALPHABET stays strictly inside decimal_pool \ prob.alphabet.
+            outside = set(decimal_pool) - set(prob.alphabet)
+            for j in diff_positions:
+                assert seen_prefix[j] in outside
+        assert len(corrupted_index_sets) > 1
+
+    # 3. Full-pool alphabet raises ValueError on OUT_OF_ALPHABET in both probe helpers.
+    full_dec_probs = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=10,
+                offsets=(1,),
+                x_length=3,
+                symbol_pool=decimal_pool,
+                seed=7,
+            ),
+            2,
+        )
+    )
+    for eval_fn, model_cls in (
+        (evaluate_output_corruption_ar, _RecorderArModel),
+        (evaluate_output_corruption_cls, _RecorderClsModel),
+    ):
+        with pytest.raises(ValueError, match="requires alphabet size < 10"):
+            eval_fn(
+                model_cls(),  # ty: ignore[invalid-argument-type]
+                full_dec_probs,
+                step_k=2,
+                corrupt_positions=(0,),
+                corruption_type=OutputCorruptionType.OUT_OF_ALPHABET,
+                include_offset=False,
+                symbol_pool=decimal_pool,
+                num_problems=2,
+            )
 
 
 def test_evaluate_ar_metrics_and_validation():
@@ -1278,6 +1680,98 @@ def test_evaluate_ar_metrics_and_validation():
                     example=ex_ar,
                     labels=(IGNORE_INDEX,) * (len(ex_ar) - 2)
                     + (int(SpecialToken.EOS), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    # Non-integer labels and non-contiguous label masks
+    with pytest.raises(TypeError, match="expected integer per-position labels"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * len(ex_ar),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(ord("1"),)
+                    + (IGNORE_INDEX,) * (len(ex_ar) - 3)
+                    + (ord("0"), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar) - 3)
+                    + (ord("1"), int(SpecialToken.EOS), IGNORE_INDEX),
+                )
+            ],
+            num_problems=1,
+        )
+    # n_steps != len(x) (both fewer and more target steps than len(x))
+    ex_ar_short = build_example(
+        b"0123", b"130", b"2", embedding_mode=EmbeddingMode.NOPE
+    )
+    with pytest.raises(ValueError, match="expected 3 AR symbol targets matching len"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar_short,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar_short) - 2)
+                    + (ord("2"), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    ex_ar_long = build_example(b"0123", b"1", b"201", embedding_mode=EmbeddingMode.NOPE)
+    with pytest.raises(ValueError, match="expected 1 AR symbol targets matching len"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar_long,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar_long) - 4)
+                    + (ord("2"), ord("0"), ord("1"), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    # Hand-constructed Example with out-of-alphabet x[1] raises ValueError (not KeyError)
+    bad_x_ar = Example(
+        input_ids=(
+            int(SpecialToken.BOS),
+            ord("0"),
+            ord("1"),
+            int(SpecialToken.SEP),
+            ord("0"),
+            ord("9"),
+            int(SpecialToken.SEP),
+            ord("1"),
+            ord("0"),
+        )
+    )
+    with pytest.raises(ValueError, match="position 1 not found in prompt alphabet"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=bad_x_ar,
+                    labels=(IGNORE_INDEX,) * 6
+                    + (ord("1"), ord("0"), int(SpecialToken.EOS)),
                 )
             ],
             num_problems=1,

@@ -1,7 +1,9 @@
 """Shared training, periodic/final multi-split evaluation, and artefact-recording loop (`train_and_evaluate`) for `addition` variants."""
 
 import json
+import time
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -79,12 +81,12 @@ def train_and_evaluate(
 
     Writes three evaluation artefacts when `out_dir` is given:
     - `eval.jsonl`: one JSON record per evaluated checkpoint (including `max_steps`)
-      with `step`, `elapsed_sec`, top-level headline pairs matching `eval.json`, and
-      a nested `"splits"` dict holding all 11 `EvalMetrics` fields per split (plus
-      `{split}_base{b}` per-base slices for multi-base splits).
+      with `step`, `elapsed_sec`, `train_elapsed_sec`, top-level headline pairs
+      matching `eval.json`, and a nested `"splits"` dict holding all 12 `EvalMetrics`
+      fields per split (plus `{split}_base{b}` per-base slices for multi-base splits).
     - `eval.json`: final-step compact headline pairs (`exact_match`, `step_accuracy`)
       per split for `web/` tables and charts.
-    - `eval_splits.json`: final-step full 11-field diagnostic `EvalMetrics` keyed by
+    - `eval_splits.json`: final-step full 12-field diagnostic `EvalMetrics` keyed by
       split name (plus `{split}_base{b}` per-base slices for multi-base splits).
     """
     resolved_device = resolve_device(device)
@@ -94,8 +96,13 @@ def train_and_evaluate(
     dest = str(out_dir) if out_dir is not None else "no-save"
     interval = config.effective_eval_every
     eval_every_str = str(interval) if interval is not None else "final"
+    gap_str = (
+        f" (excl {config.exclude_min_length}..{config.exclude_max_length})"
+        if config.exclude_length_range is not None
+        else ""
+    )
     print(
-        f"{tag} Starting run: bases={config.bases}, L={config.min_length}..{config.max_length}, "
+        f"{tag} Starting run: bases={config.bases}, L={config.min_length}..{config.max_length}{gap_str}, "
         f"mode={config.embedding_mode_label}, layers={config.n_layers}, heads={config.n_heads}, "
         f"d_model={config.d_model}, max_steps={config.max_steps}, eval_every={eval_every_str}, "
         f"batch_size={config.batch_size}, accum={config.grad_accum_steps}, lr={config.lr}, "
@@ -115,8 +122,9 @@ def train_and_evaluate(
             device=str(resolved_device),
             dtype=resolved_dtype_name,
         )
-        train_logger = MetricsLogger(out_dir / "train.jsonl")
-        eval_logger = MetricsLogger(out_dir / "eval.jsonl")
+        run_start = time.monotonic()
+        train_logger = MetricsLogger(out_dir / "train.jsonl", start_time=run_start)
+        eval_logger = MetricsLogger(out_dir / "eval.jsonl", start_time=run_start)
 
     seed_everything(config.seed)
 
@@ -158,6 +166,7 @@ def train_and_evaluate(
                     train_logger.log(
                         global_step,
                         {
+                            "train_elapsed_sec": train_logger.active_elapsed_sec(),
                             "loss": step_loss,
                             "lr": current_lr,
                             "tokens_seen": tokens_seen,
@@ -196,71 +205,79 @@ def train_and_evaluate(
         )
         completed_steps += chunk_steps
 
-        eval_results = {}
-        eval_splits_results = {}
-        for split in splits:
-            problems = iter_problems(
-                bases=split.bases,
-                min_length=split.min_length,
-                max_length=split.max_length,
-                symbols=config.symbol_pool,
-                p_prior=split.p_prior,
-                permuted_canonical=split.permuted_canonical,
-                p_chain=split.p_chain,
-                include_alphabet=include_alphabet,
-                seed=split.seed,
-            )
-            per_base: dict[int, EvalMetrics] | None = (
-                {} if len(split.bases) > 1 else None
-            )
-            if per_base is not None:
-                metrics = evaluate_fn(
-                    model,
-                    problems,
-                    num_problems=config.num_eval_problems,
-                    batch_size=config.eval_batch_size,
-                    per_base_metrics=per_base,
-                    dtype=resolved_dtype,
+        with train_logger.paused() if train_logger is not None else nullcontext():
+            eval_results = {}
+            eval_splits_results = {}
+            for split in splits:
+                problems = iter_problems(
+                    bases=split.bases,
+                    min_length=split.min_length,
+                    max_length=split.max_length,
+                    exclude_length_range=split.exclude_length_range,
+                    symbols=config.symbol_pool,
+                    p_prior=split.p_prior,
+                    permuted_canonical=split.permuted_canonical,
+                    p_chain=split.p_chain,
+                    include_alphabet=include_alphabet,
+                    seed=split.seed,
                 )
-            else:
-                metrics = evaluate_fn(
-                    model,
-                    problems,
-                    num_problems=config.num_eval_problems,
-                    batch_size=config.eval_batch_size,
-                    dtype=resolved_dtype,
+                per_base: dict[int, EvalMetrics] | None = (
+                    {} if len(split.bases) > 1 else None
                 )
-            eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
-            eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy
-            eval_splits_results[split.name] = metrics.to_dict()
-            if per_base is not None:
-                for b in split.bases:
-                    if b in per_base:
-                        eval_splits_results[f"{split.name}_base{b}"] = per_base[
-                            b
-                        ].to_dict()
+                if per_base is not None:
+                    metrics = evaluate_fn(
+                        model,
+                        problems,
+                        num_problems=config.num_eval_problems,
+                        batch_size=config.eval_batch_size,
+                        per_base_metrics=per_base,
+                        dtype=resolved_dtype,
+                    )
+                else:
+                    metrics = evaluate_fn(
+                        model,
+                        problems,
+                        num_problems=config.num_eval_problems,
+                        batch_size=config.eval_batch_size,
+                        dtype=resolved_dtype,
+                    )
+                eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
+                eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy
+                eval_splits_results[split.name] = metrics.to_dict()
+                if per_base is not None:
+                    for b in split.bases:
+                        if b in per_base:
+                            eval_splits_results[f"{split.name}_base{b}"] = per_base[
+                                b
+                            ].to_dict()
 
-            carry_str = (
-                f"{metrics.carry_accuracy:.2%}"
-                if metrics.carry_accuracy is not None
-                else "n/a"
-            )
-            print(
-                f"{tag} eval[{split.name}] ({config.num_eval_problems} problems): "
-                f"step={completed_steps}/{config.max_steps} "
-                f"exact_match={metrics.exact_match:.2%} "
-                f"step_acc={metrics.step_accuracy:.2%} "
-                f"digit_acc={metrics.digit_accuracy:.2%} "
-                f"carry_acc={carry_str} "
-                f"halt_acc={metrics.halt_accuracy:.2%}",
-                flush=True,
-            )
+                carry_str = (
+                    f"{metrics.carry_accuracy:.2%}"
+                    if metrics.carry_accuracy is not None
+                    else "n/a"
+                )
+                print(
+                    f"{tag} eval[{split.name}] ({config.num_eval_problems} problems): "
+                    f"step={completed_steps}/{config.max_steps} "
+                    f"exact_match={metrics.exact_match:.2%} "
+                    f"step_acc={metrics.step_accuracy:.2%} "
+                    f"digit_acc={metrics.digit_accuracy:.2%} "
+                    f"carry_acc={carry_str} "
+                    f"halt_acc={metrics.halt_accuracy:.2%}",
+                    flush=True,
+                )
 
-        if eval_logger is not None:
-            eval_logger.log(
-                completed_steps,
-                {**eval_results, "splits": eval_splits_results},
-            )
+            if eval_logger is not None:
+                eval_record: dict[str, Any] = {
+                    **eval_results,
+                    "splits": eval_splits_results,
+                }
+                if train_logger is not None:
+                    eval_record = {
+                        "train_elapsed_sec": train_logger.active_elapsed_sec(),
+                        **eval_record,
+                    }
+                eval_logger.log(completed_steps, eval_record)
 
     if out_dir is not None:
         write_eval_json(out_dir, eval_results)

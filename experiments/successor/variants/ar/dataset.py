@@ -72,17 +72,23 @@ class SuccessorArDataset:
             raise ValueError(
                 f"output_corruption_rate must be in 0.0..1.0 and finite, got {output_corruption_rate}"
             )
-        if output_corruption_rate > 0.0:
+        if output_corruption_rate == 0.0:
+            if corruption_type != OutputCorruptionType.WRONG_IN_ALPHABET:
+                raise ValueError(
+                    "output_corruption_type is unused when output_corruption_rate == 0.0; "
+                    f"leave output_corruption_type='wrong_in_alphabet', got {corruption_type.value!r}"
+                )
+        else:
             if x_length < 2:
                 raise ValueError(
                     f"x_length must be >= 2 when output_corruption_rate > 0, got {x_length}"
                 )
             if corruption_type == OutputCorruptionType.OUT_OF_ALPHABET and max(
                 self._alphabet_sizes
-            ) >= len(SymbolSet.ALL):
+            ) >= len(self._symbol_pool):
                 raise ValueError(
                     f"output_corruption_type='out_of_alphabet' requires all alphabet sizes "
-                    f"< {len(SymbolSet.ALL)}, got max {max(self._alphabet_sizes)}"
+                    f"< {len(self._symbol_pool)} (len(symbol_pool)), got max {max(self._alphabet_sizes)}"
                 )
 
         self._offsets: OffsetSpec
@@ -122,6 +128,7 @@ class SuccessorArDataset:
                 include_offset=self._include_offset,
                 output_corruption_rate=self._output_corruption_rate,
                 output_corruption_type=self._output_corruption_type,
+                symbol_pool=self._symbol_pool,
                 rng=corrupt_rng,
             )
 

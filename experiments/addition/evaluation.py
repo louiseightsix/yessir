@@ -4,8 +4,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, fields
 from enum import StrEnum, unique
 
-from experiments.addition.inputs import StepOrder
-from experiments.addition.reference import ColumnStep
+from experiments.addition.inputs import AdditionProblem, StepOrder
+from experiments.addition.reference import ColumnStep, reference_add
 from yessir.alphabet import SymbolSet
 from yessir.vocab import Token
 
@@ -26,9 +26,12 @@ class StepPrediction:
 
     Separating `syntax_ok` (intra-column structural/address/query tokens such as
     `[IDX]`, `addr(k)`, `[S]`, `[C]`), `halt_ok` (column `k`'s halting or
-    step-continuation control token and absence of premature `[EOS]`), and
-    `address_ok` (`[IDX] + addr(k)` match in `addressed_ar`) lets all six variants
-    feed the exact same `score_predictions` aggregator.
+    step-continuation control token and absence of premature `[EOS]`),
+    `address_ok` (`[IDX] + addr(k)` match in `addressed_ar`), and
+    `canonical_address_ok` (in `addressed_ar`, True when `syntax_ok` failed
+    solely because the predicted address equalled the canonical base-`B`
+    address `encode_address(k, SymbolSet.HEX[:B])`) lets all six variants feed
+    the exact same `score_predictions` aggregator.
     """
 
     sum_digit: Token
@@ -36,15 +39,21 @@ class StepPrediction:
     syntax_ok: bool = True
     halt_ok: bool = True
     address_ok: bool | None = None
+    canonical_address_ok: bool | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class EvalMetrics:
     """Evaluation metrics and 4-way first-error rates over `addition` problems (`spec/task.md` §3).
 
     All primary metrics are computed from unassisted free-running greedy rollout;
     `oracle_step_accuracy` records single-step teacher-forced column accuracy as a
     diagnostic in `eval_splits.json` / `eval.jsonl`.
+
+    `digit_accuracy` is marginal `o_k` accuracy across all reference column steps,
+    `carry_out_accuracy` is marginal `c_{k+1}` accuracy across all reference column
+    steps, and `carry_accuracy` is joint `(o_k, c_{k+1})` step accuracy restricted
+    to carry-active columns (`c_k != s_0` or `c_{k+1} != s_0`).
 
     First-error rates use the total number of evaluated problems as their
     denominator (rather than failed problems only) so they remain well-defined
@@ -57,7 +66,9 @@ class EvalMetrics:
     step_accuracy: float
     oracle_step_accuracy: float
     digit_accuracy: float
+    carry_out_accuracy: float
     carry_accuracy: float | None
+    ripple_carry_accuracy: float | None = None
     halt_accuracy: float
     address_accuracy: float | None
     out_of_alphabet: float
@@ -82,35 +93,31 @@ def is_canonical_symbol_set(alphabet: Sequence[Token]) -> bool:
     return set(alphabet) == set(SymbolSet.HEX[:base])
 
 
+def is_permuted_canonical_alphabet(alphabet: Sequence[Token]) -> bool:
+    """Return True if `alphabet` is a non-ascending permutation of `SymbolSet.HEX[:B]`."""
+    if not is_canonical_symbol_set(alphabet):
+        return False
+    return tuple(alphabet) != tuple(SymbolSet.HEX[: len(alphabet)])
+
+
 def _classify_value_mismatch(
     pred_token: Token,
-    expected_token: Token,
-    alphabet: Sequence[Token],
     alphabet_set: set[Token],
     *,
-    canonical_symbols: bool,
+    canonical_token: Token | None,
 ) -> FirstErrorType:
     """Classify a wrong sum or carry prediction (`pred_token != expected_token`)."""
     if pred_token not in alphabet_set:
         return FirstErrorType.OUT_OF_ALPHABET
 
-    if canonical_symbols:
-        # `expected_token == alphabet[value]` where `value` is `total % B` (for `o_k`)
-        # or `total // B` (for `c_{k+1}`). Under a permuted canonical alphabet,
-        # emitting `SymbolSet.HEX[value]` means the model fell back to conventional
-        # ASCII numeral order ('0'..'9', 'A'..'F') for that digit value.
-        # Chance baseline (`spec/task.md` §3): this is one of only `B - 1` wrong
-        # in-alphabet symbols, and in base 2 it is the only one, so every
-        # in-alphabet error there lands in this branch.
-        digit_value = alphabet.index(expected_token)
-        if pred_token == SymbolSet.HEX[digit_value]:
-            return FirstErrorType.PRIOR_INTRUSION
+    if canonical_token is not None and pred_token == canonical_token:
+        return FirstErrorType.PRIOR_INTRUSION
 
     return FirstErrorType.PROCEDURAL_ERROR
 
 
 def classify_first_error(
-    alphabet: Sequence[Token],
+    problem: AdditionProblem,
     steps: Sequence[ColumnStep],
     predictions: Sequence[StepPrediction],
     *,
@@ -120,35 +127,77 @@ def classify_first_error(
 
     Within each column `k` (`0 <= k <= K`), checks follow the deterministic order
     of `spec/task.md` §3:
-    1. Supervised trace structure/address/query tokens (`pred.syntax_ok`).
-    2. Value tokens `(o_k, c_{k+1})` in `step_order` (`sum_first` or `carry_first`).
+    1. Supervised trace structure/address/query tokens (`pred.syntax_ok`); on a
+       permuted canonical alphabet, an `addressed_ar` entry whose only syntax
+       failure is emitting the canonical base-`B` address (`pred.address_ok is False`
+       and `pred.canonical_address_ok is True`) is classified as `PRIOR_INTRUSION`.
+    2. Value tokens `(o_k, c_{k+1})` in `step_order` (`sum_first` or `carry_first`),
+       checking mismatches on permuted canonical alphabets against the canonical
+       base-`B` arithmetic oracle `reference_add(SymbolSet.HEX[:B], problem.a, problem.b)`.
     3. Halting / step-continuation prediction (`pred.halt_ok`).
     """
+    alphabet = problem.alphabet
     if not alphabet:
         raise ValueError("alphabet must not be empty")
     if not steps:
         raise ValueError("steps must contain at least 1 ColumnStep")
 
     alphabet_set = set(alphabet)
-    canonical_symbols = is_canonical_symbol_set(alphabet)
+    permuted_canonical = is_permuted_canonical_alphabet(alphabet)
+    canonical_steps: tuple[ColumnStep, ...] | None = (
+        reference_add(SymbolSet.HEX[: len(alphabet)], problem.a, problem.b)
+        if permuted_canonical
+        else None
+    )
 
-    for step, pred in zip(steps, predictions, strict=False):
+    for k, (step, pred) in enumerate(zip(steps, predictions, strict=False)):
         if not pred.syntax_ok:
+            if (
+                permuted_canonical
+                and pred.address_ok is False
+                and pred.canonical_address_ok is True
+            ):
+                return FirstErrorType.PRIOR_INTRUSION
             return FirstErrorType.SYNTAX_MALFORMATION
 
-        value_pairs = (
-            ((pred.sum_digit, step.sum_digit), (pred.carry_out, step.carry_out))
-            if step_order == StepOrder.SUM_FIRST
-            else ((pred.carry_out, step.carry_out), (pred.sum_digit, step.sum_digit))
+        canon_step = (
+            canonical_steps[k]
+            if canonical_steps is not None and k < len(canonical_steps)
+            else None
         )
-        for pred_val, exp_val in value_pairs:
+        value_pairs = (
+            (
+                (
+                    pred.sum_digit,
+                    step.sum_digit,
+                    canon_step.sum_digit if canon_step is not None else None,
+                ),
+                (
+                    pred.carry_out,
+                    step.carry_out,
+                    canon_step.carry_out if canon_step is not None else None,
+                ),
+            )
+            if step_order == StepOrder.SUM_FIRST
+            else (
+                (
+                    pred.carry_out,
+                    step.carry_out,
+                    canon_step.carry_out if canon_step is not None else None,
+                ),
+                (
+                    pred.sum_digit,
+                    step.sum_digit,
+                    canon_step.sum_digit if canon_step is not None else None,
+                ),
+            )
+        )
+        for pred_val, exp_val, canon_val in value_pairs:
             if pred_val != exp_val:
                 return _classify_value_mismatch(
                     pred_val,
-                    exp_val,
-                    alphabet,
                     alphabet_set,
-                    canonical_symbols=canonical_symbols,
+                    canonical_token=canon_val,
                 )
 
         if not pred.halt_ok:
@@ -162,7 +211,7 @@ def classify_first_error(
 
 def score_predictions(
     evaluated_problems: Sequence[
-        tuple[Sequence[Token], Sequence[ColumnStep], Sequence[StepPrediction]]
+        tuple[AdditionProblem, Sequence[ColumnStep], Sequence[StepPrediction]]
     ],
     *,
     step_order: StepOrder = StepOrder.SUM_FIRST,
@@ -171,7 +220,7 @@ def score_predictions(
     track_addresses: bool = False,
     per_base_metrics: dict[int, EvalMetrics] | None = None,
 ) -> EvalMetrics:
-    """Compute `EvalMetrics` over `(alphabet, steps, predictions)` problem tuples.
+    """Compute `EvalMetrics` over `(problem, steps, predictions)` tuples.
 
     `predictions` holds the variable-length sequence of `StepPrediction`s emitted
     by free-running rollout: columns missed after a premature halt (`len(preds) < K + 1`)
@@ -179,7 +228,7 @@ def score_predictions(
     past `K` (`len(preds) > K + 1`) fails `halt_accuracy` and `exact_match`.
 
     When `per_base_metrics` is supplied, it is populated in sorted base order with
-    the `EvalMetrics` slice for each distinct `B = len(alphabet)` present in
+    the `EvalMetrics` slice for each distinct `B = len(problem.alphabet)` present in
     `evaluated_problems` (without running any additional model forward passes).
     """
     num_problems = len(evaluated_problems)
@@ -201,37 +250,62 @@ def score_predictions(
     total_steps = 0
     step_ok_count = 0
     digit_ok_count = 0
+    carry_out_ok_count = 0
     carry_active_steps = 0
     carry_ok_count = 0
+    ripple_carry_steps = 0
+    ripple_carry_ok_count = 0
     address_ok_count = 0
     error_counts: dict[FirstErrorType, int] = dict.fromkeys(FirstErrorType, 0)
 
-    for alphabet, steps, preds in evaluated_problems:
+    for problem, steps, preds in evaluated_problems:
         # Classify first: it also checks that this problem's `alphabet` and `steps`
         # are non-empty before any of its steps are counted.
-        first_err = classify_first_error(alphabet, steps, preds, step_order=step_order)
+        first_err = classify_first_error(problem, steps, preds, step_order=step_order)
         if first_err is None:
             em_count += 1
         else:
             error_counts[first_err] += 1
 
-        s_0 = alphabet[0]
+        s_0 = problem.alphabet[0]
+        base = len(problem.alphabet)
+        rank = {sym: idx for idx, sym in enumerate(problem.alphabet)}
+        propagate_run = 0
         for k, step in enumerate(steps):
             total_steps += 1
             is_carry_active = (step.carry_in != s_0) or (step.carry_out != s_0)
             if is_carry_active:
                 carry_active_steps += 1
 
+            # Track consecutive `v_a + v_b == B - 1` propagation columns
+            # preceded by a trigger/foil column `i >= 0` (`k >= 1` only; at an
+            # overflow column `K`, missing digits give `0 + 0 != B - 1`).
+            if k >= 1:
+                v_a = rank[problem.a[k]] if k < len(problem.a) else 0
+                v_b = rank[problem.b[k]] if k < len(problem.b) else 0
+                if v_a + v_b == base - 1:
+                    propagate_run += 1
+                else:
+                    propagate_run = 0
+            is_ripple_carry = propagate_run >= 3
+            if is_ripple_carry:
+                ripple_carry_steps += 1
+
             if k < len(preds):
                 pred = preds[k]
                 digit_ok = pred.syntax_ok and (pred.sum_digit == step.sum_digit)
-                both_ok = digit_ok and (pred.carry_out == step.carry_out)
+                carry_out_ok = pred.syntax_ok and (pred.carry_out == step.carry_out)
+                both_ok = digit_ok and carry_out_ok
                 if digit_ok:
                     digit_ok_count += 1
+                if carry_out_ok:
+                    carry_out_ok_count += 1
                 if both_ok:
                     step_ok_count += 1
                 if is_carry_active and both_ok:
                     carry_ok_count += 1
+                if is_ripple_carry and both_ok:
+                    ripple_carry_ok_count += 1
                 if track_addresses and pred.address_ok is True:
                     address_ok_count += 1
 
@@ -250,8 +324,8 @@ def score_predictions(
     if per_base_metrics is not None:
         per_base_metrics.clear()
         indices_by_base: dict[int, list[int]] = {}
-        for idx, (alphabet, _, _) in enumerate(evaluated_problems):
-            indices_by_base.setdefault(len(alphabet), []).append(idx)
+        for idx, (problem, _, _) in enumerate(evaluated_problems):
+            indices_by_base.setdefault(len(problem.alphabet), []).append(idx)
         for base in sorted(indices_by_base):
             idxs = indices_by_base[base]
             sub_problems = [evaluated_problems[idx] for idx in idxs]
@@ -275,8 +349,14 @@ def score_predictions(
         step_accuracy=rollout_step_acc,
         oracle_step_accuracy=resolved_oracle_acc,
         digit_accuracy=digit_ok_count / total_steps,
+        carry_out_accuracy=carry_out_ok_count / total_steps,
         carry_accuracy=(
             carry_ok_count / carry_active_steps if carry_active_steps > 0 else None
+        ),
+        ripple_carry_accuracy=(
+            ripple_carry_ok_count / ripple_carry_steps
+            if ripple_carry_steps > 0
+            else None
         ),
         halt_accuracy=halt_ok_count / num_problems,
         address_accuracy=(address_ok_count / total_steps if track_addresses else None),

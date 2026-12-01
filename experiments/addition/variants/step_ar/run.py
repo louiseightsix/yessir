@@ -24,6 +24,7 @@ def run_addition_step_ar(
         bases=config.parsed_bases,
         min_length=config.min_length,
         max_length=config.max_length,
+        exclude_length_range=config.exclude_length_range,
         symbols=config.symbol_pool,
         p_prior=config.p_prior,
         p_chain=config.p_chain,

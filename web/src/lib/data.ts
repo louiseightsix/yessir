@@ -39,9 +39,11 @@ export interface TrainPoint {
 
 /**
  * One checkpoint in `eval.jsonl`. `splits` maps a split name (`id`, `ood_base3`,
- * ..., plus per-base slices such as `id_base2` in `addition`) to its metrics;
- * a metric is `null` where it is undefined (e.g. `address_accuracy` outside
- * `addressed_ar`). The top level also repeats the headline pairs from `eval.json`.
+ * `ood_alphabet_size`, `ood_offset`, ..., plus diagnostic slices such as
+ * `id_base2` in `addition`, or `ood_alphabet_size_b4` and `ood_offset_n3` in
+ * `successor`) to its metrics; a metric is `null` where it is undefined (e.g.
+ * `address_accuracy` outside `addressed_ar`, or `wrap_around_accuracy` when no
+ * wrap steps occur). The top level also repeats the headline pairs from `eval.json`.
  */
 export interface EvalPoint {
   step: number;
@@ -89,8 +91,9 @@ export interface RunData {
   /** Periodic checkpoints from `eval.jsonl`, oldest first (empty for runs that predate it). */
   evalPoints: EvalPoint[];
   /**
-   * Final-step metrics per split from `eval_splits.json` (`addition` only; written
-   * at `max_steps`), or null when the file is absent.
+   * Final-step metrics per split (and any diagnostic `_base{b}`, `_b{B}`, or
+   * `_n{n}` slices) from `eval_splits.json` (written at `max_steps`), or null
+   * when the file is absent.
    */
   evalSplits: Record<string, Record<string, number | null>> | null;
   readmeBody: string | null;
