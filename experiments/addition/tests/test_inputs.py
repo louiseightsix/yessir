@@ -311,7 +311,7 @@ def test_carry_chain_injection_produces_multi_column_carries():
 
 
 def test_iter_problem_steps_decouples_problem_stream_and_oversamples_terminal():
-    """Changing `p_terminal` or `all_steps` preserves the exact underlying problem sequence."""
+    """Changing `p_terminal` preserves the exact underlying problem sequence."""
     base_problems = list(
         itertools.islice(
             iter_problems(bases=(4,), min_length=5, max_length=5, seed=55), 40
@@ -335,27 +335,10 @@ def test_iter_problem_steps_decouples_problem_stream_and_oversamples_terminal():
     )
     assert [p for p, _, _ in steps_p0] == base_problems
     assert [p for p, _, _ in steps_p1] == base_problems
+    assert all(isinstance(p, AdditionProblem) for p, _, _ in steps_p0)
     # p_terminal = 1.0 always selects k = K (the final FLAG_FINISHED step)
     assert all(k == len(steps) - 1 for _, steps, k in steps_p1)
     assert any(k < len(steps) - 1 for _, steps, k in steps_p0)
-
-    # all_steps = True yields 0 .. K sequentially for each problem
-    expected_first = reference_add(
-        base_problems[0].alphabet, base_problems[0].a, base_problems[0].b
-    )
-    seq_items = list(
-        itertools.islice(
-            iter_problem_steps(
-                bases=(4,), min_length=5, max_length=5, all_steps=True, seed=55
-            ),
-            len(expected_first),
-        )
-    )
-    assert [k for _, _, k in seq_items] == list(range(len(expected_first)))
-    assert all(
-        isinstance(p, AdditionProblem) and p == base_problems[0]
-        for p, _, _ in seq_items
-    )
 
 
 @pytest.mark.parametrize(

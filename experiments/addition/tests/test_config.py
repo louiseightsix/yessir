@@ -89,13 +89,11 @@ def test_default_configs_and_derived_properties():
     assert cls_cfg.effective_d_scratch == 208
     assert cls_cfg.d_model == 512
     assert cls_cfg.p_terminal == 0.2
-    assert cls_cfg.all_steps is False
 
     fork_cfg = AdditionStepForkConfig()
     assert isinstance(fork_cfg, AdditionStepConfig)
     assert fork_cfg.embedding_mode == EmbeddingMode.TOKEN_TYPE_PE
     assert fork_cfg.p_terminal == 0.2
-    assert fork_cfg.all_steps is False
 
     step_ar_cfg = AdditionStepArConfig()
     assert isinstance(step_ar_cfg, AdditionStepConfig)
@@ -438,8 +436,6 @@ def test_config_validation_rejections():
         AdditionConfig(seed=42, eval_seed=42)
     with pytest.raises(ValueError, match="p_terminal must be in 0.0..1.0"):
         AdditionClsConfig(p_terminal=1.5)
-    with pytest.raises(ValueError, match="p_terminal is unused when all_steps=True"):
-        AdditionClsConfig(all_steps=True, p_terminal=0.5)
     with pytest.raises(ValueError, match="include_alphabet=False requires max_length"):
         AdditionAddressedStepArConfig(
             bases="2,10", max_length=8, eval_ood_bases=None, include_alphabet=False
@@ -493,7 +489,6 @@ def test_json_round_trip():
         eval_extrap_max_length=None,
         eval_permuted_canonical=False,
         p_terminal=0.35,
-        all_steps=False,
     )
     assert original.bases == "2,5,10"
     assert original.eval_ood_bases == "3,8"
@@ -504,7 +499,7 @@ def test_json_round_trip():
     assert isinstance(restored.embedding_mode, EmbeddingMode)
 
     step_ar = AdditionStepArConfig(
-        step_order=StepOrder.CARRY_FIRST, use_query_tokens=True, all_steps=True
+        step_order=StepOrder.CARRY_FIRST, use_query_tokens=True
     )
     restored_step_ar = AdditionStepArConfig.from_dict(
         json.loads(json.dumps(step_ar.to_dict()))

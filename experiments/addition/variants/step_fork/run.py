@@ -33,7 +33,6 @@ def run_addition_step_fork(
         p_prior=config.p_prior,
         p_chain=config.p_chain,
         p_terminal=config.p_terminal,
-        all_steps=config.all_steps,
         embedding_mode=config.embedding_mode,
         seed=config.seed,
     )

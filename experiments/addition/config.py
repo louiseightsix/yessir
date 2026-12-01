@@ -483,7 +483,7 @@ class AdditionStepConfig(AdditionConfig):
 
     Adds harness-supplied `embedding_mode`, `d_position`, `fixed_d_model` (keeping
     `d_model = 256 + 16 + d_position + d_scratch = 512` across modes by default),
-    and step-sampling controls (`p_terminal`, `all_steps`).
+    and terminal-step oversampling (`p_terminal`).
     """
 
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE
@@ -497,7 +497,6 @@ class AdditionStepConfig(AdditionConfig):
         default=0.2,
         metadata={"domain": "float in 0.0..1.0", "step": 0.05, "min": 0.0, "max": 1.0},
     )
-    all_steps: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "embedding_mode", EmbeddingMode(self.embedding_mode))
@@ -519,10 +518,6 @@ class AdditionStepConfig(AdditionConfig):
         super().__post_init__()
         if not (0.0 <= self.p_terminal <= 1.0):
             raise ValueError(f"p_terminal must be in 0.0..1.0, got {self.p_terminal}")
-        if self.all_steps and self.p_terminal != 0.2:
-            raise ValueError(
-                f"p_terminal is unused when all_steps=True; leave p_terminal=0.2, got {self.p_terminal}"
-            )
 
     @property
     def use_token_type(self) -> bool:
