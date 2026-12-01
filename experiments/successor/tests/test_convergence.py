@@ -16,8 +16,8 @@ from yessir.special_tokens import SpecialToken
 from yessir.training import seed_everything, train
 from yessir.vocab import VOCAB_SIZE
 
-# Training outcomes depend on floating-point details that differ across CPU
-# architectures, so these tests are excluded from CI (see `pyproject.toml`).
+# Training outcomes are slow and depend on floating-point details that differ across
+# CPU architectures, so these tests are skipped by default (see `pyproject.toml`).
 pytestmark = pytest.mark.convergence
 
 
