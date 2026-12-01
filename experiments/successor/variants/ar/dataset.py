@@ -38,7 +38,7 @@ class SuccessorArDataset:
         x_length: int = 3,
         symbols: TokenSequence = SymbolSet.ALL,
         resample_alphabet: bool = True,
-        seed: int = 42,
+        seed: int | str = 42,
     ) -> None:
         if alphabet_sizes is not None:
             if alphabet_size != 4:

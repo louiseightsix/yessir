@@ -5,7 +5,12 @@ from collections.abc import Iterable, Sequence
 
 import torch
 
-from experiments.successor.evaluation import EvalMetrics, parse_prompt_prefix
+from experiments.successor.evaluation import (
+    EvalMetrics,
+    MetricAccumulator,
+    parse_prompt_prefix,
+    resolve_problem_offset,
+)
 from experiments.successor.inputs import TokenType
 from yessir.batch import collate, collate_left_padded
 from yessir.dataset import IGNORE_INDEX, LabelledExample
@@ -219,16 +224,17 @@ def evaluate_cls(
     *,
     num_problems: int,
     batch_size: int = 64,
+    per_alphabet_size_metrics: dict[int, EvalMetrics] | None = None,
+    per_offset_metrics: dict[int, EvalMetrics] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> EvalMetrics:
     """Evaluate `model` via batched free-running rollout on `num_problems` problems from `dataset`.
 
-    Starting from each problem's `[BOS] alphabet [SEP] x [SEP]` prompt, feeds the
-    model's own predicted `o_k` tokens forward step by step (`KVCache`-accelerated)
-    and stops per problem as soon as `pred_flag == FLAG_FINISHED` or `L` steps have
-    been emitted (`experiments/successor/spec/variants/cls.md` §3–§4), matching
-    `greedy_generate_cls` and preventing unreached post-halt steps from scoring in
-    `step_accuracy`.
+    Starting from each problem's prompt prefix (`[BOS] alphabet [SEP] [s_n [SEP]] x [SEP]`),
+    feeds the model's own predicted `o_k` tokens forward step by step (`KVCache`-accelerated)
+    and stops per problem as soon as `pred_flag == FLAG_FINISHED` or `L` steps have been
+    emitted (`experiments/successor/spec/variants/cls.md` §3–§4), matching `greedy_generate_cls`
+    and preventing unreached post-halt steps from scoring in `step_accuracy`.
     """
     if num_problems < 1:
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")
@@ -246,25 +252,24 @@ def evaluate_cls(
 
     targets_per_problem: list[list[tuple[int, int]]] = []
     prefixes: list[Example] = []
-    problems_ax: list[tuple[tuple[int, ...], tuple[int, ...]]] = []
+    problems_meta: list[tuple[tuple[int, ...], tuple[int, ...], int]] = []
     max_steps_all: list[int] = []
     for item in items:
         target_steps = _validate_cls_item(item)
         n_steps = len(target_steps)
         prefix_len = len(item.example) - n_steps + 1
         prefix = _slice_prefix_example(item.example, prefix_len)
+        alphabet, x, parsed_offset = parse_prompt_prefix(prefix.input_ids)
+        offset = resolve_problem_offset(alphabet, x, target_steps[0][0], parsed_offset)
         targets_per_problem.append(target_steps)
         prefixes.append(prefix)
-        problems_ax.append(parse_prompt_prefix(prefix.input_ids))
+        problems_meta.append((alphabet, x, offset))
         max_steps_all.append(n_steps)
 
     model.eval()
-    em_count = 0
-    total_steps = 0
-    step_ok_count = 0
-    halt_ok_count = 0
-    wrap_steps = 0
-    wrap_ok_count = 0
+    overall = MetricAccumulator()
+    by_size: dict[int, MetricAccumulator] = {}
+    by_offset: dict[int, MetricAccumulator] = {}
 
     with amp_ctx:
         for start in range(0, num_problems, batch_size):
@@ -275,37 +280,67 @@ def evaluate_cls(
                 device=device,
             )
             targets_chunk = targets_per_problem[start : start + batch_size]
-            ax_chunk = problems_ax[start : start + batch_size]
+            meta_chunk = problems_meta[start : start + batch_size]
 
-            for emitted_steps, target_steps, (alphabet, x) in zip(
-                emitted_chunk, targets_chunk, ax_chunk, strict=True
+            for emitted_steps, target_steps, (alphabet, x, offset) in zip(
+                emitted_chunk, targets_chunk, meta_chunk, strict=True
             ):
                 n_steps = len(target_steps)
-                total_steps += n_steps
-                last_sym = alphabet[-1]
+                base = len(alphabet)
+                rank_by_symbol = {sym: idx for idx, sym in enumerate(alphabet)}
+                step_ok = 0
+                wrap_steps = 0
+                wrap_ok = 0
                 for k in range(n_steps):
-                    is_wrap = x[k] == last_sym
+                    is_wrap = rank_by_symbol[x[k]] + offset >= base
                     if is_wrap:
                         wrap_steps += 1
                     if (
                         k < len(emitted_steps)
                         and emitted_steps[k][0] == target_steps[k][0]
                     ):
-                        step_ok_count += 1
+                        step_ok += 1
                         if is_wrap:
-                            wrap_ok_count += 1
+                            wrap_ok += 1
 
                 halt_ok = (len(emitted_steps) == n_steps) and all(
                     emitted_steps[k][1] == target_steps[k][1] for k in range(n_steps)
                 )
-                if halt_ok:
-                    halt_ok_count += 1
-                if emitted_steps == target_steps:
-                    em_count += 1
+                exact_match = emitted_steps == target_steps
+                overall.record(
+                    exact_match=exact_match,
+                    n_steps=n_steps,
+                    step_ok=step_ok,
+                    halt_ok=halt_ok,
+                    wrap_steps=wrap_steps,
+                    wrap_ok=wrap_ok,
+                )
+                if per_alphabet_size_metrics is not None:
+                    by_size.setdefault(base, MetricAccumulator()).record(
+                        exact_match=exact_match,
+                        n_steps=n_steps,
+                        step_ok=step_ok,
+                        halt_ok=halt_ok,
+                        wrap_steps=wrap_steps,
+                        wrap_ok=wrap_ok,
+                    )
+                if per_offset_metrics is not None:
+                    by_offset.setdefault(offset, MetricAccumulator()).record(
+                        exact_match=exact_match,
+                        n_steps=n_steps,
+                        step_ok=step_ok,
+                        halt_ok=halt_ok,
+                        wrap_steps=wrap_steps,
+                        wrap_ok=wrap_ok,
+                    )
 
-    return EvalMetrics(
-        exact_match=em_count / num_problems,
-        step_accuracy=step_ok_count / total_steps,
-        halt_accuracy=halt_ok_count / num_problems,
-        wrap_around_accuracy=(wrap_ok_count / wrap_steps if wrap_steps > 0 else None),
-    )
+    if per_alphabet_size_metrics is not None:
+        per_alphabet_size_metrics.clear()
+        for size, acc in by_size.items():
+            per_alphabet_size_metrics[size] = acc.to_metrics()
+    if per_offset_metrics is not None:
+        per_offset_metrics.clear()
+        for off, acc in by_offset.items():
+            per_offset_metrics[off] = acc.to_metrics()
+
+    return overall.to_metrics()

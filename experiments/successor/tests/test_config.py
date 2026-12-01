@@ -361,6 +361,31 @@ def test_variable_alphabet_sizes_offsets_and_ood_validation():
             eval_ood_offsets="5",
         )
 
+    # eval_splits() builds id only by default, and adds OOD splits when configured.
+    default_splits = SuccessorConfig(eval_seed=777).eval_splits()
+    assert [s.name for s in default_splits] == ["id"]
+    assert default_splits[0].seed == 777
+    assert default_splits[0].slice_by is None
+
+    ood_cfg = SuccessorConfig(
+        alphabet_sizes="5,6",
+        offsets="1,2",
+        include_offset=True,
+        eval_seed=777,
+        eval_ood_alphabet_sizes="4,8",
+        eval_ood_offsets="3,4",
+    )
+    ood_splits = ood_cfg.eval_splits()
+    assert [s.name for s in ood_splits] == ["id", "ood_alphabet_size", "ood_offset"]
+    assert ood_splits[1].alphabet_sizes == (4, 8)
+    assert ood_splits[1].offsets == (1, 2)
+    assert ood_splits[1].slice_by == "alphabet_size"
+    assert ood_splits[1].seed == "777:eval:ood_alphabet_size"
+    assert ood_splits[2].alphabet_sizes == (5, 6)
+    assert ood_splits[2].offsets == (3, 4)
+    assert ood_splits[2].slice_by == "offset"
+    assert ood_splits[2].seed == "777:eval:ood_offset"
+
 
 def test_config_import_does_not_load_torch():
     # Runs in a fresh interpreter: in this pytest process other tests have

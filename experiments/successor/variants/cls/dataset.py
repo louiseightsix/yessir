@@ -51,7 +51,7 @@ class SuccessorClsDataset:
         resample_alphabet: bool = True,
         supervision: ClsSupervision = ClsSupervision.SINGLE_PASS,
         embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
-        seed: int = 42,
+        seed: int | str = 42,
     ) -> None:
         if alphabet_sizes is not None:
             if alphabet_size != 4:
@@ -91,7 +91,10 @@ class SuccessorClsDataset:
     def __iter__(self) -> Iterator[LabelledExample]:
         """Yield `LabelledExample`s deterministically from `self._seed`."""
         # Offset from `self._seed` so `step_rng` does not share initial PRNG state with `iter_problems`.
-        step_rng = random.Random(self._seed + 1)
+        step_seed: int | str = (
+            self._seed + 1 if isinstance(self._seed, int) else f"{self._seed}:step"
+        )
+        step_rng = random.Random(step_seed)
         for problem in iter_problems(
             alphabet_sizes=self._alphabet_sizes,
             offsets=self._offsets,

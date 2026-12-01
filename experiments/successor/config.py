@@ -3,6 +3,7 @@
 import math
 from dataclasses import dataclass, field
 from enum import StrEnum, unique
+from typing import Literal
 
 from experiments.successor.inputs import (
     EmbeddingMode,
@@ -38,6 +39,18 @@ class ClsSupervision(StrEnum):
         "single_pass"  # 1 per-position example supervising all L query positions
     )
     RANDOM_STEP = "random_step"  # 1 randomly sampled single-step example k per problem
+
+
+@dataclass(frozen=True, kw_only=True)
+class EvalSplit:
+    """One named evaluation distribution for `successor` (`experiments/successor/spec/task.md` §3)."""
+
+    name: str
+    prefix: str
+    alphabet_sizes: tuple[int, ...]
+    offsets: OffsetSpec
+    seed: int | str
+    slice_by: Literal["alphabet_size", "offset"] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -366,6 +379,45 @@ class SuccessorConfig(ExperimentConfig):
         if self.eval_ood_offsets is None:
             return ()
         return parse_offsets_csv(self.eval_ood_offsets, field_name="eval_ood_offsets")
+
+    def eval_splits(self) -> tuple[EvalSplit, ...]:
+        """Build the ordered sequence of evaluation splits (`id` first, followed by enabled OOD splits)."""
+        train_sizes = self.training_alphabet_sizes
+        train_offsets = self.parsed_offsets
+        splits: list[EvalSplit] = [
+            EvalSplit(
+                name="id",
+                prefix="",
+                alphabet_sizes=train_sizes,
+                offsets=train_offsets,
+                seed=self.eval_seed,
+            )
+        ]
+        ood_sizes = self.parsed_eval_ood_alphabet_sizes
+        if ood_sizes:
+            splits.append(
+                EvalSplit(
+                    name="ood_alphabet_size",
+                    prefix="ood_alphabet_size_",
+                    alphabet_sizes=ood_sizes,
+                    offsets=train_offsets,
+                    seed=f"{self.eval_seed}:eval:ood_alphabet_size",
+                    slice_by="alphabet_size",
+                )
+            )
+        ood_offsets = self.parsed_eval_ood_offsets
+        if ood_offsets:
+            splits.append(
+                EvalSplit(
+                    name="ood_offset",
+                    prefix="ood_offset_",
+                    alphabet_sizes=train_sizes,
+                    offsets=ood_offsets,
+                    seed=f"{self.eval_seed}:eval:ood_offset",
+                    slice_by="offset",
+                )
+            )
+        return tuple(splits)
 
     @property
     def use_token_type(self) -> bool:

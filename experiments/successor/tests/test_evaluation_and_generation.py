@@ -609,6 +609,242 @@ def test_greedy_generate_ar_and_cls_support_in_context_offset():
     ]
 
 
+def test_parse_prompt_prefix_and_resolve_problem_offset():
+    from experiments.successor.evaluation import (
+        parse_prompt_prefix,
+        resolve_problem_offset,
+    )
+
+    ex_plain = build_example(b"0123", b"130")
+    assert parse_prompt_prefix(ex_plain.input_ids) == (
+        tuple(b"0123"),
+        tuple(b"130"),
+        None,
+    )
+    assert resolve_problem_offset(b"0123", b"130", ord("3"), None) == 2
+
+    ex_ctx = build_example(b"01234", b"134", offset=2)
+    assert parse_prompt_prefix(ex_ctx.input_ids) == (
+        tuple(b"01234"),
+        tuple(b"134"),
+        2,
+    )
+    assert resolve_problem_offset(b"01234", b"134", ord("3"), 2) == 2
+
+    with pytest.raises(ValueError, match="disagrees with target offset"):
+        resolve_problem_offset(b"01234", b"134", ord("2"), 2)
+    with pytest.raises(ValueError, match="single offset symbol"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="not found in prompt alphabet"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("9"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+
+
+def test_evaluate_general_offset_wrap_around_and_diagnostic_slices():
+    from experiments.successor.evaluation import EvalMetrics, parse_prompt_prefix
+    from experiments.successor.variants.ar.inputs import build_ar_labelled_example
+    from experiments.successor.variants.cls.inputs import build_cls_labelled_example
+
+    # 3 problems spanning B in {4, 5} and offset in {0, 2}:
+    # - p0: B=5, offset=2, x='134' -> wraps on '3' (rank 3) and '4' (rank 4); script 1 of 2 wraps right
+    # - p1: B=5, offset=0, x='134' -> 0 wrap steps (wrap_around_accuracy is None for offset 0)
+    # - p2: B=4, offset=2, x='023' -> wraps on '2' and '3'; script all steps right
+    p0_args = (b"01234", b"134", 2)
+    p1_args = (b"01234", b"134", 0)
+    p2_args = (b"0123", b"023", 2)
+
+    ar_items = [
+        build_ar_labelled_example(a, x, offset=n, include_offset=True)
+        for a, x, n in (p0_args, p1_args, p2_args)
+    ]
+    cls_items = [
+        build_cls_labelled_example(a, x, offset=n, include_offset=True)
+        for a, x, n in (p0_args, p1_args, p2_args)
+    ]
+
+    # Scripted predictions keyed by (alphabet, x, offset):
+    # p0 gets k=0 ('3') right, k=1 ('0', wrap) wrong -> '4', k=2 ('1', wrap) right -> 1/2 wraps
+    ar_preds: dict[tuple[tuple[int, ...], tuple[int, ...], int], list[int]] = {
+        (tuple(b"01234"), tuple(b"134"), 2): [
+            ord("3"),
+            ord("4"),
+            ord("1"),
+            int(SpecialToken.EOS),
+        ],
+        (tuple(b"01234"), tuple(b"134"), 0): [
+            ord("1"),
+            ord("3"),
+            ord("4"),
+            int(SpecialToken.EOS),
+        ],
+        (tuple(b"0123"), tuple(b"023"), 2): [
+            ord("2"),
+            ord("0"),
+            ord("1"),
+            int(SpecialToken.EOS),
+        ],
+    }
+
+    def _split_seq(
+        seq: Sequence[int],
+    ) -> tuple[tuple[int, ...], tuple[int, ...], int, int]:
+        seps = [i for i, tok in enumerate(seq) if tok == SpecialToken.SEP]
+        alphabet, x, off = parse_prompt_prefix(seq[: seps[2] + 1])
+        assert off is not None
+        return alphabet, x, off, len(seq) - (seps[2] + 1)
+
+    class _OffsetArModel:
+        device = torch.device("cpu")
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz, seq_len = input_ids.shape
+            logits = torch.zeros(b_sz, seq_len, VOCAB_SIZE)
+            for b in range(b_sz):
+                n_len = int(lengths[b].item())
+                alphabet, x, off, step = _split_seq(input_ids[b, :n_len].tolist())
+                logits[b, n_len - 1, ar_preds[(alphabet, x, off)][step]] = 10.0
+            return logits
+
+    class _OffsetClsModel:
+        device = torch.device("cpu")
+
+        def eval(self):
+            return self
+
+        def __call__(
+            self, input_ids, lengths=None, token_type_ids=None, position_ids=None
+        ):
+            assert lengths is not None
+            b_sz = input_ids.size(0)
+            logits_o = torch.zeros(b_sz, VOCAB_SIZE)
+            logits_f = torch.zeros(b_sz, VOCAB_SIZE)
+            for b in range(b_sz):
+                n_len = int(lengths[b].item())
+                alphabet, x, off, step = _split_seq(input_ids[b, :n_len].tolist())
+                tok = ar_preds[(alphabet, x, off)][step]
+                flag = (
+                    int(SpecialToken.FLAG_FINISHED)
+                    if step == len(x) - 1
+                    else int(SpecialToken.FLAG_CONTINUE)
+                )
+                logits_o[b, tok] = 10.0
+                logits_f[b, flag] = 10.0
+            return logits_o, logits_f
+
+    for eval_fn, model, items in (
+        (evaluate_ar, _OffsetArModel(), ar_items),
+        (evaluate_cls, _OffsetClsModel(), cls_items),
+    ):
+        by_size: dict[int, EvalMetrics] = {}
+        by_offset: dict[int, EvalMetrics] = {}
+        m = eval_fn(
+            model,  # ty: ignore[invalid-argument-type]
+            items,
+            num_problems=3,
+            batch_size=2,
+            per_alphabet_size_metrics=by_size,
+            per_offset_metrics=by_offset,
+        )
+        assert m.exact_match == pytest.approx(2 / 3)
+        assert m.step_accuracy == pytest.approx(8 / 9)
+        assert m.halt_accuracy == pytest.approx(1.0)
+        assert m.wrap_around_accuracy == pytest.approx(3 / 4)
+
+        assert set(by_size.keys()) == {4, 5}
+        assert by_size[4].exact_match == pytest.approx(1.0)
+        assert by_size[4].wrap_around_accuracy == pytest.approx(1.0)
+        assert by_size[5].exact_match == pytest.approx(0.5)
+        assert by_size[5].wrap_around_accuracy == pytest.approx(0.5)
+
+        assert set(by_offset.keys()) == {0, 2}
+        assert by_offset[0].exact_match == pytest.approx(1.0)
+        assert by_offset[0].wrap_around_accuracy is None
+        assert by_offset[2].exact_match == pytest.approx(0.5)
+        assert by_offset[2].wrap_around_accuracy == pytest.approx(3 / 4)
+
+    # Also verify real Transformer KV-cached rollout with mixed B + include_offset=True
+    # matches uncached greedy_generate_* and is batch-size invariant.
+    seed_everything(0)
+    ar_tf = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=24,
+    )
+    mixed_ar = list(
+        itertools.islice(
+            SuccessorArDataset(
+                alphabet_sizes=(3, 6),
+                offsets="nonzero",
+                include_offset=True,
+                x_length=3,
+                seed=19,
+            ),
+            4,
+        )
+    )
+    assert evaluate_ar(ar_tf, mixed_ar, num_problems=4, batch_size=1) == evaluate_ar(
+        ar_tf, mixed_ar, num_problems=4, batch_size=4
+    )
+
+    cls_tf = Transformer(
+        head_type=HeadType.PARALLEL_CLASSIFICATION,
+        num_classes=(VOCAB_SIZE, VOCAB_SIZE),
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=True,
+        d_position=8,
+        d_scratch=0,
+    )
+    mixed_cls = list(
+        itertools.islice(
+            SuccessorClsDataset(
+                alphabet_sizes=(3, 6),
+                offsets="nonzero",
+                include_offset=True,
+                x_length=3,
+                seed=19,
+            ),
+            4,
+        )
+    )
+    assert evaluate_cls(
+        cls_tf, mixed_cls, num_problems=4, batch_size=1
+    ) == evaluate_cls(cls_tf, mixed_cls, num_problems=4, batch_size=4)
+
+
 def test_evaluate_ar_metrics_and_validation():
     seed_everything(0)
     model = Transformer(

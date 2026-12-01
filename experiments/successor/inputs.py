@@ -321,7 +321,7 @@ def iter_problems(
     offsets: Sequence[int] | Literal["all", "nonzero"] = (1,),
     x_length: int,
     symbol_pool: tuple[int, ...],
-    seed: int,
+    seed: int | str,
     resample_alphabet: bool = True,
 ) -> Iterator[SuccessorProblem]:
     """Yield an infinite deterministic stream of `SuccessorProblem(alphabet, x, offset)` instances.
