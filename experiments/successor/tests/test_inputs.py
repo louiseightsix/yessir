@@ -1,14 +1,23 @@
 """Tests for `successor` shared model input construction (`inputs.py`)."""
 
+import itertools
+
 import pytest
 
 from experiments.successor.inputs import (
     EmbeddingMode,
+    SuccessorProblem,
     TokenType,
     build_example,
+    iter_problems,
+    parse_alphabet_sizes_csv,
+    parse_offsets_csv,
+    parse_offsets_spec,
+    resolve_offsets_for_alphabet_size,
 )
 from experiments.successor.variants.ar.inputs import build_ar_labelled_example
 from experiments.successor.variants.cls.inputs import build_cls_labelled_example
+from yessir.alphabet import SymbolSet
 from yessir.dataset import IGNORE_INDEX
 from yessir.special_tokens import SpecialToken
 from yessir.vocab import TOKEN_TYPE_RANGE
@@ -169,3 +178,168 @@ def test_build_cls_labelled_example_layout():
         prefix_len - 1
     )
     assert labelled.labels[prefix_len - 1 :] == expected_steps
+
+
+def test_build_example_with_in_context_offset_layout():
+    """Verify Example 3 layout (`alphabet = '01234'`, `offset = 2`, `x = '134'`, `output = '30'`)."""
+    alphabet = b"01234"
+    x = b"134"
+
+    ex0 = build_example(alphabet, x, offset=2)
+    assert ex0.input_ids == (
+        SpecialToken.BOS,
+        ord("0"),
+        ord("1"),
+        ord("2"),
+        ord("3"),
+        ord("4"),
+        SpecialToken.SEP,
+        ord("2"),
+        SpecialToken.SEP,
+        ord("1"),
+        ord("3"),
+        ord("4"),
+        SpecialToken.SEP,
+    )
+    assert ex0.token_type_ids == (
+        TokenType.SPECIAL,
+        TokenType.ALPHABET,
+        TokenType.ALPHABET,
+        TokenType.ALPHABET,
+        TokenType.ALPHABET,
+        TokenType.ALPHABET,
+        TokenType.SPECIAL,
+        TokenType.OFFSET,
+        TokenType.SPECIAL,
+        TokenType.INPUT,
+        TokenType.INPUT,
+        TokenType.INPUT,
+        TokenType.SPECIAL,
+    )
+    assert ex0.position_ids == (0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 1, 2, 0)
+    assert len(ex0) == len(alphabet) + len(x) + 5
+
+    ex2 = build_example(alphabet, x, output=b"30", offset=2)
+    assert ex2.input_ids == ex0.input_ids + (ord("3"), ord("0"))
+    assert ex2.token_type_ids == ex0.token_type_ids + (
+        TokenType.OUTPUT,
+        TokenType.OUTPUT,
+    )
+    assert ex2.position_ids == ex0.position_ids + (1, 2)
+
+    ex_nope = build_example(
+        alphabet, x, output=b"30", offset=2, embedding_mode=EmbeddingMode.NOPE
+    )
+    assert ex_nope.input_ids == ex2.input_ids
+    assert ex_nope.token_type_ids is None
+    assert ex_nope.position_ids is None
+
+
+@pytest.mark.parametrize("bad_offset", [-1, 4, True, False])
+def test_build_example_rejects_invalid_offset(bad_offset):
+    with pytest.raises(ValueError, match="offset must be an int in 0..3"):
+        build_example(b"0123", b"130", offset=bad_offset)
+
+
+def test_parse_alphabet_sizes_and_offsets_helpers():
+    assert parse_alphabet_sizes_csv("5, 6, 8, 10", field_name="alphabet_sizes") == (
+        5,
+        6,
+        8,
+        10,
+    )
+    with pytest.raises(ValueError, match="at least 1 alphabet size"):
+        parse_alphabet_sizes_csv(" , ", field_name="alphabet_sizes")
+    with pytest.raises(ValueError, match="must be >= 2"):
+        parse_alphabet_sizes_csv("1,4", field_name="alphabet_sizes")
+    with pytest.raises(ValueError, match="duplicates"):
+        parse_alphabet_sizes_csv("4,4", field_name="alphabet_sizes")
+
+    assert parse_offsets_csv("0, 2, 5", field_name="offsets") == (0, 2, 5)
+    assert parse_offsets_spec("all") == "all"
+    assert parse_offsets_spec(" nonzero ") == "nonzero"
+    assert parse_offsets_spec("1,2,4") == (1, 2, 4)
+
+    with pytest.raises(ValueError, match="must be >= 0"):
+        parse_offsets_csv("-1,2", field_name="offsets")
+    with pytest.raises(ValueError, match="duplicates"):
+        parse_offsets_csv("1,1", field_name="offsets")
+
+    assert resolve_offsets_for_alphabet_size("all", 4) == (0, 1, 2, 3)
+    assert resolve_offsets_for_alphabet_size("nonzero", 4) == (1, 2, 3)
+    assert resolve_offsets_for_alphabet_size((0, 2), 4) == (0, 2)
+    with pytest.raises(ValueError, match="out of range 0..3"):
+        resolve_offsets_for_alphabet_size((4,), 4)
+    with pytest.raises(ValueError, match="unknown offsets shorthand"):
+        resolve_offsets_for_alphabet_size("invalid", 4)  # ty: ignore[invalid-argument-type]
+
+
+def test_iter_problems_multi_size_and_offsets():
+    pool = tuple(SymbolSet.ALL)
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_sizes=(3, 5, 7),
+                offsets="nonzero",
+                x_length=4,
+                symbol_pool=pool,
+                seed=123,
+            ),
+            60,
+        )
+    )
+    assert all(isinstance(p, SuccessorProblem) for p in problems)
+    assert {len(p.alphabet) for p in problems} == {3, 5, 7}
+    for p in problems:
+        assert len(p.x) == 4
+        assert set(p.x).issubset(p.alphabet)
+        assert 1 <= p.offset < len(p.alphabet)
+
+    # Shorthand "all" includes offset 0.
+    all_problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=4,
+                offsets="all",
+                x_length=2,
+                symbol_pool=pool,
+                seed=7,
+            ),
+            40,
+        )
+    )
+    assert {p.offset for p in all_problems} == {0, 1, 2, 3}
+
+    # resample_alphabet=False uses canonical prefix symbol_pool[:B] per size.
+    fixed_problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_sizes=(2, 4),
+                offsets=(1,),
+                x_length=2,
+                symbol_pool=tuple(SymbolSet.DECIMAL),
+                seed=11,
+                resample_alphabet=False,
+            ),
+            20,
+        )
+    )
+    for p in fixed_problems:
+        assert p.alphabet == tuple(SymbolSet.DECIMAL[: len(p.alphabet)])
+        assert p.offset == 1
+
+
+def test_iter_problems_eager_validation():
+    pool = tuple(SymbolSet.DECIMAL[:4])
+    with pytest.raises(ValueError, match="only one of"):
+        iter_problems(
+            alphabet_size=3, alphabet_sizes=(3,), x_length=2, symbol_pool=pool, seed=0
+        )
+    with pytest.raises(ValueError, match="one of alphabet_size or alphabet_sizes"):
+        iter_problems(x_length=2, symbol_pool=pool, seed=0)
+    with pytest.raises(ValueError, match="out of range 0..2"):
+        iter_problems(
+            alphabet_sizes=(3, 4), offsets=(1, 3), x_length=2, symbol_pool=pool, seed=0
+        )
+    with pytest.raises(ValueError, match="alphabet_size must be in 2..4"):
+        iter_problems(alphabet_sizes=(2, 5), x_length=2, symbol_pool=pool, seed=0)

@@ -57,7 +57,7 @@ class SuccessorClsDataset:
         """Yield `LabelledExample`s deterministically from `self._seed`."""
         # Offset from `self._seed` so `step_rng` does not share initial PRNG state with `iter_problems`.
         step_rng = random.Random(self._seed + 1)
-        for alphabet, x in iter_problems(
+        for problem in iter_problems(
             alphabet_size=self._alphabet_size,
             x_length=self._x_length,
             symbol_pool=self._symbol_pool,
@@ -66,15 +66,15 @@ class SuccessorClsDataset:
         ):
             if self._supervision == ClsSupervision.SINGLE_PASS:
                 yield build_cls_labelled_example(
-                    alphabet,
-                    x,
+                    problem.alphabet,
+                    problem.x,
                     embedding_mode=self._embedding_mode,
                 )
             else:
                 k = step_rng.randrange(self._x_length)
                 yield build_cls_step_labelled_example(
-                    alphabet,
-                    x,
+                    problem.alphabet,
+                    problem.x,
                     k,
                     embedding_mode=self._embedding_mode,
                 )

@@ -40,14 +40,14 @@ class SuccessorArDataset:
 
     def __iter__(self) -> Iterator[LabelledExample]:
         """Yield one per-position `LabelledExample` per problem from `self._seed`."""
-        for alphabet, x in iter_problems(
+        for problem in iter_problems(
             alphabet_size=self._alphabet_size,
             x_length=self._x_length,
             symbol_pool=self._symbol_pool,
             seed=self._seed,
             resample_alphabet=self._resample_alphabet,
         ):
-            yield build_ar_labelled_example(alphabet, x)
+            yield build_ar_labelled_example(problem.alphabet, problem.x)
 
 
 def _add_cli_args(parser: argparse.ArgumentParser) -> None:

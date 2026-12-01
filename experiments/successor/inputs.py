@@ -1,14 +1,18 @@
-"""Shared model input primitives (`TokenType`, `EmbeddingMode`, `validate_problem`, `sections_to_example`, `build_example`, `resolve_symbol_pool`, `iter_problems`, `add_common_dataset_args`) for `successor`."""
+"""Shared model input primitives (`TokenType`, `EmbeddingMode`, `SuccessorProblem`, `validate_problem`, `parse_alphabet_sizes_csv`, `parse_offsets_csv`, `parse_offsets_spec`, `resolve_offsets_for_alphabet_size`, `sections_to_example`, `build_example`, `resolve_symbol_pool`, `iter_problems`, `add_common_dataset_args`) for `successor`."""
 
 import argparse
 import random
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from enum import IntEnum, StrEnum, unique
+from typing import Literal
 
 from yessir.alphabet import SymbolSet, SymbolSetName, create_alphabet
 from yessir.example import Example
 from yessir.special_tokens import SpecialToken
 from yessir.vocab import TokenSequence
+
+OffsetSpec = tuple[int, ...] | Literal["all", "nonzero"]
 
 
 @unique
@@ -19,6 +23,16 @@ class TokenType(IntEnum):
     ALPHABET = 1  # Alphabet symbols (s_0 .. s_{B-1})
     INPUT = 2  # Input sequence symbols (x_0 .. x_{L-1})
     OUTPUT = 3  # Emitted output symbols (o_0 .. o_{k-1})
+    OFFSET = 4  # In-context offset symbol (s_n when include_offset=True)
+
+
+@dataclass(frozen=True)
+class SuccessorProblem:
+    """One sampled `successor` problem instance `(alphabet, x, offset)`."""
+
+    alphabet: tuple[int, ...]
+    x: tuple[int, ...]
+    offset: int = 1
 
 
 @unique
@@ -40,6 +54,112 @@ class EmbeddingMode(StrEnum):
         "token_type_nope"  # input_ids + token_type_ids (position_ids=None)
     )
     TOKEN_TYPE_PE = "token_type_pe"  # input_ids + token_type_ids + position_ids
+
+
+def parse_alphabet_sizes_csv(raw: str, *, field_name: str) -> tuple[int, ...]:
+    """Parse a comma-separated string like `'5,6,8,10'` into distinct alphabet sizes `>= 2`."""
+    if not isinstance(raw, str):
+        raise TypeError(f"{field_name} must be a str, got {type(raw).__name__}")
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"{field_name} must contain at least 1 alphabet size")
+
+    values: list[int] = []
+    for part in parts:
+        try:
+            size = int(part)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid integer {part!r} in {field_name}={raw!r}"
+            ) from exc
+        if size < 2:
+            raise ValueError(
+                f"each alphabet size in {field_name} must be >= 2, got {size} in {raw!r}"
+            )
+        values.append(size)
+
+    if len(set(values)) != len(values):
+        raise ValueError(f"{field_name} must not contain duplicates, got {raw!r}")
+    return tuple(values)
+
+
+def parse_offsets_csv(raw: str, *, field_name: str) -> tuple[int, ...]:
+    """Parse a comma-separated string like `'1,2,4,5'` into distinct non-negative offsets."""
+    if not isinstance(raw, str):
+        raise TypeError(f"{field_name} must be a str, got {type(raw).__name__}")
+    parts = [part.strip() for part in raw.split(",") if part.strip()]
+    if not parts:
+        raise ValueError(f"{field_name} must contain at least 1 offset")
+
+    values: list[int] = []
+    for part in parts:
+        try:
+            offset = int(part)
+        except ValueError as exc:
+            raise ValueError(
+                f"invalid integer {part!r} in {field_name}={raw!r}"
+            ) from exc
+        if offset < 0:
+            raise ValueError(
+                f"each offset in {field_name} must be >= 0, got {offset} in {raw!r}"
+            )
+        values.append(offset)
+
+    if len(set(values)) != len(values):
+        raise ValueError(f"{field_name} must not contain duplicates, got {raw!r}")
+    return tuple(values)
+
+
+def parse_offsets_spec(raw: str, *, field_name: str = "offsets") -> OffsetSpec:
+    """Parse `offsets` (`'all'`, `'nonzero'`, or comma-separated non-negative ints)."""
+    if not isinstance(raw, str):
+        raise TypeError(f"{field_name} must be a str, got {type(raw).__name__}")
+    stripped = raw.strip()
+    if stripped == "all":
+        return "all"
+    if stripped == "nonzero":
+        return "nonzero"
+    return parse_offsets_csv(raw, field_name=field_name)
+
+
+def resolve_offsets_for_alphabet_size(
+    offsets: Sequence[int] | Literal["all", "nonzero"],
+    alphabet_size: int,
+) -> tuple[int, ...]:
+    """Resolve an offset specification (`'all'`, `'nonzero'`, or explicit ints) for `alphabet_size`."""
+    if (
+        isinstance(alphabet_size, bool)
+        or not isinstance(alphabet_size, int)
+        or alphabet_size < 2
+    ):
+        raise ValueError(f"alphabet_size must be an int >= 2, got {alphabet_size!r}")
+
+    if isinstance(offsets, str):
+        if offsets == "all":
+            return tuple(range(alphabet_size))
+        if offsets == "nonzero":
+            return tuple(range(1, alphabet_size))
+        raise ValueError(
+            f"unknown offsets shorthand {offsets!r}; expected 'all', 'nonzero', or a sequence of ints"
+        )
+
+    resolved: list[int] = []
+    for offset in offsets:
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise TypeError(f"each offset must be an int, got {offset!r}")
+        if not (0 <= offset < alphabet_size):
+            raise ValueError(
+                f"offset {offset} out of range 0..{alphabet_size - 1} for alphabet_size={alphabet_size}"
+            )
+        resolved.append(offset)
+
+    if not resolved:
+        raise ValueError("offsets must contain at least 1 offset")
+    if len(set(resolved)) != len(resolved):
+        raise ValueError(
+            f"offsets must not contain duplicates, got {tuple(resolved)!r}"
+        )
+    return tuple(resolved)
 
 
 def validate_problem(
@@ -104,17 +224,24 @@ def build_example(
     x: TokenSequence,
     output: TokenSequence = (),
     *,
+    offset: int | None = None,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
 ) -> Example:
-    """Build the shared `successor` input `Example` for `(alphabet, x)` and `output`.
+    """Build the shared `successor` input `Example` for `(alphabet, x)`, optional `offset`, and `output`.
 
     Both `ar` and `cls` use the same sequence layout (`experiments/successor/spec/task.md` §2):
 
+    Default (`offset=None`, `include_offset=False`, `P = B + L + 3`):
         input_ids:       [BOS]  s_0 ... s_{B-1}  [SEP]  x_0 ... x_{L-1}  [SEP]  o_0 ... o_{k-1}
         token_type_ids:    0     1  ...    1       0     2  ...    2       0     3  ...    3
         position_ids:      0     0  ...  B - 1     0     0  ...  L - 1     0     1  ...    k
 
-    At `k == 0` (`output = ()`), the sequence ends at the second `[SEP]` (`position_id = 0`).
+    In-context offset (`offset=n`, `include_offset=True`, `P = B + L + 5`):
+        input_ids:       [BOS]  s_0 ... s_{B-1}  [SEP]  s_n  [SEP]  x_0 ... x_{L-1}  [SEP]  o_0 ... o_{k-1}
+        token_type_ids:    0     1  ...    1       0     4     0     2  ...    2       0     3  ...    3
+        position_ids:      0     0  ...  B - 1     0     0     0     0  ...  L - 1     0     1  ...    k
+
+    At `k == 0` (`output = ()`), the sequence ends at the final `[SEP]` (`position_id = 0`).
     At `k >= 1`, `o_{k-1}` is the final token (`position_id = k`).
     """
     alphabet_tokens, x_tokens = validate_problem(alphabet, x)
@@ -124,54 +251,126 @@ def build_example(
         ((SpecialToken.BOS,), TokenType.SPECIAL),
         (alphabet_tokens, TokenType.ALPHABET),
         ((SpecialToken.SEP,), TokenType.SPECIAL),
-        (x_tokens, TokenType.INPUT),
-        ((SpecialToken.SEP,), TokenType.SPECIAL),
-        (out_tokens, TokenType.OUTPUT),
     ]
+    if offset is not None:
+        base = len(alphabet_tokens)
+        if (
+            isinstance(offset, bool)
+            or not isinstance(offset, int)
+            or not (0 <= offset < base)
+        ):
+            raise ValueError(
+                f"offset must be an int in 0..{base - 1} for alphabet size {base}, got {offset!r}"
+            )
+        sections.append(((alphabet_tokens[offset],), TokenType.OFFSET))
+        sections.append(((SpecialToken.SEP,), TokenType.SPECIAL))
+
+    sections.extend(
+        [
+            (x_tokens, TokenType.INPUT),
+            ((SpecialToken.SEP,), TokenType.SPECIAL),
+            (out_tokens, TokenType.OUTPUT),
+        ]
+    )
     return sections_to_example(sections, embedding_mode)
 
 
 def resolve_symbol_pool(
-    alphabet_size: int,
+    alphabet_size: int | Sequence[int],
     x_length: int,
     symbols: TokenSequence = SymbolSet.ALL,
 ) -> tuple[int, ...]:
-    """Validate `(alphabet_size, x_length, symbols)` and return the symbol pool tuple."""
+    """Validate `(alphabet_size(s), x_length, symbols)` and return the symbol pool tuple."""
     symbol_pool = create_alphabet(symbols)
-    if not (2 <= alphabet_size <= len(symbol_pool)):
-        raise ValueError(
-            f"alphabet_size must be in 2..{len(symbol_pool)}, got {alphabet_size}"
+    pool_len = len(symbol_pool)
+    if isinstance(alphabet_size, int) and not isinstance(alphabet_size, bool):
+        if not (2 <= alphabet_size <= pool_len):
+            raise ValueError(
+                f"alphabet_size must be in 2..{pool_len}, got {alphabet_size}"
+            )
+    elif isinstance(alphabet_size, Sequence) and not isinstance(
+        alphabet_size, (str, bytes)
+    ):
+        if not alphabet_size:
+            raise ValueError("alphabet_sizes must contain at least 1 size")
+        seen: set[int] = set()
+        for size in alphabet_size:
+            if isinstance(size, bool) or not isinstance(size, int):
+                raise TypeError(f"each alphabet_size must be an int, got {size!r}")
+            if not (2 <= size <= pool_len):
+                raise ValueError(f"alphabet_size must be in 2..{pool_len}, got {size}")
+            if size in seen:
+                raise ValueError(
+                    f"alphabet_sizes must not contain duplicates, got {tuple(alphabet_size)!r}"
+                )
+            seen.add(size)
+    else:
+        raise TypeError(
+            f"alphabet_size must be an int or sequence of ints, got {alphabet_size!r}"
         )
-    if x_length < 1:
+
+    if isinstance(x_length, bool) or not isinstance(x_length, int) or x_length < 1:
         raise ValueError(f"x_length must be >= 1, got {x_length}")
     return symbol_pool
 
 
 def iter_problems(
     *,
-    alphabet_size: int,
+    alphabet_size: int | None = None,
+    alphabet_sizes: Sequence[int] | None = None,
+    offsets: Sequence[int] | Literal["all", "nonzero"] = (1,),
     x_length: int,
     symbol_pool: tuple[int, ...],
     seed: int,
     resample_alphabet: bool = True,
-) -> Iterator[tuple[tuple[int, ...], tuple[int, ...]]]:
-    """Yield an infinite deterministic stream of `(alphabet, x)` problem instances from `seed`.
+) -> Iterator[SuccessorProblem]:
+    """Yield an infinite deterministic stream of `SuccessorProblem(alphabet, x, offset)` instances.
 
-    When `resample_alphabet=True` (the default), each problem samples `alphabet_size`
-    distinct symbols without replacement in random order from `symbol_pool`. When
-    `resample_alphabet=False`, every problem uses the fixed canonical prefix
-    `symbol_pool[:alphabet_size]` in order (`experiments/successor/spec/task.md` §1).
+    Pass either `alphabet_size` (single fixed `B`) or `alphabet_sizes` (distinct sizes `B >= 2`).
+    Each problem samples `B` uniformly from the configured sizes, constructs an alphabet of
+    length `B` (sampled randomly without replacement when `resample_alphabet=True`, or the
+    fixed canonical prefix `symbol_pool[:B]` when `resample_alphabet=False`), samples `offset`
+    uniformly from the valid offsets for `B`, and draws `x` of length `x_length` uniformly from
+    `alphabet` (`experiments/successor/spec/task.md` §1).
     """
-    rng = random.Random(seed)
-    fixed_alphabet = create_alphabet(symbol_pool[:alphabet_size])
-    while True:
-        alphabet = (
-            create_alphabet(symbol_pool, sample_size=alphabet_size, rng=rng)
-            if resample_alphabet
-            else fixed_alphabet
-        )
-        x = tuple(rng.choice(alphabet) for _ in range(x_length))
-        yield alphabet, x
+    if alphabet_size is not None and alphabet_sizes is not None:
+        raise ValueError("specify only one of alphabet_size or alphabet_sizes")
+    if alphabet_size is None and alphabet_sizes is None:
+        raise ValueError("one of alphabet_size or alphabet_sizes must be provided")
+
+    sizes: tuple[int, ...]
+    if alphabet_sizes is not None:
+        validated_pool = resolve_symbol_pool(alphabet_sizes, x_length, symbol_pool)
+        sizes = tuple(alphabet_sizes)
+    else:
+        assert alphabet_size is not None
+        validated_pool = resolve_symbol_pool(alphabet_size, x_length, symbol_pool)
+        sizes = (alphabet_size,)
+
+    offsets_by_size = {
+        size: resolve_offsets_for_alphabet_size(offsets, size) for size in sizes
+    }
+    fixed_alphabets = {size: create_alphabet(validated_pool[:size]) for size in sizes}
+
+    def _stream() -> Iterator[SuccessorProblem]:
+        rng = random.Random(seed)
+        while True:
+            size = sizes[0] if len(sizes) == 1 else rng.choice(sizes)
+            alphabet = (
+                create_alphabet(validated_pool, sample_size=size, rng=rng)
+                if resample_alphabet
+                else fixed_alphabets[size]
+            )
+            valid_offsets = offsets_by_size[size]
+            offset = (
+                valid_offsets[0]
+                if len(valid_offsets) == 1
+                else rng.choice(valid_offsets)
+            )
+            x = tuple(rng.choice(alphabet) for _ in range(x_length))
+            yield SuccessorProblem(alphabet=alphabet, x=x, offset=offset)
+
+    return _stream()
 
 
 def add_common_dataset_args(
