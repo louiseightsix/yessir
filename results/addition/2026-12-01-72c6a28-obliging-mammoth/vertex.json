@@ -1,0 +1,19 @@
+{
+  "job_name": "projects/295887947850/locations/us-central1/customJobs/7697295879421558784",
+  "job_id": "7697295879421558784",
+  "display_name": "addition-2026-12-01-72c6a28-obliging-mammoth",
+  "project": "north-shore-software-ca",
+  "region": "us-central1",
+  "experiment": "addition",
+  "variant": "ar",
+  "run_name": "2026-12-01-72c6a28-obliging-mammoth",
+  "git_commit_sha": "72c6a28f1129887967916b48c5dd8d47a8dfc89d",
+  "repo_url": "https://github.com/louiseightsix/yessir.git",
+  "image_uri": "us-docker.pkg.dev/north-shore-software-ca/yessir-us/runner:latest",
+  "gcs_run_uri": "gs://yessir-results-us/results/addition/2026-12-01-72c6a28-obliging-mammoth",
+  "machine_type": "g2-standard-4",
+  "accelerator_type": "NVIDIA_L4",
+  "accelerator_count": 1,
+  "submitted_at": "2026-12-01T16:04:04.972592Z",
+  "scheduling": "standard"
+}

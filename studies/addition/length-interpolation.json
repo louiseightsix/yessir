@@ -1,12 +1,42 @@
 {
   "title": "Zero-shot length interpolation",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "exploratory",
   "question": "When trained on a gapped range of operand lengths, can a model generalise zero-shot to held-out interior lengths across variants and positional schemes?",
+  "headline_metric": "interp_len_exact_match",
   "notes": [
     "Use --exclude-min-length and --exclude-max-length (e.g. min_length = 1, max_length = 20 with an excluded band 9..12) to hold out an interior operand-length band during training and evaluate it on the interp_len split (where both L_a and L_b lie inside the gap).",
     "Because longer training problems above exclude_max_length already traverse every column index, position_id, and base-B address inside the held-out band, interior length gaps specifically isolate halting and operand-length interpolation rather than unseen column positions or addresses."
   ],
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-12-01-72c6a28-glorious-blowfish",
+      "label": "ar (nope, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-loved-lab",
+      "label": "cls (token_type_pe, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-rare-viper",
+      "label": "cls (token_type_nope, 200k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-honest-pony",
+      "label": "cls (nope, 200k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-secure-buzzard",
+      "label": "step_ar (token_type_pe, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-lasting-whale",
+      "label": "step_ar (token_type_nope, query tokens, 200k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-proven-dory",
+      "label": "addressed_ar (nope, 100k)"
+    }
+  ],
   "conclusion": null
 }

@@ -84,6 +84,38 @@
       "run_name": "2026-11-19-ff075f9-legal-kangaroo",
       "label": "ar (query tokens, wd=1.0)",
       "note": "Higher weight decay lifts peak base-3 EM to 75.5% at 20k (highest across all runs), though it still decays to 19.5% final."
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-obliging-mammoth",
+      "label": "ar (bases={2,10}, query tokens)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-prompt-grubworm",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-enabling-perch",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-boss-sheep",
+      "label": "cls (token_type_nope, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-perfect-flamingo",
+      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-liberal-robin",
+      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-select-sawfly",
+      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-pleased-gelding",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)"
     }
   ],
   "conclusion": null
