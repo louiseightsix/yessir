@@ -7,7 +7,8 @@
   "notes": [
     "Key levers to test: training base set size and density (e.g. {2, 10} vs. {2, 4, 8, 10} vs. denser sets), variant and embedding mode, sum_first vs. carry_first emission order, and weight decay.",
     "Watch for OOD overtraining decay: zero-shot base accuracy often peaks mid-training and drops as in-domain loss approaches zero, so evaluate across checkpoints rather than only at the final step.",
-    "Keep p_prior = 0.0 so OOD symbols stay trained. For addressed_ar and addressed_step_ar trained on bases = \"2,4,8,10\" with max_length = 20, ood_base3 introduces unseen 3-digit address combinations (s_2 at addr[1] on k = 15..17 and s_2 at addr[2] on k = 18..20, affecting ~43.75% of ood_base3 problems)."
+    "Keep p_prior = 0.0 so OOD symbols stay trained. For addressed_ar and addressed_step_ar trained on bases = \"2,4,8,10\" with max_length = 20, ood_base3 introduces unseen 3-digit address combinations (s_2 at addr[1] on k = 15..17 and s_2 at addr[2] on k = 18..20, affecting ~43.75% of ood_base3 problems).",
+    "Prototype lead (unreviewed, not directly apples-to-apples): top ood_base3 exact match was 80.7% final on SM-Seq-T4 (step_ar, 100k steps, 10k eval problems, 99.8% ID EM; runner-up 77.2% final on zero-preamble SM-SeqRev-T7 at 86.8% ID EM). Key diffs vs. live: learned 64-d role embeddings with per-query roles ([S]/[C]/[F]) instead of frozen 16-d token_type_ids (SPECIAL), and 100% triggered carry chains instead of 50/50 triggered/foil."
   ],
   "runs": [
     {
@@ -84,6 +85,38 @@
       "run_name": "2026-11-19-ff075f9-legal-kangaroo",
       "label": "ar (query tokens, wd=1.0)",
       "note": "Higher weight decay lifts peak base-3 EM to 75.5% at 20k (highest across all runs), though it still decays to 19.5% final."
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-obliging-mammoth",
+      "label": "ar (bases={2,10}, query tokens)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-prompt-grubworm",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-enabling-perch",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-boss-sheep",
+      "label": "cls (token_type_nope, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-perfect-flamingo",
+      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-liberal-robin",
+      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-select-sawfly",
+      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-pleased-gelding",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)"
     }
   ],
   "conclusion": null

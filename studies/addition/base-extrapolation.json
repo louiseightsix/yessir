@@ -8,7 +8,8 @@
     "Stricter than base interpolation: digit ranks and carry thresholds beyond max(train_bases) are never seen during training, testing whether the model learns a size-invariant rank and wrap-around algorithm.",
     "Key levers to test: training base set span and density, variant and embedding mode, sum_first vs. carry_first emission order, and weight decay; evaluate across checkpoints since OOD base accuracy can peak mid-training and decay with overtraining.",
     "Under token_type_pe, alphabet positions >= max(train_bases) are never paired with the alphabet token type during training, whereas nope and token_type_nope have no explicit position ceiling on the alphabet section.",
-    "Keep p_prior = 0.0 (p_prior = 1.0 leaves 230/240 symbol coordinates untrained) and include small bases (e.g. 2, 4) for multi-digit address exposure. When comparing include_alphabet = false against include_alphabet = true, set min_length >= max(eval_ood_bases) on both arms so base-dependent clamping (max(min_length, B)) does not skew operand lengths."
+    "Keep p_prior = 0.0 (p_prior = 1.0 leaves 230/240 symbol coordinates untrained) and include small bases (e.g. 2, 4) for multi-digit address exposure. When comparing include_alphabet = false against include_alphabet = true, set min_length >= max(eval_ood_bases) on both arms so base-dependent clamping (max(min_length, B)) does not skew operand lengths.",
+    "Prototype lead (unreviewed, not directly apples-to-apples): top ood_base12 exact match was 41.0% final / 49.0% peak (85k) on AR-T2 (bases = {2, 10}, 95k steps, 100% ID EM), and on {2, 4, 8, 10} peaked at 50.0% (70k, 19.2% final) on SM-SeqRev-T4 and 42.0% (75k, 21.4% final) on SM-Seq-T4. Key diffs vs. live: AR-T2 used dedicated section delimiters ([AXIOM], [A], [B], [START]) + [S]/[C] query tokens rather than shared [SEP]; Tier 4 used learned 64-d role embeddings with per-query roles; mid-run evals used N = 100 and carry chains were 100% triggered."
   ],
   "runs": [
     {
@@ -80,6 +81,38 @@
       "run_name": "2026-11-19-ff075f9-legal-kangaroo",
       "label": "ar (query tokens, wd=1.0)",
       "note": "In contrast to base-3 interpolation, wd=1.0 lowers peak base-12 EM (8.5% vs. 15.5%; 4.5% final)."
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-obliging-mammoth",
+      "label": "ar (bases={2,10}, query tokens)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-prompt-grubworm",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-enabling-perch",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-boss-sheep",
+      "label": "cls (token_type_nope, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-perfect-flamingo",
+      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-liberal-robin",
+      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-select-sawfly",
+      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)"
+    },
+    {
+      "run_name": "2026-12-01-72c6a28-pleased-gelding",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)"
     }
   ],
   "conclusion": null
