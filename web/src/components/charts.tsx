@@ -323,7 +323,7 @@ export interface EvalCheckpoint {
 }
 
 /** Number of `--c-series-N` slots in tokens.css. Extra splits are not drawn. */
-const SERIES_SLOTS = 8;
+const SERIES_SLOTS = 12;
 
 /** Names in first-seen order across a list of objects. */
 function unionKeys(objects: Array<Record<string, unknown> | undefined>): string[] {

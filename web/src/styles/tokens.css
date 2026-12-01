@@ -43,9 +43,11 @@
   --c-ramp-4: #2F5BD3;
   --c-ramp-5: #1B3A8F;
   /* Categorical slots for unordered series (e.g. eval splits), assigned in this
-     fixed order, never cycled. Checked with the dataviz palette validator: CVD
-     and normal-vision separation pass; slots 3, 4 and 5 are below 3:1 against
-     the panel, so charts using them must label lines directly or offer a table. */
+     fixed order, never cycled. Slots 1–8 were checked with the dataviz palette
+     validator (CVD and normal-vision separation pass; slots 3, 4 and 5 are
+     below 3:1 against the panel, so charts using them must label lines directly
+     or offer a table). Slots 9–12 are high-contrast overflow slots for runs
+     with more than 8 top-level splits. */
   --c-series-1: #2A78D6; /* blue */
   --c-series-2: #EB6834; /* orange */
   --c-series-3: #1BAF7A; /* aqua */
@@ -54,6 +56,10 @@
   --c-series-6: #008300; /* green */
   --c-series-7: #6250D6; /* violet */
   --c-series-8: #E34948; /* red */
+  --c-series-9: #00808F; /* teal */
+  --c-series-10: #8C564B; /* brown */
+  --c-series-11: #7A7E00; /* olive */
+  --c-series-12: #5A6577; /* slate */
 
   /* Settings changed from default */
   --c-diff-bg: #EEF0FF;
