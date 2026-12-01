@@ -94,8 +94,13 @@ def train_and_evaluate(
     dest = str(out_dir) if out_dir is not None else "no-save"
     interval = config.effective_eval_every
     eval_every_str = str(interval) if interval is not None else "final"
+    gap_str = (
+        f" (excl {config.exclude_min_length}..{config.exclude_max_length})"
+        if config.exclude_length_range is not None
+        else ""
+    )
     print(
-        f"{tag} Starting run: bases={config.bases}, L={config.min_length}..{config.max_length}, "
+        f"{tag} Starting run: bases={config.bases}, L={config.min_length}..{config.max_length}{gap_str}, "
         f"mode={config.embedding_mode_label}, layers={config.n_layers}, heads={config.n_heads}, "
         f"d_model={config.d_model}, max_steps={config.max_steps}, eval_every={eval_every_str}, "
         f"batch_size={config.batch_size}, accum={config.grad_accum_steps}, lr={config.lr}, "
@@ -203,6 +208,7 @@ def train_and_evaluate(
                 bases=split.bases,
                 min_length=split.min_length,
                 max_length=split.max_length,
+                exclude_length_range=split.exclude_length_range,
                 symbols=config.symbol_pool,
                 p_prior=split.p_prior,
                 permuted_canonical=split.permuted_canonical,

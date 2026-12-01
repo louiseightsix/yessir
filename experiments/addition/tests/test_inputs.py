@@ -19,6 +19,8 @@ from experiments.addition.inputs import (
     iter_problem_steps,
     iter_problems,
     make_example,
+    resolve_exclude_length_range,
+    sample_problem,
     validate_problem,
 )
 from experiments.addition.reference import reference_add
@@ -424,6 +426,158 @@ def test_iter_problems_eagerly_rejects_invalid_sampling_params():
         iter_problems(p_chain=1.5)
     with pytest.raises(ValueError, match="exceeds symbol_pool size"):
         iter_problems(bases=(5,), symbols=b"0123")
+    with pytest.raises(ValueError, match="exclude_length_range min .* must be <= max"):
+        iter_problems(min_length=1, max_length=10, exclude_length_range=(6, 5))
+    with pytest.raises(ValueError, match="No valid operand lengths remain"):
+        iter_problems(
+            bases=(10,),
+            min_length=1,
+            max_length=12,
+            exclude_length_range=(9, 12),
+            include_alphabet=False,
+        )
+    with pytest.raises(ValueError, match="No valid operand lengths remain"):
+        iter_problems(
+            bases=(4,),
+            min_length=3,
+            max_length=5,
+            exclude_length_range=(3, 5),
+        )
+    with pytest.raises(TypeError, match="exclude_min_length must be an int"):
+        iter_problems(min_length=1, max_length=10, exclude_length_range=(True, 5))
+
+
+def test_exclude_length_range_sampling_and_zero_preamble_no_leak():
+    """Excluding `[9, 12]` never draws `L_a` or `L_b` in `[9, 12]`—even with `include_alphabet=False`."""
+    gapped = list(
+        itertools.islice(
+            iter_problems(
+                bases=(2, 4, 8, 10),
+                min_length=1,
+                max_length=20,
+                exclude_length_range=(9, 12),
+                seed=77,
+            ),
+            400,
+        )
+    )
+    seen_lengths = {len(p.a) for p in gapped} | {len(p.b) for p in gapped}
+    assert seen_lengths.isdisjoint({9, 10, 11, 12})
+    assert any(1 <= length <= 8 for length in seen_lengths)
+    assert any(13 <= length <= 20 for length in seen_lengths)
+
+    # `interp_len` sampling draws BOTH `L_a` and `L_b` inside `[9, 12]`.
+    interp = list(
+        itertools.islice(
+            iter_problems(
+                bases=(2, 4, 8, 10),
+                min_length=9,
+                max_length=12,
+                exclude_length_range=None,
+                seed="999:eval:interp_len",
+            ),
+            200,
+        )
+    )
+    for prob in interp:
+        assert 9 <= len(prob.a) <= 12
+        assert 9 <= len(prob.b) <= 12
+
+    # Zero-preamble (`include_alphabet=False`) with `B=10` must clamp lower
+    # lengths without leaking into `[9, 12]` (so `B=10` draws strictly in `13..20`).
+    zero_gap = list(
+        itertools.islice(
+            iter_problems(
+                bases=(2, 4, 8, 10),
+                min_length=1,
+                max_length=20,
+                exclude_length_range=(9, 12),
+                include_alphabet=False,
+                seed=88,
+            ),
+            400,
+        )
+    )
+    for prob in zero_gap:
+        base = len(prob.alphabet)
+        assert not (9 <= len(prob.a) <= 12)
+        assert not (9 <= len(prob.b) <= 12)
+        assert len(prob.a) >= base
+        assert len(prob.b) >= base
+        if base == 10:
+            assert 13 <= len(prob.a) <= 20
+            assert 13 <= len(prob.b) <= 20
+
+    # `sample_problem` directly enforces `ex_min <= ex_max` and non-empty `valid_lengths`.
+    pool = create_alphabet(SymbolSet.ALL)
+    with pytest.raises(ValueError, match="exclude_length_range min .* must be <= max"):
+        sample_problem(
+            random.Random(0),
+            bases=(4,),
+            min_length=1,
+            max_length=10,
+            exclude_length_range=(7, 5),
+            symbol_pool=pool,
+        )
+    with pytest.raises(ValueError, match="No valid operand lengths remain"):
+        sample_problem(
+            random.Random(0),
+            bases=(10,),
+            min_length=1,
+            max_length=12,
+            exclude_length_range=(9, 12),
+            symbol_pool=pool,
+            include_alphabet=False,
+        )
+
+    # `exclude_length_range=None` preserves the exact bit-identical RNG stream.
+    rng_default = random.Random(314)
+    rng_explicit_none = random.Random(314)
+    for _ in range(30):
+        p_default = sample_problem(
+            rng_default,
+            bases=(2, 4, 8, 10),
+            min_length=1,
+            max_length=20,
+            symbol_pool=pool,
+        )
+        p_none = sample_problem(
+            rng_explicit_none,
+            bases=(2, 4, 8, 10),
+            min_length=1,
+            max_length=20,
+            exclude_length_range=None,
+            symbol_pool=pool,
+        )
+        assert p_default == p_none
+
+    # `iter_problem_steps` forwards `exclude_length_range`.
+    step_stream = list(
+        itertools.islice(
+            iter_problem_steps(
+                bases=(2, 4),
+                min_length=1,
+                max_length=8,
+                exclude_length_range=(4, 5),
+                seed=19,
+            ),
+            100,
+        )
+    )
+    for prob, _, _ in step_stream:
+        assert not (4 <= len(prob.a) <= 5)
+        assert not (4 <= len(prob.b) <= 5)
+
+
+def test_resolve_exclude_length_range():
+    assert resolve_exclude_length_range(None, None) is None
+    assert resolve_exclude_length_range(9, 12) == (9, 12)
+    with pytest.raises(ValueError, match="either both be set or both be None"):
+        resolve_exclude_length_range(9, None)
+    with pytest.raises(ValueError, match="either both be set or both be None"):
+        resolve_exclude_length_range(None, 12)
+    with pytest.raises(TypeError, match="exclude_min_length must be an int or None"):
+        resolve_exclude_length_range(True, 12)
 
 
 @pytest.mark.parametrize("bad_length", [1.5, "3", True])
@@ -442,6 +596,8 @@ def test_add_common_dataset_args_defaults_and_parsing():
     assert defaults.bases == [2, 4, 8, 10]
     assert defaults.min_length == 1
     assert defaults.max_length == 20
+    assert defaults.exclude_min_length is None
+    assert defaults.exclude_max_length is None
     assert defaults.p_prior == 0.0
     assert defaults.permuted_canonical is False
     assert defaults.p_chain == 0.25
@@ -453,6 +609,8 @@ def test_add_common_dataset_args_defaults_and_parsing():
             "--bases", "3", "12",
             "--min-length", "21",
             "--max-length", "40",
+            "--exclude-min-length", "25",
+            "--exclude-max-length", "30",
             "--p-prior", "0.5",
             "--permuted-canonical",
             "--p-chain", "0.0",
@@ -463,6 +621,8 @@ def test_add_common_dataset_args_defaults_and_parsing():
     assert args.bases == [3, 12]
     assert args.min_length == 21
     assert args.max_length == 40
+    assert args.exclude_min_length == 25
+    assert args.exclude_max_length == 30
     assert args.p_prior == 0.5
     assert args.permuted_canonical is True
     assert args.p_chain == 0.0

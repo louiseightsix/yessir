@@ -47,6 +47,9 @@ def test_default_configs_and_derived_properties():
     assert cfg.parsed_eval_ood_bases == (3, 12)
     assert cfg.min_length == 1
     assert cfg.max_length == 20
+    assert cfg.exclude_min_length is None
+    assert cfg.exclude_max_length is None
+    assert cfg.exclude_length_range is None
     assert cfg.symbol_set == SymbolSetName.ALL
     assert cfg.symbol_pool_size is None
     assert cfg.symbol_pool == bytes(SymbolSet.ALL)
@@ -365,6 +368,34 @@ def test_config_validation_rejections():
         AdditionConfig(min_length=0)
     with pytest.raises(ValueError, match="max_length .* must be >= min_length"):
         AdditionConfig(min_length=5, max_length=4)
+    with pytest.raises(ValueError, match="either both be set or both be None"):
+        AdditionConfig(min_length=1, max_length=20, exclude_min_length=9)
+    with pytest.raises(ValueError, match="either both be set or both be None"):
+        AdditionConfig(min_length=1, max_length=20, exclude_max_length=12)
+    with pytest.raises(ValueError, match="exclude_min_length must be an int or None"):
+        AdditionConfig(
+            min_length=1,
+            max_length=20,
+            exclude_min_length=True,
+            exclude_max_length=12,
+        )
+    with pytest.raises(
+        ValueError, match="exclude_min_length .* must be <= exclude_max_length"
+    ):
+        AdditionConfig(
+            min_length=1,
+            max_length=20,
+            exclude_min_length=13,
+            exclude_max_length=12,
+        )
+    for bad_ex_min, bad_ex_max in ((1, 5), (15, 20), (1, 20), (0, 5), (15, 21)):
+        with pytest.raises(ValueError, match="strict interior sub-range"):
+            AdditionConfig(
+                min_length=1,
+                max_length=20,
+                exclude_min_length=bad_ex_min,
+                exclude_max_length=bad_ex_max,
+            )
     with pytest.raises(ValueError, match="eval_extrap_max_length .* must be >"):
         AdditionConfig(max_length=20, eval_extrap_max_length=20)
     with pytest.raises(ValueError, match="p_prior must be in 0.0..1.0"):
@@ -453,6 +484,140 @@ def test_config_validation_rejections():
         AdditionAddressedArConfig(
             bases="2,10", max_length=8, eval_ood_bases=None, include_alphabet=False
         )
+    # Zero-preamble mode with an interior gap requires `exclude_max_length >= max(bases)`
+    # so `interp_len` can sample `L >= B` for every training base without leaving the gap.
+    with pytest.raises(
+        ValueError, match="include_alphabet=False requires exclude_max_length"
+    ):
+        AdditionAddressedStepArConfig(
+            bases="2,4,8,10",
+            min_length=1,
+            max_length=20,
+            exclude_min_length=5,
+            exclude_max_length=9,
+            eval_ood_bases=None,
+            include_alphabet=False,
+        )
+    with pytest.raises(
+        ValueError, match="include_alphabet=False requires exclude_max_length"
+    ):
+        AdditionAddressedArConfig(
+            bases="2,4,8,10",
+            min_length=1,
+            max_length=20,
+            exclude_min_length=5,
+            exclude_max_length=9,
+            eval_ood_bases=None,
+            include_alphabet=False,
+        )
+    # Valid zero-preamble interior-gap config (`exclude_max_length=12 >= max(bases)=10`,
+    # `max_length=20 >= max(eval_ood_bases)=12`).
+    valid_zero_gap = AdditionAddressedArConfig(
+        bases="2,4,8,10",
+        min_length=1,
+        max_length=20,
+        exclude_min_length=9,
+        exclude_max_length=12,
+        eval_ood_bases="3,12",
+        include_alphabet=False,
+    )
+    assert valid_zero_gap.exclude_length_range == (9, 12)
+
+
+def test_eval_splits_with_interior_length_gap():
+    cfg = AdditionConfig(
+        bases="2,4,8,10",
+        min_length=1,
+        max_length=20,
+        exclude_min_length=9,
+        exclude_max_length=12,
+        eval_ood_bases="3",
+        eval_extrap_max_length=40,
+        eval_permuted_canonical=True,
+        p_prior=0.25,
+        eval_p_chain=0.3,
+        seed=42,
+        eval_seed=999,
+    )
+    assert cfg.exclude_length_range == (9, 12)
+    assert (
+        "splits=[id,ood_base3,interp_len,extrap_len,permuted]" in cfg.derived_summary()
+    )
+
+    splits = cfg.eval_splits()
+    assert splits == (
+        EvalSplit(
+            name="id",
+            prefix="",
+            bases=(2, 4, 8, 10),
+            min_length=1,
+            max_length=20,
+            exclude_length_range=(9, 12),
+            p_prior=0.25,
+            permuted_canonical=False,
+            p_chain=0.3,
+            seed="999:eval:id",
+        ),
+        EvalSplit(
+            name="ood_base3",
+            prefix="ood_base3_",
+            bases=(3,),
+            min_length=1,
+            max_length=20,
+            exclude_length_range=(9, 12),
+            p_prior=0.0,
+            permuted_canonical=False,
+            p_chain=0.3,
+            seed="999:eval:ood_base3",
+        ),
+        EvalSplit(
+            name="interp_len",
+            prefix="interp_len_",
+            bases=(2, 4, 8, 10),
+            min_length=9,
+            max_length=12,
+            exclude_length_range=None,
+            p_prior=0.25,
+            permuted_canonical=False,
+            p_chain=0.3,
+            seed="999:eval:interp_len",
+        ),
+        EvalSplit(
+            name="extrap_len",
+            prefix="extrap_len_",
+            bases=(2, 4, 8, 10),
+            min_length=21,
+            max_length=40,
+            exclude_length_range=None,
+            p_prior=0.25,
+            permuted_canonical=False,
+            p_chain=0.3,
+            seed="999:eval:extrap_len",
+        ),
+        EvalSplit(
+            name="permuted",
+            prefix="permuted_",
+            bases=(4, 8, 10),
+            min_length=1,
+            max_length=20,
+            exclude_length_range=(9, 12),
+            p_prior=0.0,
+            permuted_canonical=True,
+            p_chain=0.3,
+            seed="999:eval:permuted",
+        ),
+    )
+
+    # Single-length interior gap (`exclude_min_length == exclude_max_length`) is valid.
+    single_gap = AdditionConfig(
+        min_length=1, max_length=5, exclude_min_length=3, exclude_max_length=3
+    )
+    interp = next(s for s in single_gap.eval_splits() if s.name == "interp_len")
+    assert (interp.min_length, interp.max_length, interp.exclude_length_range) == (
+        3,
+        3,
+        None,
+    )
 
 
 def test_json_round_trip():
@@ -460,6 +625,8 @@ def test_json_round_trip():
         bases="2, 5, 10",
         min_length=2,
         max_length=8,
+        exclude_min_length=4,
+        exclude_max_length=5,
         symbol_set=SymbolSetName.HEX,
         symbol_pool_size=12,
         p_prior=0.25,
