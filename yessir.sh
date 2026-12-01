@@ -28,6 +28,9 @@ fi
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
 export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-.venv-$OS}"
+export UV_VENV_RELOCATABLE="${UV_VENV_RELOCATABLE:-1}"
+# Ignore any active shell venv so uv uses UV_PROJECT_ENVIRONMENT without warning.
+unset VIRTUAL_ENV
 # In a Linux VM the checkout is usually a host mount, where uv can't hardlink from its cache.
 [ "$OS" = linux ] && export UV_LINK_MODE="${UV_LINK_MODE:-copy}"
 
