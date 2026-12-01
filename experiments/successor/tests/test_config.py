@@ -50,12 +50,14 @@ def test_default_config_is_valid():
     assert ar_cfg.log_every == 10
     assert ar_cfg.eval_every is None
     assert ar_cfg.effective_eval_every == 50
+    assert ar_cfg.num_eval_problems == 200
     assert (
         ar_cfg.derived_summary()
         == "d_model=512 (d_pos=0, d_scratch=256), symbol_pool_size=240, eval_every=50"
     )
 
     cls_cfg = SuccessorClsConfig()
+    assert cls_cfg.num_eval_problems == 200
     assert cls_cfg.embedding_mode == EmbeddingMode.TOKEN_TYPE_PE
     assert cls_cfg.use_token_type is True
     assert cls_cfg.fixed_d_model is True

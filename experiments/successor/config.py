@@ -142,7 +142,7 @@ class SuccessorConfig(ExperimentConfig):
         },
     )
     num_eval_problems: int = field(
-        default=100, metadata={"domain": "int >= 1", "step": 10}
+        default=200, metadata={"domain": "int >= 1", "step": 50}
     )
     eval_batch_size: int = field(default=64, metadata={"domain": "int >= 1", "step": 8})
     eval_seed: int = field(default=999, metadata={"domain": "int (!= seed)"})
