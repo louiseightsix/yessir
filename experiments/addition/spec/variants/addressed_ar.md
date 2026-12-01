@@ -23,6 +23,8 @@ For any non-negative column index `j >= 0` and ordered alphabet `alphabet = [s_0
 - `B = 10`: `20` (`s_2` in `10^1`) is seen during training only on overflow column `k = 20` (never on operand digits), while `30..40` introduce completely unseen MSDs `s_3, s_4`.
 - `B = 12` *(when included in `bases`)*: `24..40` introduce completely unseen `12^1` MSDs `s_2, s_3`.
 
+**Base-interpolation (`ood_base3`) address-slot coverage**: when trained on default `bases = "2,4,8,10"` with `max_length = 20`, training sees 3-digit addresses only in `B = 2` (using `{s_0, s_1}`) and `B = 4` (`16..20`, i.e. `(s_0, s_0, s_1) .. (s_0, s_1, s_1)`, where `addr[1]` takes only `{s_0, s_1}` and `addr[2]` takes only `s_1`). On `ood_base3` (`L = 1..20`), columns `k = 15..17` (`(s_0, s_2, s_1) .. (s_2, s_2, s_1)`) place `s_2` at `addr[1]` in a 3-digit address and columns `k = 18..20` (`(s_0, s_0, s_2) .. (s_2, s_0, s_2)`) place `s_2` at `addr[2]`—combinations never seen in `{2, 4, 8, 10}` training, affecting ~43.75% of `ood_base3` problems (`max(L_a, L_b) >= 16`).
+
 ### Variant parameters
 
 1. **`step_order: StepOrder`** (`StepOrder.SUM_FIRST` default, or `StepOrder.CARRY_FIRST`):

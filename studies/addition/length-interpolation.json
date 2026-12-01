@@ -4,7 +4,8 @@
   "kind": "exploratory",
   "question": "When trained on a gapped range of operand lengths, can a model generalise zero-shot to held-out interior lengths across variants and positional schemes?",
   "notes": [
-    "Requires adding a held-out interior length band to experiments/addition/ before running (current config only supports a contiguous min_length..max_length range)."
+    "Use --exclude-min-length and --exclude-max-length (e.g. min_length = 1, max_length = 20 with an excluded band 9..12) to hold out an interior operand-length band during training and evaluate it on the interp_len split (where both L_a and L_b lie inside the gap).",
+    "Because longer training problems above exclude_max_length already traverse every column index, position_id, and base-B address inside the held-out band, interior length gaps specifically isolate halting and operand-length interpolation rather than unseen column positions or addresses."
   ],
   "runs": [],
   "conclusion": null

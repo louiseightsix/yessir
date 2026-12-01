@@ -5,7 +5,7 @@
   "question": "On a task configuration where each variant and embedding mode converges, how do cls (token_type_pe, token_type_nope, nope) and ar compare in steps to convergence and wall-clock time?",
   "notes": [
     "Compare on optimiser steps (equal problems seen at fixed batch_size) and wall-clock time rather than tokens_seen: tokens_seen counts supervised labels rather than input tokens, so for input length L, cls (single_pass) logs 2 * L supervised targets across L supervised positions per problem (symbol + halt flag) vs. L + 1 in ar (symbols + [EOS]).",
-    "Hold d_model = 512 (fixed_d_model = true on cls), batch_size, and eval_every constant across runs so backbone FLOPs and periodic rollout overhead are matched."
+    "Hold d_model = 512 (fixed_d_model = true on cls), batch_size, and eval_every constant across runs, and use train_elapsed_sec (excluding periodic eval rollouts) for training-speed comparisons: evaluate_ar runs L + 1 forward passes per batch vs. L in evaluate_cls. Also note that cls has +262,656 head/norm parameters and sums its two heads (symbol + halt) vs. ar's averaged single-head [EOS] loss."
   ],
   "runs": [],
   "conclusion": null

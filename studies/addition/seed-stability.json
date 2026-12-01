@@ -5,7 +5,8 @@
   "question": "Across identical configurations, how much does the random seed affect the steps required to grok, final convergence, and zero-shot OOD base transfer?",
   "notes": [
     "Run multiple seeds on the same config and evaluate across checkpoints to separate seed variance in grokking onset from checkpoint-timing effects (such as mid-run OOD peaks followed by overtraining decay).",
-    "Prototype runs showed a surprisingly high likelihood of seed choice impacting steps to grok."
+    "Prototype runs showed a surprisingly high likelihood of seed choice impacting steps to grok.",
+    "Check peak vs. final OOD trajectories in eval.jsonl (study tables show final eval.json only), and avoid pairing p_prior = 1.0 with eval_ood_bases (which leaves 230/240 symbol coordinates untrained)."
   ],
   "runs": [],
   "conclusion": null

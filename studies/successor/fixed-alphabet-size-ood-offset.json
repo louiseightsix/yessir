@@ -6,7 +6,8 @@
   "notes": [
     "Use a sufficiently large fixed alphabet (e.g. B = 16 or 32) so enough training offsets exist to constrain modular addition while leaving distinct held-out offsets.",
     "Because shifts are cyclic mod B, alphabet rank n (0 .. B - 1) differs from cyclic shift distance min(n, B - n) (peaking at floor(B / 2)): n = B - 1 has the largest rank yet shifts by -1 (distance 1 backwards), whereas training on small forward and backward shifts makes n near B / 2 interpolation in rank yet extrapolation in cyclic distance.",
-    "Compare across cls embedding modes (token_type_pe, token_type_nope, nope) and ar via ood_offset_n{n} and wrap_around_accuracy."
+    "Compare across cls embedding modes (token_type_pe, token_type_nope, nope) and ar via ood_offset_n{n} and wrap_around_accuracy; the evaluator allocates num_eval_problems per OOD offset value (default 200), so raise num_eval_problems or x_length if small offsets (n = 1, 2) need more wrap-around steps.",
+    "Note is_wrap (rank(x_k) + n >= B) semantics: wrap_around_accuracy is null at n = 0 (identity), and at n = B - 1 (-1 shift) it fires on the (B - 1) / B interior positions rather than the s_0 -> s_{B-1} boundary wrap."
   ],
   "runs": [],
   "conclusion": null

@@ -4,7 +4,8 @@
   "kind": "ablation",
   "question": "How much does injecting synthetic carry chains during training (p_chain > 0 vs. p_chain = 0.0) speed up convergence and improve exact match on multi-column carry ripples?",
   "notes": [
-    "Uniform random digits in base B rarely produce long carry chains (~(1/B)^m), so compare p_chain = 0.0 against p_chain = 0.25 (and higher rates if helpful) while holding eval_p_chain fixed."
+    "Uniform random digits in base B rarely produce long carry chains (~(1/B)^m), so compare p_chain = 0.0 against p_chain = 0.25 (and higher rates if helpful) while holding eval_p_chain fixed. Synthetic carry-chain injection balances 50/50 triggered chains against un-triggered (B - 1) foil chains with uniform trigger-column operand pairs so models cannot exploit a local B - 1 => carry shortcut.",
+    "Enable --eval-carry-chain to add the dedicated carry_chain eval split (p_chain = 1.0, min_length >= 4) and inspect ripple_carry_accuracy alongside joint carry_accuracy."
   ],
   "runs": [],
   "conclusion": null

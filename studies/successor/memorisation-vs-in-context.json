@@ -6,7 +6,8 @@
   "notes": [
     "Without position_ids (token_type_nope, nope, ar) at L >= 3, even a fixed-order alphabet needs 2 layers because Layer 1 must infer positions from the causal mask before fetching x_k.",
     "Set symbol_pool_size = B when resample_alphabet = true so both conditions use the exact same B glyphs (leaving symbol_pool_size = null when B < len(symbol_set) samples from the full symbol set instead).",
-    "Use B >= n_heads (e.g. B = 10 on decimal or B = 16 on hex) and L >= 4, giving extra steps at the shallower failing depth: B = 2 is an order-insensitive swap, small B^L has heavy train/eval overlap, and when B + 1 <= n_heads on a B-symbol pool a 1-layer token_type_pe (or 2-layer NoPE) model can gather (x_k, s_0, ..., s_{B-1}) across heads and memorise all transitions in one MLP."
+    "On a B-symbol pool (decimal B = 10 or hex B = 16), a 1-layer token_type_pe (or 2-layer NoPE) transformer can still express exact permuted lookup using 2 heads and <= 992 SwiGLU units (encoding the entire permutation via distinct rank weights over orthonormal glyphs), so failure there reflects an optimisation or sample-complexity gap rather than a hard expressivity floor; add a symbol_set = all permuted arm (240-byte pool) for true capacity blocking.",
+    "Use x_length >= 7 for B = 10 or >= 6 for B = 16 (rather than L = 4, which leaves 62%–99.8% verbatim fixed-order train/eval overlap) and hold max_steps fixed across compared arms so cosine LR schedules remain comparable."
   ],
   "runs": [],
   "conclusion": null
