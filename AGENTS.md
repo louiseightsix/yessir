@@ -17,6 +17,7 @@ README.md                project intro for humans
 yessir.sh                runner: ./yessir.sh run | browser | test | check | fix | format | uv <args>
 pyproject.toml, uv.lock  one uv project; Python 3.12; package name "yessir"
 yessir/                  shared code: vocabulary, alphabets, model, training, CLI/TUI, artefacts
+yessir/spec/             specs for the shared inputs, model, and training stack
 experiments/successor/   minimal smoke-test and reference experiment
 experiments/addition/    the live addition experiment (see .agents/addition.md)
 results/                 results of live experiments, one directory per experiment
@@ -67,4 +68,4 @@ web/                     static web interface (Astro, pnpm) for browsing results
 - British English in docs, docstrings and comments (*generalisation*, *behaviour*).
 - Plain text and code formatting only in docs, specs, and comments—never LaTeX maths (`$...$`, `\mathcal`, etc.).
 - Follow standard AI research and transformer community naming conventions where they exist (e.g. `special_tokens`, `vocab_size`, `input_ids`, `position_ids`, `collate_fn`, `reference` / `oracle`). Avoid idiosyncratic home-brewed terms when an established research standard already exists, so the codebase is immediately recognisable and legible to researchers.
-- Specs live next to the experiment they describe (`experiments/<name>/spec/`). A prototype's spec is a record of what it tested, not a plan.
+- Specs live next to the code they describe (`yessir/spec/` for shared machinery, `experiments/<name>/spec/` for each experiment). A prototype's spec is a record of what it tested, not a plan.
