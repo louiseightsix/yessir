@@ -134,8 +134,17 @@ def test_dispatch_addition_cls_smoke_run_writes_headline_and_diagnostic_artefact
     assert [row["step"] for row in train_lines] == [1, 2, 4, 5]
     assert [row["tokens_seen"] for row in train_lines] == [12, 24, 48, 60]
     for row in train_lines:
+        assert isinstance(row["elapsed_sec"], float)
+        assert isinstance(row["train_elapsed_sec"], float)
+        assert 0.0 <= row["train_elapsed_sec"] <= row["elapsed_sec"]
         assert isinstance(row["loss"], float)
         assert isinstance(row["lr"], float)
+
+    eval_lines = [json.loads(line) for line in eval_jsonl_file.read_text().splitlines()]
+    assert len(eval_lines) == 1
+    assert isinstance(eval_lines[0]["elapsed_sec"], float)
+    assert isinstance(eval_lines[0]["train_elapsed_sec"], float)
+    assert 0.0 <= eval_lines[0]["train_elapsed_sec"] <= eval_lines[0]["elapsed_sec"]
 
     loaded_eval = json.loads(eval_file.read_text())
     assert list(loaded_eval.keys()) == expected_headline_keys
@@ -549,12 +558,17 @@ def test_addition_periodic_eval_every_records_eval_jsonl_without_perturbing_trai
     assert res_periodic == res_final
 
     # Training steps, losses, LRs, and cumulative `tokens_seen` must be identical regardless of mid-training evaluations.
+    periodic_train_rows = [
+        json.loads(line)
+        for line in (periodic_dir / "train.jsonl").read_text().splitlines()
+    ]
+    for row in periodic_train_rows:
+        assert isinstance(row["elapsed_sec"], float)
+        assert isinstance(row["train_elapsed_sec"], float)
+        assert 0.0 <= row["train_elapsed_sec"] <= row["elapsed_sec"]
     periodic_train = [
         (row["step"], row["loss"], row["lr"], row["tokens_seen"])
-        for row in (
-            json.loads(line)
-            for line in (periodic_dir / "train.jsonl").read_text().splitlines()
-        )
+        for row in periodic_train_rows
     ]
     final_train = [
         (row["step"], row["loss"], row["lr"], row["tokens_seen"])
@@ -587,6 +601,8 @@ def test_addition_periodic_eval_every_records_eval_jsonl_without_perturbing_trai
     ]
     for row in eval_rows:
         assert isinstance(row["elapsed_sec"], float)
+        assert isinstance(row["train_elapsed_sec"], float)
+        assert 0.0 <= row["train_elapsed_sec"] <= row["elapsed_sec"]
         for key in headline_keys:
             assert 0.0 <= row[key] <= 1.0
         assert {"id", "ood_base3", "extrap_len", "permuted"}.issubset(

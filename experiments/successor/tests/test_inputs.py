@@ -26,7 +26,7 @@ from experiments.successor.variants.cls.inputs import (
     build_cls_labelled_example,
     build_cls_step_labelled_example,
 )
-from yessir.alphabet import SymbolSet
+from yessir.alphabet import SymbolSet, create_alphabet
 from yessir.dataset import IGNORE_INDEX
 from yessir.special_tokens import SpecialToken
 from yessir.vocab import TOKEN_TYPE_RANGE
@@ -389,6 +389,59 @@ def test_iter_problems_multi_size_and_offsets():
     for p in fixed_problems:
         assert p.alphabet == tuple(SymbolSet.DECIMAL[: len(p.alphabet)])
         assert p.offset == 1
+
+
+def test_iter_problems_matches_create_alphabet_rng_sequence():
+    pool = tuple(SymbolSet.ALL)
+
+    # Single alphabet size: exact match with `create_alphabet(pool, sample_size=size, rng=rng)`.
+    seed = 2026
+    expected_rng = random.Random(seed)
+    single_problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=6,
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=pool,
+                seed=seed,
+                resample_alphabet=True,
+            ),
+            25,
+        )
+    )
+    for problem in single_problems:
+        expected_alphabet = create_alphabet(pool, sample_size=6, rng=expected_rng)
+        expected_x = tuple(expected_rng.choice(expected_alphabet) for _ in range(4))
+        assert problem.alphabet == expected_alphabet
+        assert problem.x == expected_x
+        assert problem.offset == 1
+
+    # Multi-size + nonzero offsets: exact match across size, alphabet, offset, and x draws.
+    multi_seed = "multi-seed-42"
+    sizes = (3, 5, 8)
+    expected_rng = random.Random(multi_seed)
+    multi_problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_sizes=sizes,
+                offsets="nonzero",
+                x_length=3,
+                symbol_pool=pool,
+                seed=multi_seed,
+                resample_alphabet=True,
+            ),
+            25,
+        )
+    )
+    for problem in multi_problems:
+        size = expected_rng.choice(sizes)
+        expected_alphabet = create_alphabet(pool, sample_size=size, rng=expected_rng)
+        expected_offset = expected_rng.choice(tuple(range(1, size)))
+        expected_x = tuple(expected_rng.choice(expected_alphabet) for _ in range(3))
+        assert problem.alphabet == expected_alphabet
+        assert problem.offset == expected_offset
+        assert problem.x == expected_x
 
 
 def test_iter_problems_eager_validation():

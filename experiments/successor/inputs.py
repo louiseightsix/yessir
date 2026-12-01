@@ -508,7 +508,7 @@ def iter_problems(
         while True:
             size = sizes[0] if len(sizes) == 1 else rng.choice(sizes)
             alphabet = (
-                create_alphabet(validated_pool, sample_size=size, rng=rng)
+                tuple(rng.sample(validated_pool, size))
                 if resample_alphabet
                 else fixed_alphabets[size]
             )

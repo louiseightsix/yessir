@@ -2,7 +2,9 @@
 
 import itertools
 import json
+import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -169,8 +171,9 @@ def train_and_evaluate(
             device=str(resolved_device),
             dtype=resolved_dtype_name,
         )
-        train_logger = MetricsLogger(out_dir / "train.jsonl")
-        eval_logger = MetricsLogger(out_dir / "eval.jsonl")
+        run_start = time.monotonic()
+        train_logger = MetricsLogger(out_dir / "train.jsonl", start_time=run_start)
+        eval_logger = MetricsLogger(out_dir / "eval.jsonl", start_time=run_start)
 
     seed_everything(config.seed)
 
@@ -221,6 +224,7 @@ def train_and_evaluate(
                     train_logger.log(
                         global_step,
                         {
+                            "train_elapsed_sec": train_logger.active_elapsed_sec(),
                             "loss": step_loss,
                             "lr": current_lr,
                             "tokens_seen": tokens_seen,
@@ -254,139 +258,147 @@ def train_and_evaluate(
         )
         completed_steps += chunk_steps
 
-        eval_results = {}
-        eval_splits_results = {}
-        for split in splits:
-            eval_dataset, total_problems = prepared_eval_splits[split.name]
-            per_size: dict[int, EvalMetrics] | None = (
-                {} if split.slice_by == "alphabet_size" else None
-            )
-            per_offset: dict[int, EvalMetrics] | None = (
-                {} if split.slice_by == "offset" else None
-            )
-            metrics = evaluate_fn(
-                model,
-                eval_dataset,
-                num_problems=total_problems,
-                batch_size=config.eval_batch_size,
-                per_alphabet_size_metrics=per_size,
-                per_offset_metrics=per_offset,
-                dtype=resolved_dtype,
-            )
-            eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
-            eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy
-            eval_results[f"{split.prefix}halt_accuracy"] = metrics.halt_accuracy
-            eval_results[f"{split.prefix}wrap_around_accuracy"] = (
-                metrics.wrap_around_accuracy
-            )
-            eval_splits_results[split.name] = metrics.to_dict()
+        with train_logger.paused() if train_logger is not None else nullcontext():
+            eval_results = {}
+            eval_splits_results = {}
+            for split in splits:
+                eval_dataset, total_problems = prepared_eval_splits[split.name]
+                per_size: dict[int, EvalMetrics] | None = (
+                    {} if split.slice_by == "alphabet_size" else None
+                )
+                per_offset: dict[int, EvalMetrics] | None = (
+                    {} if split.slice_by == "offset" else None
+                )
+                metrics = evaluate_fn(
+                    model,
+                    eval_dataset,
+                    num_problems=total_problems,
+                    batch_size=config.eval_batch_size,
+                    per_alphabet_size_metrics=per_size,
+                    per_offset_metrics=per_offset,
+                    dtype=resolved_dtype,
+                )
+                eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
+                eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy
+                eval_results[f"{split.prefix}halt_accuracy"] = metrics.halt_accuracy
+                eval_results[f"{split.prefix}wrap_around_accuracy"] = (
+                    metrics.wrap_around_accuracy
+                )
+                eval_splits_results[split.name] = metrics.to_dict()
 
-            if per_size is not None:
-                for b in split.alphabet_sizes:
-                    if b in per_size:
-                        eval_splits_results[f"{split.name}_b{b}"] = per_size[
-                            b
-                        ].to_dict()
-            if per_offset is not None and isinstance(split.offsets, tuple):
-                for n in split.offsets:
-                    if n in per_offset:
-                        eval_splits_results[f"{split.name}_n{n}"] = per_offset[
-                            n
-                        ].to_dict()
+                if per_size is not None:
+                    for b in split.alphabet_sizes:
+                        if b in per_size:
+                            eval_splits_results[f"{split.name}_b{b}"] = per_size[
+                                b
+                            ].to_dict()
+                if per_offset is not None and isinstance(split.offsets, tuple):
+                    for n in split.offsets:
+                        if n in per_offset:
+                            eval_splits_results[f"{split.name}_n{n}"] = per_offset[
+                                n
+                            ].to_dict()
 
-            split_label = f"eval[{split.name}]" if has_ood_splits else "eval"
-            problems_desc = (
-                f"{total_problems} problems, {config.num_eval_problems}/slice"
-                if total_problems != config.num_eval_problems
-                else f"{total_problems} problems"
-            )
-            wrap_str = (
-                f"{metrics.wrap_around_accuracy:.2%}"
-                if metrics.wrap_around_accuracy is not None
-                else "n/a"
-            )
-            print(
-                f"{tag} {split_label} ({problems_desc}): "
-                f"step={completed_steps}/{config.max_steps} "
-                f"exact_match={metrics.exact_match:.2%} "
-                f"step_acc={metrics.step_accuracy:.2%} "
-                f"halt_acc={metrics.halt_accuracy:.2%} "
-                f"wrap_acc={wrap_str}",
-                flush=True,
-            )
+                split_label = f"eval[{split.name}]" if has_ood_splits else "eval"
+                problems_desc = (
+                    f"{total_problems} problems, {config.num_eval_problems}/slice"
+                    if total_problems != config.num_eval_problems
+                    else f"{total_problems} problems"
+                )
+                wrap_str = (
+                    f"{metrics.wrap_around_accuracy:.2%}"
+                    if metrics.wrap_around_accuracy is not None
+                    else "n/a"
+                )
+                print(
+                    f"{tag} {split_label} ({problems_desc}): "
+                    f"step={completed_steps}/{config.max_steps} "
+                    f"exact_match={metrics.exact_match:.2%} "
+                    f"step_acc={metrics.step_accuracy:.2%} "
+                    f"halt_acc={metrics.halt_accuracy:.2%} "
+                    f"wrap_acc={wrap_str}",
+                    flush=True,
+                )
 
-        if eval_logger is not None:
-            eval_logger.log(
-                completed_steps,
-                {**eval_results, "splits": eval_splits_results},
-            )
+            if eval_logger is not None:
+                eval_record: dict[str, Any] = {
+                    **eval_results,
+                    "splits": eval_splits_results,
+                }
+                if train_logger is not None:
+                    eval_record = {
+                        "train_elapsed_sec": train_logger.active_elapsed_sec(),
+                        **eval_record,
+                    }
+                eval_logger.log(completed_steps, eval_record)
 
     eval_corruption_payload: dict[str, Any] | None = None
     corruption_types = config.parsed_eval_output_corruption_types
     if corruption_types:
-        if evaluate_corruption_fn is None:
-            raise ValueError(
-                "evaluate_corruption_fn must be provided when eval_output_corruption_types is set"
+        with train_logger.paused() if train_logger is not None else nullcontext():
+            if evaluate_corruption_fn is None:
+                raise ValueError(
+                    "evaluate_corruption_fn must be provided when eval_output_corruption_types is set"
+                )
+            id_split = splits[0]
+            step_k = config.x_length - 1
+            corrupt_positions = config.parsed_eval_output_corruption_positions
+            num_corrupt_positions = config.eval_output_corruption_count
+            id_problems = list(
+                itertools.islice(
+                    iter_problems(
+                        alphabet_sizes=id_split.alphabet_sizes,
+                        offsets=id_split.offsets,
+                        x_length=config.x_length,
+                        symbol_pool=tuple(config.symbol_pool),
+                        seed=id_split.seed,
+                        resample_alphabet=config.resample_alphabet,
+                    ),
+                    config.num_eval_problems,
+                )
             )
-        id_split = splits[0]
-        step_k = config.x_length - 1
-        corrupt_positions = config.parsed_eval_output_corruption_positions
-        num_corrupt_positions = config.eval_output_corruption_count
-        id_problems = list(
-            itertools.islice(
-                iter_problems(
-                    alphabet_sizes=id_split.alphabet_sizes,
-                    offsets=id_split.offsets,
-                    x_length=config.x_length,
-                    symbol_pool=tuple(config.symbol_pool),
-                    seed=id_split.seed,
-                    resample_alphabet=config.resample_alphabet,
+            probe_desc = (
+                f"positions={list(corrupt_positions)}"
+                if corrupt_positions is not None
+                else f"count={num_corrupt_positions}"
+            )
+            corruption_results: dict[str, dict[str, float | None]] = {}
+            for ctype in corruption_types:
+                probe_metrics = evaluate_corruption_fn(
+                    model,
+                    id_problems,
+                    step_k=step_k,
+                    corrupt_positions=corrupt_positions,
+                    num_corrupt_positions=num_corrupt_positions,
+                    corruption_type=ctype,
+                    include_offset=config.include_offset,
+                    symbol_pool=config.symbol_pool,
+                    num_problems=config.num_eval_problems,
+                    batch_size=config.eval_batch_size,
+                    seed=f"{config.eval_seed}:eval:corrupt:{ctype.value}",
+                    dtype=resolved_dtype,
+                )
+                corruption_results[ctype.value] = probe_metrics.to_dict()
+                flag_str = (
+                    f" flag_acc={probe_metrics.flag_accuracy:.2%}"
+                    if probe_metrics.flag_accuracy is not None
+                    else ""
+                )
+                print(
+                    f"{tag} eval_corruption[{ctype.value}] "
+                    f"(step_k={step_k}, {probe_desc}, {config.num_eval_problems} problems): "
+                    f"step_acc={probe_metrics.step_accuracy:.2%}{flag_str}",
+                    flush=True,
+                )
+            eval_corruption_payload = {
+                "step_k": step_k,
+                "num_problems": config.num_eval_problems,
+                "corrupt_positions": (
+                    list(corrupt_positions) if corrupt_positions is not None else None
                 ),
-                config.num_eval_problems,
-            )
-        )
-        probe_desc = (
-            f"positions={list(corrupt_positions)}"
-            if corrupt_positions is not None
-            else f"count={num_corrupt_positions}"
-        )
-        corruption_results: dict[str, dict[str, float | None]] = {}
-        for ctype in corruption_types:
-            probe_metrics = evaluate_corruption_fn(
-                model,
-                id_problems,
-                step_k=step_k,
-                corrupt_positions=corrupt_positions,
-                num_corrupt_positions=num_corrupt_positions,
-                corruption_type=ctype,
-                include_offset=config.include_offset,
-                symbol_pool=config.symbol_pool,
-                num_problems=config.num_eval_problems,
-                batch_size=config.eval_batch_size,
-                seed=f"{config.eval_seed}:eval:corrupt:{ctype.value}",
-                dtype=resolved_dtype,
-            )
-            corruption_results[ctype.value] = probe_metrics.to_dict()
-            flag_str = (
-                f" flag_acc={probe_metrics.flag_accuracy:.2%}"
-                if probe_metrics.flag_accuracy is not None
-                else ""
-            )
-            print(
-                f"{tag} eval_corruption[{ctype.value}] "
-                f"(step_k={step_k}, {probe_desc}, {config.num_eval_problems} problems): "
-                f"step_acc={probe_metrics.step_accuracy:.2%}{flag_str}",
-                flush=True,
-            )
-        eval_corruption_payload = {
-            "step_k": step_k,
-            "num_problems": config.num_eval_problems,
-            "corrupt_positions": (
-                list(corrupt_positions) if corrupt_positions is not None else None
-            ),
-            "num_corrupt_positions": num_corrupt_positions,
-            "results": corruption_results,
-        }
+                "num_corrupt_positions": num_corrupt_positions,
+                "results": corruption_results,
+            }
 
     if out_dir is not None:
         write_eval_json(out_dir, eval_results)

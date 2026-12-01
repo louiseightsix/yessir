@@ -86,6 +86,10 @@ def test_dispatch_successor_smoke_run_writes_artefacts(
 
     train_lines = [json.loads(line) for line in train_file.read_text().splitlines()]
     assert len(train_lines) == 2
+    for row in train_lines:
+        assert isinstance(row["elapsed_sec"], float)
+        assert isinstance(row["train_elapsed_sec"], float)
+        assert 0.0 <= row["train_elapsed_sec"] <= row["elapsed_sec"]
     assert train_lines[0]["step"] == 1
     assert isinstance(train_lines[0]["loss"], float)
     assert isinstance(train_lines[0]["lr"], float)
@@ -95,6 +99,12 @@ def test_dispatch_successor_smoke_run_writes_artefacts(
     assert isinstance(train_lines[1]["loss"], float)
     assert train_lines[1]["lr"] < train_lines[0]["lr"]
     assert train_lines[1]["tokens_seen"] == 48
+
+    eval_lines = [json.loads(line) for line in eval_jsonl_file.read_text().splitlines()]
+    assert len(eval_lines) == 1
+    assert isinstance(eval_lines[0]["elapsed_sec"], float)
+    assert isinstance(eval_lines[0]["train_elapsed_sec"], float)
+    assert 0.0 <= eval_lines[0]["train_elapsed_sec"] <= eval_lines[0]["elapsed_sec"]
 
     loaded_eval = json.loads(eval_file.read_text())
     assert loaded_eval == eval_results
@@ -282,12 +292,16 @@ def test_successor_periodic_eval_every_records_history_without_perturbing_traini
     )
     assert res_periodic == res_final
 
+    periodic_train_rows = [
+        json.loads(line)
+        for line in (periodic_dir / "train.jsonl").read_text().splitlines()
+    ]
+    for row in periodic_train_rows:
+        assert isinstance(row["elapsed_sec"], float)
+        assert isinstance(row["train_elapsed_sec"], float)
+        assert 0.0 <= row["train_elapsed_sec"] <= row["elapsed_sec"]
     periodic_train = [
-        (row["loss"], row["lr"], row["tokens_seen"])
-        for row in (
-            json.loads(line)
-            for line in (periodic_dir / "train.jsonl").read_text().splitlines()
-        )
+        (row["loss"], row["lr"], row["tokens_seen"]) for row in periodic_train_rows
     ]
     final_train = [
         (row["loss"], row["lr"], row["tokens_seen"])
@@ -306,6 +320,8 @@ def test_successor_periodic_eval_every_records_history_without_perturbing_traini
     assert [row["step"] for row in eval_rows] == [2, 4, 5]
     for row in eval_rows:
         assert isinstance(row["elapsed_sec"], float)
+        assert isinstance(row["train_elapsed_sec"], float)
+        assert 0.0 <= row["train_elapsed_sec"] <= row["elapsed_sec"]
         assert row["splits"]["id"]["exact_match"] == row["exact_match"]
         assert row["splits"]["id"]["step_accuracy"] == row["step_accuracy"]
         assert row["splits"]["id"]["halt_accuracy"] == row["halt_accuracy"]
