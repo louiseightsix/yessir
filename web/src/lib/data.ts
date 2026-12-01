@@ -53,6 +53,7 @@ export interface EvalPoint {
 interface StudyRunEntry {
   run_name: string;
   label?: string | null;
+  note?: string | null;
 }
 
 interface StudyFile {
@@ -60,6 +61,7 @@ interface StudyFile {
   status?: string;
   kind?: string | null;
   question?: string | null;
+  headline_metric?: string | null;
   notes?: string[] | null;
   runs?: StudyRunEntry[];
   conclusion?: string | null;
@@ -112,8 +114,9 @@ export interface StudyData {
   status: string;
   kind: string | null;
   question: string | null;
+  headlineMetric: string | null;
   notes: string[];
-  runs: Array<{ run_name: string; label: string | null }>;
+  runs: Array<{ run_name: string; label: string | null; note: string | null }>;
   conclusion: string | null;
   /** The study file's modification date (YYYY-MM-DD), for studies with no runs yet. */
   fileModified: string;
@@ -303,6 +306,7 @@ export function loadStudies(expStudiesDir: string): StudyData[] {
             .map((r) => ({
               run_name: r.run_name,
               label: typeof r.label === "string" ? r.label : null,
+              note: typeof r.note === "string" && r.note.trim().length > 0 ? r.note : null,
             }))
         : [];
       const notes = Array.isArray(raw.notes)
@@ -315,6 +319,10 @@ export function loadStudies(expStudiesDir: string): StudyData[] {
           status: typeof raw.status === "string" ? raw.status : "draft",
           kind: typeof raw.kind === "string" ? raw.kind : null,
           question: typeof raw.question === "string" ? raw.question : null,
+          headlineMetric:
+            typeof raw.headline_metric === "string" && raw.headline_metric.trim().length > 0
+              ? raw.headline_metric
+              : null,
           notes,
           runs,
           conclusion: typeof raw.conclusion === "string" ? raw.conclusion : null,

@@ -38,7 +38,7 @@
 }
 .study-row {
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr) 150px 84px;
+  grid-template-columns: 112px minmax(0, 1fr) 186px 84px;
   gap: 20px;
   align-items: start;
   padding: 16px 20px;
@@ -108,6 +108,10 @@
 }
 .study-best {
   color: var(--c-ink);
+}
+.study-metric {
+  font: var(--fs-small) var(--font-mono);
+  color: var(--c-muted);
 }
 .study-updated {
   font: var(--fs-small) var(--font-mono);

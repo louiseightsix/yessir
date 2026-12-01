@@ -4,6 +4,7 @@ import type { ExperimentData, RunData, StudyData } from "./data";
 export interface StudyEntry {
   runName: string;
   label: string | null;
+  note: string | null;
   /** null when the study cites a run that isn't in results/. */
   run: RunData | null;
 }
@@ -13,6 +14,7 @@ export function resolveStudyRuns(exp: ExperimentData, study: StudyData): StudyEn
   return study.runs.map((r) => ({
     runName: r.run_name,
     label: r.label,
+    note: r.note,
     run: exp.runsByName.get(r.run_name) ?? null,
   }));
 }

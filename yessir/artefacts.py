@@ -234,10 +234,11 @@ class StudyKind(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class StudyRun:
-    """Reference to a run directory within a study, with an optional label."""
+    """Reference to a run directory within a study, with an optional label and per-study note."""
 
     run_name: str
     label: str | None = None
+    note: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.run_name, str):
@@ -252,10 +253,22 @@ class StudyRun:
             raise TypeError(
                 f"StudyRun.label must be a str or None, got {type(self.label).__name__}"
             )
+        if self.note is not None:
+            if not isinstance(self.note, str):
+                raise TypeError(
+                    f"StudyRun.note must be a str or None, got {type(self.note).__name__}"
+                )
+            if not self.note.strip():
+                raise ValueError(
+                    f"StudyRun.note must be a non-empty string or None, got {self.note!r}"
+                )
 
     def to_dict(self) -> dict[str, Any]:
         """Serialise to a JSON-compatible dictionary."""
-        return {"run_name": self.run_name, "label": self.label}
+        payload: dict[str, Any] = {"run_name": self.run_name, "label": self.label}
+        if self.note is not None:
+            payload["note"] = self.note
+        return payload
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Self:
@@ -274,7 +287,12 @@ class StudyRun:
             raise TypeError(
                 f"StudyRun 'label' must be a string or null, got {type(label_val).__name__}"
             )
-        return cls(run_name=run_name_val, label=label_val)
+        note_val = data.get("note")
+        if note_val is not None and not isinstance(note_val, str):
+            raise TypeError(
+                f"StudyRun 'note' must be a string or null, got {type(note_val).__name__}"
+            )
+        return cls(run_name=run_name_val, label=label_val, note=note_val)
 
 
 # Keep the JSON schema in sync with `StudyFile` / `loadStudies` in `web/src/lib/data.ts`.
@@ -286,6 +304,7 @@ class Study:
     status: StudyStatus = StudyStatus.DRAFT
     kind: StudyKind | None = None
     question: str | None = None
+    headline_metric: str | None = None
     notes: Sequence[str] = ()
     runs: Sequence[StudyRun] = ()
     conclusion: str | None = None
@@ -306,6 +325,15 @@ class Study:
             raise TypeError(
                 f"Study.question must be a str or None, got {type(self.question).__name__}"
             )
+        if self.headline_metric is not None:
+            if not isinstance(self.headline_metric, str):
+                raise TypeError(
+                    f"Study.headline_metric must be a str or None, got {type(self.headline_metric).__name__}"
+                )
+            if not self.headline_metric.strip():
+                raise ValueError(
+                    f"Study.headline_metric must be a non-empty string or None, got {self.headline_metric!r}"
+                )
         if isinstance(self.notes, (str, bytes)):
             raise TypeError(
                 f"Study.notes must be a sequence of str, got {type(self.notes).__name__}"
@@ -341,6 +369,8 @@ class Study:
             "kind": self.kind.value if self.kind is not None else None,
             "question": self.question,
         }
+        if self.headline_metric is not None:
+            payload["headline_metric"] = self.headline_metric
         if self.notes:
             payload["notes"] = list(self.notes)
         payload["runs"] = [r.to_dict() for r in self.runs]
@@ -360,6 +390,11 @@ class Study:
         raw_kind = data.get("kind")
         kind = StudyKind(raw_kind) if raw_kind is not None else None
         question = data.get("question")
+        headline_metric = data.get("headline_metric")
+        if headline_metric is not None and not isinstance(headline_metric, str):
+            raise TypeError(
+                f"Study 'headline_metric' must be a string or null, got {type(headline_metric).__name__}"
+            )
         raw_notes = data.get("notes")
         if raw_notes is None:
             notes: tuple[str, ...] = ()
@@ -377,6 +412,7 @@ class Study:
             status=status,
             kind=kind,
             question=question,
+            headline_metric=headline_metric,
             notes=notes,
             runs=runs,
             conclusion=conclusion,

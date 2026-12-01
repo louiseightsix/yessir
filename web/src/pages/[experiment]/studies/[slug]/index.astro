@@ -26,10 +26,15 @@ const flawedCount = found.filter((r) => r.status === "flawed").length;
 const variants = [...new Set(found.map((r) => r.variant).filter((v): v is string => v !== null))];
 // Derived from valid runs only, so a flawed run with an accidental extra change doesn't hide it.
 const swept = sweptSetting(valid);
-const metric = exp.headlineMetric;
+const metric = study.headlineMetric ?? exp.headlineMetric;
 
-// Metric columns: the experiment's metrics that at least one of these runs has.
-const metricNames = exp.metricNames.filter((m) => found.some((r) => r.evalMetrics && m in r.evalMetrics));
+// Metric columns: the experiment's metrics that at least one of these runs has,
+// with the study's headline metric moved first so it is visible without scrolling.
+const rawMetricNames = exp.metricNames.filter((m) => found.some((r) => r.evalMetrics && m in r.evalMetrics));
+const metricNames =
+  metric && rawMetricNames.includes(metric)
+    ? [metric, ...rawMetricNames.filter((m) => m !== metric)]
+    : rawMetricNames;
 
 // Best valid value per column: highest for eval metrics, lowest for final loss.
 const best: Record<string, number> = {};
@@ -180,6 +185,7 @@ if (study.kind === "sweep" && swept && metric) {
                         <span class="swatch" style={`background: ${colourOf.get(e) ?? "var(--c-border-strong)"}`} aria-hidden="true" />
                         <span class="label-text">{labelOf(e)}</span>
                       </div>
+                      {e.note && <p class="run-note">{e.note}</p>}
                     </td>
                     <td>
                       {run ? <RunName name={run.name} href={`/${experiment}/runs/${run.name}/`} /> : <RunName name={e.runName} />}
@@ -195,13 +201,13 @@ if (study.kind === "sweep" && swept && metric) {
                     <td>
                       <div class="cell-wrap">{run ? <DiffChips changed={run.changed} /> : "—"}</div>
                     </td>
-                    {metricNames.map((m, i) => {
+                    {metricNames.map((m) => {
                       const v = run?.evalMetrics?.[m];
                       return (
                         <td class="num">
                           <MetricCell
                             value={v}
-                            bar={i === 0}
+                            bar={m === metric}
                             muted={!ok}
                             best={ok && typeof v === "number" && v === best[m]}
                           />
@@ -371,6 +377,13 @@ if (study.kind === "sweep" && swept && metric) {
   }
   .label-text {
     font-weight: 600;
+  }
+  .run-note {
+    margin: 4px 0 0 18px;
+    max-width: 320px;
+    font-size: var(--fs-small);
+    line-height: 1.45;
+    color: var(--c-ink-3);
   }
   .study-table :global(.metric-bar) {
     width: 72px;
