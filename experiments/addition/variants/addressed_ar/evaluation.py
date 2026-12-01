@@ -8,6 +8,7 @@ import torch
 from experiments.addition.evaluation import (
     EvalMetrics,
     StepPrediction,
+    is_permuted_canonical_alphabet,
     score_predictions,
 )
 from experiments.addition.inputs import (
@@ -23,6 +24,7 @@ from experiments.addition.variants.addressed_ar.inputs import (
     build_addressed_ar_example,
     build_addressed_ar_trace_tokens,
 )
+from yessir.alphabet import SymbolSet
 from yessir.batch import collate, collate_left_padded
 from yessir.example import Example
 from yessir.model import Transformer
@@ -158,11 +160,21 @@ def _parse_addressed_ar_rollout(
 
     num_segments = len(segments)
     last_k = num_steps - 1
+    canonical_alphabet = (
+        SymbolSet.HEX[: len(alphabet)]
+        if is_permuted_canonical_alphabet(alphabet)
+        else None
+    )
     step_preds: list[StepPrediction] = []
 
     for k, (starts_with_idx, raw_seg) in enumerate(segments):
         is_last_seg = k == num_segments - 1
         expected_addr = encode_address(k, alphabet) if k < num_steps else None
+        canonical_addr = (
+            encode_address(k, canonical_alphabet)
+            if canonical_alphabet is not None and k < num_steps
+            else None
+        )
         seg_tokens = raw_seg
         if (
             is_last_seg
@@ -237,11 +249,19 @@ def _parse_addressed_ar_rollout(
                 pred_t0, pred_t1 = body
                 queries_ok = True
             syntax_ok = address_ok and queries_ok
+            canonical_address_ok = bool(
+                starts_with_idx
+                and queries_ok
+                and not address_ok
+                and canonical_addr is not None
+                and pred_addr == canonical_addr
+            )
             pred_o, pred_c = unpack_step_order(pred_t0, pred_t1, step_order)
         elif valid_header_premature_eos:
             assert expected_addr is not None
             # Valid `[IDX] + addr(k)` header followed by premature `[EOS]` inside body.
             address_ok = True
+            canonical_address_ok = False
             rem = seg_tokens[len(expected_addr) :]
             if not use_query_tokens:
                 pred_t0 = rem[0] if len(rem) >= 1 else eos
@@ -260,6 +280,7 @@ def _parse_addressed_ar_rollout(
         else:
             address_ok = False
             syntax_ok = False
+            canonical_address_ok = False
             pred_o, pred_c = eos, eos
 
         step_preds.append(
@@ -269,6 +290,7 @@ def _parse_addressed_ar_rollout(
                 syntax_ok=syntax_ok,
                 halt_ok=halt_ok,
                 address_ok=address_ok,
+                canonical_address_ok=canonical_address_ok,
             )
         )
 
@@ -467,10 +489,10 @@ def evaluate_addressed_ar(
         )
 
     evaluated: list[
-        tuple[tuple[int, ...], tuple[ColumnStep, ...], tuple[StepPrediction, ...]]
+        tuple[AdditionProblem, tuple[ColumnStep, ...], tuple[StepPrediction, ...]]
     ] = [
         (
-            prob.alphabet,
+            prob,
             steps,
             _parse_addressed_ar_rollout(
                 emitted,

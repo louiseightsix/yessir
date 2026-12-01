@@ -311,10 +311,10 @@ def evaluate_ar(
         )
 
     evaluated: list[
-        tuple[tuple[int, ...], tuple[ColumnStep, ...], tuple[StepPrediction, ...]]
+        tuple[AdditionProblem, tuple[ColumnStep, ...], tuple[StepPrediction, ...]]
     ] = [
         (
-            prob.alphabet,
+            prob,
             steps,
             _parse_ar_rollout(
                 emitted,

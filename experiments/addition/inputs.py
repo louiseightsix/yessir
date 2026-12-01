@@ -435,13 +435,19 @@ def sample_problem(
     base = rng.choice(bases)
 
     if permuted_canonical:
-        # A shuffle returns the ascending order 1 time in B! (half the time in
-        # base 2), which would not be a permuted alphabet at all, so redraw
-        # until the order differs from the canonical one.
+        # Sample a derangement of `HEX[:base]` so no symbol keeps its canonical
+        # rank (`alphabet[i] != canonical[i]` for every `i`). In base 2 the only
+        # derangement is the swapped pair `(s_1, s_0)`; for `base >= 3`,
+        # rejection-sampling `rng.sample` has ~1/e (~36.8%) acceptance rate.
         canonical = _HEX_SYMBOLS[:base]
-        alphabet = canonical
-        while alphabet == canonical:
-            alphabet = tuple(rng.sample(canonical, base))
+        if base == 2:
+            alphabet = (canonical[1], canonical[0])
+        else:
+            while True:
+                candidate = tuple(rng.sample(canonical, base))
+                if all(a != c for a, c in zip(candidate, canonical, strict=True)):
+                    alphabet = candidate
+                    break
     elif p_prior > 0.0 and rng.random() < p_prior:
         alphabet = _HEX_SYMBOLS[:base]
     else:

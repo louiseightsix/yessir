@@ -271,22 +271,23 @@ def test_prior_mixture_and_permuted_canonical_alphabets():
     for prob in canonical_probs:
         assert prob.alphabet == tuple(SymbolSet.HEX[: len(prob.alphabet)])
 
-    # permuted_canonical = True uses the exact same canonical symbol set, shuffled
-    perm_probs = list(
-        itertools.islice(
-            iter_problems(bases=(10,), permuted_canonical=True, seed=7), 20
+    # permuted_canonical = True always samples a derangement of HEX[:B]
+    # (no symbol remains at its canonical rank) across all supported bases.
+    for base in (2, 3, 4, 8, 10, 16):
+        canonical = tuple(SymbolSet.HEX[:base])
+        perm_probs = list(
+            itertools.islice(
+                iter_problems(bases=(base,), permuted_canonical=True, seed=7 + base),
+                50,
+            )
         )
-    )
-    canonical_10 = tuple(SymbolSet.DECIMAL)
-    assert all(set(p.alphabet) == set(canonical_10) for p in perm_probs)
-    assert all(p.alphabet != canonical_10 for p in perm_probs)
-
-    # A shuffle of 2 symbols returns the ascending order half the time; the
-    # permuted alphabet must never be the canonical one, so base 2 is always '10'.
-    perm_base_2 = list(
-        itertools.islice(iter_problems(bases=(2,), permuted_canonical=True, seed=7), 50)
-    )
-    assert all(p.alphabet == (ord("1"), ord("0")) for p in perm_base_2)
+        assert all(set(p.alphabet) == set(canonical) for p in perm_probs)
+        assert all(
+            all(a != c for a, c in zip(p.alphabet, canonical, strict=True))
+            for p in perm_probs
+        )
+        if base == 2:
+            assert all(p.alphabet == (ord("1"), ord("0")) for p in perm_probs)
 
 
 def test_carry_chain_injection_produces_multi_column_carries():
@@ -365,9 +366,14 @@ def test_iter_problems_matches_create_alphabet_rng_stream_and_validated_oracle(
         base = rng.choice(bases)
         if permuted_canonical:
             canonical = create_alphabet(SymbolSet.HEX[:base])
-            expected_alpha = canonical
-            while expected_alpha == canonical:
-                expected_alpha = create_alphabet(SymbolSet.HEX[:base], rng=rng)
+            if base == 2:
+                expected_alpha = (canonical[1], canonical[0])
+            else:
+                while True:
+                    candidate = create_alphabet(SymbolSet.HEX[:base], rng=rng)
+                    if all(a != c for a, c in zip(candidate, canonical, strict=True)):
+                        expected_alpha = candidate
+                        break
         elif p_prior > 0.0 and rng.random() < p_prior:
             expected_alpha = create_alphabet(SymbolSet.HEX[:base])
         else:

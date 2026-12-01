@@ -862,6 +862,107 @@ def test_evaluate_addressed_ar_address_idx_eos_and_step_order_taxonomy():
     assert m_coll.procedural_error == 1.0
 
 
+def test_evaluate_addressed_ar_prior_intrusion_on_canonical_address_and_arithmetic():
+    """Canonical `[IDX] '0'` addressing and canonical arithmetic on `permuted` both score `PRIOR_INTRUSION`."""
+    idx = int(AdditionToken.IDX)
+    eos = int(SpecialToken.EOS)
+    q_s = int(AdditionToken.QUERY_SUM)
+    q_c = int(AdditionToken.QUERY_CARRY)
+
+    # Base-10 derangement: permuted `'3' + '4'` -> o_0='1', c_1='7', addr(0)='7'.
+    # Canonical `'3' + '4'` -> o_0='7', c_1='0', addr(0)='0'.
+    prob = AdditionProblem(alphabet=tuple(b"7309418265"), a=tuple(b"3"), b=tuple(b"4"))
+
+    # 1. Full canonical trace (`[IDX] '0' '7' '0' [EOS]`): fails `address_ok` solely
+    #    because of canonical address `'0'` -> `PRIOR_INTRUSION` (not `SYNTAX_MALFORMATION`),
+    #    while `address_accuracy` and `step_accuracy` remain 0.0.
+    canon_noq = [idx, ord("0"), ord("7"), ord("0"), eos]
+    m_canon_noq = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [canon_noq]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+        use_query_tokens=False,
+    )
+    assert m_canon_noq.exact_match == 0.0
+    assert m_canon_noq.address_accuracy == 0.0
+    assert m_canon_noq.step_accuracy == 0.0
+    assert m_canon_noq.prior_intrusion == 1.0
+    assert m_canon_noq.syntax_malformation == 0.0
+
+    # 2. Same with `use_query_tokens=True` (`[IDX] '0' [S] '7' [C] '0' [EOS]`) -> `PRIOR_INTRUSION`.
+    canon_q = [idx, ord("0"), q_s, ord("7"), q_c, ord("0"), eos]
+    m_canon_q = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [canon_q]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+        use_query_tokens=True,
+    )
+    assert m_canon_q.address_accuracy == 0.0
+    assert m_canon_q.prior_intrusion == 1.0
+    assert m_canon_q.syntax_malformation == 0.0
+
+    # 3. Canonical address + swapped query tokens (`[IDX] '0' [C] '7' [S] '0' [EOS]`):
+    #    query tokens are also malformed -> `SYNTAX_MALFORMATION`.
+    bad_queries_q = [idx, ord("0"), q_c, ord("7"), q_s, ord("0"), eos]
+    m_bad_q = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [bad_queries_q]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+        use_query_tokens=True,
+    )
+    assert m_bad_q.syntax_malformation == 1.0
+    assert m_bad_q.prior_intrusion == 0.0
+
+    # 4. Non-canonical wrong address (`[IDX] '5' '1' '7' [EOS]`) -> `SYNTAX_MALFORMATION`.
+    wrong_addr = [idx, ord("5"), ord("1"), ord("7"), eos]
+    m_wrong_addr = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [wrong_addr]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+    )
+    assert m_wrong_addr.syntax_malformation == 1.0
+    assert m_wrong_addr.prior_intrusion == 0.0
+
+    # 5. Right permuted address `[IDX] '7'`, canonical arithmetic sum `'7'` -> `PRIOR_INTRUSION`.
+    perm_addr_canon_val = [idx, ord("7"), ord("7"), ord("0"), eos]
+    m_perm_addr = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob], [perm_addr_canon_val]),  # ty: ignore[invalid-argument-type]
+        [prob],
+        num_problems=1,
+    )
+    assert m_perm_addr.address_accuracy == 1.0
+    assert m_perm_addr.prior_intrusion == 1.0
+    assert m_perm_addr.procedural_error == 0.0
+
+    # 6. Multi-digit canonical address at `k = 3` in base 3 (`alphabet = b"120"`):
+    #    canonical `addr(3) = ('0', '1')` vs permuted `addr(3) = ('1', '2')`.
+    prob_b3 = AdditionProblem(alphabet=tuple(b"120"), a=tuple(b"000"), b=tuple(b"000"))
+    steps_b3 = reference_add(prob_b3.alphabet, prob_b3.a, prob_b3.b)
+    assert len(steps_b3) == 4  # 222_3 + 222_3 = 1221_3 (4 steps: k = 0, 1, 2, 3)
+    k0_to_2 = list(
+        build_addressed_ar_trace_tokens(
+            steps_b3[:3], prob_b3.alphabet, use_query_tokens=False
+        )
+    )
+    canon_k3 = [
+        *k0_to_2,
+        idx,
+        ord("0"),
+        ord("1"),  # canonical base-3 addr(3)
+        steps_b3[3].sum_digit,
+        steps_b3[3].carry_out,
+        eos,
+    ]
+    m_b3 = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob_b3], [canon_k3]),  # ty: ignore[invalid-argument-type]
+        [prob_b3],
+        num_problems=1,
+    )
+    assert m_b3.address_accuracy == pytest.approx(0.75)
+    assert m_b3.prior_intrusion == 1.0
+    assert m_b3.syntax_malformation == 0.0
+
+
 def test_evaluate_addressed_ar_multidigit_premature_body_eos():
     """Verify multi-digit (`k >= B`) mid-body `[EOS]` handling across triggers 1–3 and query modes."""
     idx = int(AdditionToken.IDX)
