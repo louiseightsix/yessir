@@ -20,10 +20,11 @@ def greedy_generate_cls(
     alphabet: TokenSequence,
     x: TokenSequence,
     *,
+    offset: int | None = None,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
     dtype: str | torch.dtype | None = None,
 ) -> list[tuple[Token, Token]]:
-    """Run free-running `cls` greedy generation step by step on `(alphabet, x)`.
+    """Run free-running `cls` greedy generation step by step on `(alphabet, x)` (with optional in-context `offset`).
 
     At each step `k = 0 .. len(x) - 1`, builds the shared `Example` using the
     model's own previously generated outputs `output = [o_0, ..., o_{k-1}]`, runs
@@ -38,6 +39,8 @@ def greedy_generate_cls(
         model: `Transformer` configured with a 2-head `ParallelClassificationHead`.
         alphabet: Ordered problem alphabet of `B >= 2` distinct byte symbols.
         x: Input sequence of `L >= 1` symbols drawn from `alphabet`.
+        offset: Optional in-context offset rank `n` (`0 <= n < B`); when provided,
+            includes `[SEP] s_n` in the prompt (`include_offset=True`).
         embedding_mode: Which of `token_type_ids` and `position_ids` to attach.
         dtype: Compute dtype (`'auto'` / `None`, `'float32'`, or `'bfloat16'`).
 
@@ -58,6 +61,7 @@ def greedy_generate_cls(
                 alphabet_tokens,
                 x_tokens,
                 output,
+                offset=offset,
                 embedding_mode=embedding_mode,
             )
             batch = collate([example]).to(device)

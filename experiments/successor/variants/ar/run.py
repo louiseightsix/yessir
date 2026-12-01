@@ -23,14 +23,18 @@ def run_successor_ar(
 ) -> dict[str, Any]:
     """Train and evaluate the pure-LM `ar` variant of `successor` according to `config`."""
     train_dataset = SuccessorArDataset(
-        alphabet_size=config.alphabet_size,
+        alphabet_sizes=config.training_alphabet_sizes,
+        offsets=config.parsed_offsets,
+        include_offset=config.include_offset,
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,
         seed=config.seed,
     )
     eval_dataset = SuccessorArDataset(
-        alphabet_size=config.alphabet_size,
+        alphabet_sizes=config.training_alphabet_sizes,
+        offsets=config.parsed_offsets,
+        include_offset=config.include_offset,
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,

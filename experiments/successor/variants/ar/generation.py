@@ -20,12 +20,13 @@ def greedy_generate_ar(
     alphabet: TokenSequence,
     x: TokenSequence,
     *,
+    offset: int | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> list[Token]:
-    """Run free-running greedy autoregressive generation on `(alphabet, x)`.
+    """Run free-running greedy autoregressive generation on `(alphabet, x)` (with optional in-context `offset`).
 
-    Starts with `output = ()` after the second `[SEP]` (`input_ids` only, with no
-    side-channel `token_type_ids` or `position_ids`) and greedily appends one
+    Starts with `output = ()` after the final `[SEP]` of the prefix (`input_ids` only,
+    with no side-channel `token_type_ids` or `position_ids`) and greedily appends one
     `argmax` token per forward pass from `SubspaceLMHead` (up to `len(x) + 1`
     tokens), stopping as soon as `SpecialToken.EOS` is emitted
     (`experiments/successor/spec/variants/ar.md` §3).
@@ -34,6 +35,8 @@ def greedy_generate_ar(
         model: `Transformer` configured with `SubspaceLMHead`.
         alphabet: Ordered problem alphabet of `B >= 2` distinct byte symbols.
         x: Input sequence of `L >= 1` symbols drawn from `alphabet`.
+        offset: Optional in-context offset rank `n` (`0 <= n < B`); when provided,
+            includes `[SEP] s_n` in the prompt (`include_offset=True`).
         dtype: Compute dtype (`'auto'` / `None`, `'float32'`, or `'bfloat16'`).
 
     Returns:
@@ -53,6 +56,7 @@ def greedy_generate_ar(
                 alphabet_tokens,
                 x_tokens,
                 output,
+                offset=offset,
                 embedding_mode=EmbeddingMode.NOPE,
             )
             batch = collate([example]).to(device)

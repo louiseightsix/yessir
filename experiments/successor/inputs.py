@@ -378,13 +378,31 @@ def add_common_dataset_args(
     *,
     include_embedding_mode: bool = True,
 ) -> None:
-    """Attach `-B`/`--alphabet-size`, `-L`/`--x-length`, `--symbol-set`, `--symbol-pool-size`, `--resample-alphabet`, optional `--embedding-mode`, and `--seed` flags."""
+    """Attach `-B`/`--alphabet-size`, `--alphabet-sizes`, `--offsets`, `--include-offset`, `-L`/`--x-length`, `--symbol-set`, `--symbol-pool-size`, `--resample-alphabet`, optional `--embedding-mode`, and `--seed` flags."""
     parser.add_argument(
         "-B",
         "--alphabet-size",
         type=int,
         default=4,
         help="Alphabet size B (default: 4)",
+    )
+    parser.add_argument(
+        "--alphabet-sizes",
+        type=str,
+        default=None,
+        help="Optional comma-separated list of distinct alphabet sizes >= 2 (default: None)",
+    )
+    parser.add_argument(
+        "--offsets",
+        type=str,
+        default="1",
+        help="Offsets n: comma-separated non-negative ints, 'all', or 'nonzero' (default: '1')",
+    )
+    parser.add_argument(
+        "--include-offset",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Include [SEP] s_n offset token in the prompt (default: False)",
     )
     parser.add_argument(
         "-L",

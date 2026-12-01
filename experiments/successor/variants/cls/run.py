@@ -25,7 +25,9 @@ def run_successor_cls(
 ) -> dict[str, Any]:
     """Train and evaluate the `cls` variant of `successor` according to `config`."""
     train_dataset = SuccessorClsDataset(
-        alphabet_size=config.alphabet_size,
+        alphabet_sizes=config.training_alphabet_sizes,
+        offsets=config.parsed_offsets,
+        include_offset=config.include_offset,
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,
@@ -34,7 +36,9 @@ def run_successor_cls(
         seed=config.seed,
     )
     eval_dataset = SuccessorClsDataset(
-        alphabet_size=config.alphabet_size,
+        alphabet_sizes=config.training_alphabet_sizes,
+        offsets=config.parsed_offsets,
+        include_offset=config.include_offset,
         x_length=config.x_length,
         symbols=config.symbol_pool,
         resample_alphabet=config.resample_alphabet,

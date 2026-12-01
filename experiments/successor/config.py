@@ -4,7 +4,13 @@ import math
 from dataclasses import dataclass, field
 from enum import StrEnum, unique
 
-from experiments.successor.inputs import EmbeddingMode
+from experiments.successor.inputs import (
+    EmbeddingMode,
+    OffsetSpec,
+    parse_alphabet_sizes_csv,
+    parse_offsets_csv,
+    parse_offsets_spec,
+)
 from yessir.alphabet import SymbolSetName
 from yessir.defaults import (
     DEFAULT_LR,
@@ -57,6 +63,14 @@ class SuccessorConfig(ExperimentConfig):
     alphabet_size: int = field(
         default=4, metadata={"domain": "int in 2..len(symbol_pool)"}
     )
+    alphabet_sizes: str | None = field(
+        default=None, metadata={"domain": "comma-separated ints >= 2 or None"}
+    )
+    offsets: str = field(
+        default="1",
+        metadata={"domain": "comma-separated ints >= 0, 'all', or 'nonzero'"},
+    )
+    include_offset: bool = False
     x_length: int = field(default=3, metadata={"domain": "int >= 1"})
     symbol_set: SymbolSetName = SymbolSetName.ALL
     symbol_pool_size: int | None = field(
@@ -109,6 +123,12 @@ class SuccessorConfig(ExperimentConfig):
     )
     eval_batch_size: int = field(default=64, metadata={"domain": "int >= 1", "step": 8})
     eval_seed: int = field(default=999, metadata={"domain": "int (!= seed)"})
+    eval_ood_alphabet_sizes: str | None = field(
+        default=None, metadata={"domain": "comma-separated ints >= 2 or None"}
+    )
+    eval_ood_offsets: str | None = field(
+        default=None, metadata={"domain": "comma-separated ints >= 0 or None"}
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "symbol_set", SymbolSetName(self.symbol_set))
@@ -128,11 +148,115 @@ class SuccessorConfig(ExperimentConfig):
             )
 
         pool_len = len(self.symbol_pool)
-        if not (2 <= self.alphabet_size <= pool_len):
-            raise ValueError(
-                f"alphabet_size must be in 2..{pool_len} (size of symbol_pool), "
-                f"got {self.alphabet_size}"
+        if self.alphabet_sizes is not None and not self.alphabet_sizes.strip():
+            object.__setattr__(self, "alphabet_sizes", None)
+        if self.alphabet_sizes is not None:
+            if self.alphabet_size != 4:
+                raise ValueError(
+                    f"alphabet_size must remain at its default 4 when alphabet_sizes is set, "
+                    f"got alphabet_size={self.alphabet_size} with alphabet_sizes={self.alphabet_sizes!r}"
+                )
+            train_sizes = parse_alphabet_sizes_csv(
+                self.alphabet_sizes, field_name="alphabet_sizes"
             )
+            for size in train_sizes:
+                if size > pool_len:
+                    raise ValueError(
+                        f"alphabet_sizes entry {size} exceeds symbol_pool size ({pool_len})"
+                    )
+            object.__setattr__(
+                self, "alphabet_sizes", ",".join(str(b) for b in train_sizes)
+            )
+        else:
+            if not (2 <= self.alphabet_size <= pool_len):
+                raise ValueError(
+                    f"alphabet_size must be in 2..{pool_len} (size of symbol_pool), "
+                    f"got {self.alphabet_size}"
+                )
+            train_sizes = (self.alphabet_size,)
+
+        min_train_size = min(train_sizes)
+        parsed_offsets = parse_offsets_spec(self.offsets, field_name="offsets")
+        if isinstance(parsed_offsets, str):
+            object.__setattr__(self, "offsets", parsed_offsets)
+            if not self.include_offset:
+                raise ValueError(
+                    f"include_offset must be True when offsets={parsed_offsets!r}"
+                )
+        else:
+            for offset in parsed_offsets:
+                if offset >= min_train_size:
+                    raise ValueError(
+                        f"offsets entry {offset} must be < min(training alphabet sizes) "
+                        f"({min_train_size})"
+                    )
+            object.__setattr__(
+                self, "offsets", ",".join(str(n) for n in parsed_offsets)
+            )
+            if not self.include_offset and len(parsed_offsets) != 1:
+                raise ValueError(
+                    "include_offset must be True when offsets specifies more than one offset"
+                )
+
+        if (
+            self.eval_ood_alphabet_sizes is not None
+            and not self.eval_ood_alphabet_sizes.strip()
+        ):
+            object.__setattr__(self, "eval_ood_alphabet_sizes", None)
+        if self.eval_ood_alphabet_sizes is not None:
+            ood_sizes = parse_alphabet_sizes_csv(
+                self.eval_ood_alphabet_sizes, field_name="eval_ood_alphabet_sizes"
+            )
+            overlap = sorted(set(ood_sizes) & set(train_sizes))
+            if overlap:
+                raise ValueError(
+                    f"eval_ood_alphabet_sizes must be disjoint from training alphabet sizes "
+                    f"{train_sizes}, overlap: {overlap}"
+                )
+            for size in ood_sizes:
+                if size > pool_len:
+                    raise ValueError(
+                        f"eval_ood_alphabet_sizes entry {size} exceeds symbol_pool size ({pool_len})"
+                    )
+                if isinstance(parsed_offsets, tuple) and size <= max(parsed_offsets):
+                    raise ValueError(
+                        f"eval_ood_alphabet_sizes entry {size} must be > max(offsets) "
+                        f"({max(parsed_offsets)})"
+                    )
+            object.__setattr__(
+                self, "eval_ood_alphabet_sizes", ",".join(str(b) for b in ood_sizes)
+            )
+
+        if self.eval_ood_offsets is not None and not self.eval_ood_offsets.strip():
+            object.__setattr__(self, "eval_ood_offsets", None)
+        if self.eval_ood_offsets is not None:
+            ood_offsets = parse_offsets_csv(
+                self.eval_ood_offsets, field_name="eval_ood_offsets"
+            )
+            if not self.include_offset:
+                raise ValueError(
+                    "include_offset must be True when eval_ood_offsets is set"
+                )
+            if isinstance(parsed_offsets, str):
+                raise ValueError(
+                    f"eval_ood_offsets requires explicit training offsets, got offsets={parsed_offsets!r}"
+                )
+            overlap_offsets = sorted(set(ood_offsets) & set(parsed_offsets))
+            if overlap_offsets:
+                raise ValueError(
+                    f"eval_ood_offsets must be disjoint from training offsets "
+                    f"{parsed_offsets}, overlap: {overlap_offsets}"
+                )
+            for offset in ood_offsets:
+                if offset >= min_train_size:
+                    raise ValueError(
+                        f"eval_ood_offsets entry {offset} must be < min(training alphabet sizes) "
+                        f"({min_train_size})"
+                    )
+            object.__setattr__(
+                self, "eval_ood_offsets", ",".join(str(n) for n in ood_offsets)
+            )
+
         if self.x_length < 1:
             raise ValueError(f"x_length must be >= 1, got {self.x_length}")
 
@@ -212,6 +336,38 @@ class SuccessorConfig(ExperimentConfig):
         if self.symbol_pool_size is not None:
             return pool[: self.symbol_pool_size]
         return pool
+
+    @property
+    def training_alphabet_sizes(self) -> tuple[int, ...]:
+        """Resolved tuple of training alphabet sizes `(B, ...)`."""
+        if self.alphabet_sizes is not None:
+            return parse_alphabet_sizes_csv(
+                self.alphabet_sizes, field_name="alphabet_sizes"
+            )
+        return (self.alphabet_size,)
+
+    @property
+    def parsed_offsets(self) -> OffsetSpec:
+        """Parsed training offsets (`'all'`, `'nonzero'`, or tuple of ints)."""
+        return parse_offsets_spec(self.offsets, field_name="offsets")
+
+    @property
+    def parsed_eval_ood_alphabet_sizes(self) -> tuple[int, ...]:
+        """Parsed unseen evaluation alphabet sizes (empty tuple if disabled)."""
+        if self.eval_ood_alphabet_sizes is None:
+            return ()
+        return parse_alphabet_sizes_csv(
+            self.eval_ood_alphabet_sizes, field_name="eval_ood_alphabet_sizes"
+        )
+
+    @property
+    def parsed_eval_ood_offsets(self) -> tuple[int, ...]:
+        """Parsed unseen evaluation offsets (empty tuple if disabled)."""
+        if self.eval_ood_offsets is None:
+            return ()
+        return parse_offsets_csv(
+            self.eval_ood_offsets, field_name="eval_ood_offsets"
+        )
 
     @property
     def use_token_type(self) -> bool:
