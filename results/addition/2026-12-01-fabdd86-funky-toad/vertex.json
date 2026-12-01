@@ -1,0 +1,19 @@
+{
+  "job_name": "projects/295887947850/locations/asia-southeast1/customJobs/4908107481328123904",
+  "job_id": "4908107481328123904",
+  "display_name": "addition-2026-12-01-fabdd86-funky-toad",
+  "project": "north-shore-software-ca",
+  "region": "asia-southeast1",
+  "experiment": "addition",
+  "variant": "ar",
+  "run_name": "2026-12-01-fabdd86-funky-toad",
+  "git_commit_sha": "fabdd86c2d8eacfb278b2af7a4a38abe1003a774",
+  "repo_url": "https://github.com/louiseightsix/yessir.git",
+  "image_uri": "us-docker.pkg.dev/north-shore-software-ca/yessir-us/runner:latest",
+  "gcs_run_uri": "gs://yessir-results-us/results/addition/2026-12-01-fabdd86-funky-toad",
+  "machine_type": "g2-standard-4",
+  "accelerator_type": "NVIDIA_L4",
+  "accelerator_count": 1,
+  "submitted_at": "2026-12-01T16:55:30.069688Z",
+  "scheduling": "standard"
+}
