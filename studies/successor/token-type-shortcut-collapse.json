@@ -1,0 +1,35 @@
+{
+  "title": "Token-type shortcut attention collapse on cls",
+  "status": "in_progress",
+  "kind": "ablation",
+  "question": "Why does cls with token_type_pe stall indefinitely on the uniform-over-alphabet saddle when symbol_pool_size > alphabet_size, and which representation or optimisation interventions prevent it?",
+  "headline_metric": "step_accuracy",
+  "notes": [
+    "Mechanism observed in checkpoint probes (B = 10, L = 8, pool = 32): filtering the 32-symbol pool down to the 10 in-context alphabet symbols offers a large early loss drop (ce_sym from ln(32) = 3.47 to ln(10) = 2.30). Because SubspaceEmbedding tags ALPHABET vs. INPUT with unit-norm one-hot token_type_ids directly in Layer 0, 31 of 32 attention heads across Layers 0-3 slam onto ALPHABET (score gap +6 to +23.5, softmax weight on INPUT = 0.00), starving INPUT of gradients (|dLoss/dx_in| = 1e-6 vs. 3.4e-3 on pool = 10 and 8.8e-4 on nope).",
+    "Removing the 32 -> 10 filtering shortcut (symbol_pool_size = 10, still 10! = 3.6M permutations) or removing token_type_ids (nope) avoids the collapse, whereas removing weight decay (wd = 0.0) or doubling training to 10k steps does not.",
+    "Planned follow-ups: (1) verify token_type_nope collapses identically to token_type_pe while nope converges by 10k steps; (2) sweep symbol_pool_size above B = 10 (e.g. 10, 12, 16, 24, 32) to locate the collapse threshold; (3) test softer early optimisation (longer warmup, lower lr) and architectural logit bounds (QK-Norm, attention dropout) as remedies."
+  ],
+  "runs": [
+    {
+      "run_name": "2026-12-01-7292b78-kind-snake",
+      "label": "cls (token_type_pe, pool=32, 10k)",
+      "note": "Baseline collapse: flat on ln(10)/2 = 1.155 for 10k steps (9.7% step_acc); Layers 0-3 saturate on ALPHABET (score gap up to +23.5), leaving |dLoss/dx_in| on INPUT at 1.0e-6."
+    },
+    {
+      "run_name": "2026-12-01-7292b78-smiling-crow",
+      "label": "cls (token_type_pe, wd=0, 5k)",
+      "note": "Rules out weight decay: collapses identically to kind-snake (loss 1.154, 9.5% step_acc, Layers 0-3 A = 0.86-1.00, X = 0.00, |dLoss/dx_in| on INPUT = 2.0e-6)."
+    },
+    {
+      "run_name": "2026-12-01-7292b78-smart-doe",
+      "label": "cls (token_type_pe, pool=10, 5k)",
+      "note": "Removes the 32 -> 10 filtering shortcut: avoids collapse, forms q -> x_k head L1H5 (0.997 attn), suppresses P(x_k) to 0.0014 (loss below ln(9)/2 = 1.099 by step 750), and climbs to 36.7% step_acc at 5k."
+    },
+    {
+      "run_name": "2026-12-01-7292b78-great-kitten",
+      "label": "cls (nope, pool=32, 5k)",
+      "note": "Removes token_type_ids: Layer 0 stays uncollapsed (A = 0.41, X = 0.33), Layer 2 forms dedicated INPUT heads (L2H2/L2H5 at 99-100% X, |dLoss/dx_in| = 8.8e-4), and loss breaks below ln(10)/2 to 1.142 (ce_sym = 2.281) by step 5k."
+    }
+  ],
+  "conclusion": null
+}
