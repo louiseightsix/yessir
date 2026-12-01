@@ -1,12 +1,73 @@
 {
   "title": "Zero-shot length extrapolation",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "comparison",
   "question": "Which variants and positional schemes (token_type_pe, token_type_nope, nope, explicit base-B addressing) can generalise zero-shot to operands longer than max_length?",
   "notes": [
     "Sinusoidal position_ids (token_type_pe) solve columns up to max_length and fail on unseen positions; nope and explicit base-B addressing have no hard position ceiling.",
     "Confound for addressed_* at max_length = 20: evaluating on L = 21..40 introduces unseen address widths or most-significant address digits in every base, and in B = 10 the digit s_2 in the 10^1 slot appears only on the carry-overflow column k = 20 during training—directly conflicting with non-overflow columns k = 20..29 at test time. Check per-base extrap_len splits and address_accuracy, or adjust max_length to separate unseen address digits from genuine length extrapolation."
   ],
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-11-18-3a69456-wondrous-kodiak",
+      "label": "cls (token_type_pe)",
+      "note": "Solves columns up to max_length (53.2% extrap_len step acc) then hits the sinusoidal PE wall (0.0% EM)."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-adjusted-heron",
+      "label": "step_ar (token_type_pe, query tokens)",
+      "note": "Highest extrap_len step accuracy (65.7%) by solving columns 0..20 reliably, but 0.0% EM past the PE wall."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-harmless-quetzal",
+      "label": "step_fork (token_type_pe)",
+      "note": "Same PE wall pattern on step_fork (60.7% step acc, 0.0% EM)."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-rational-grub",
+      "label": "cls (token_type_nope)",
+      "note": "No hard PE ceiling yields slight non-zero EM (0.5% final / 3.0% peak), but lower step accuracy than PE (33.7%)."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-robust-squid",
+      "label": "step_ar (token_type_nope, sum_first, query tokens)",
+      "note": "step_ar without PE in sum_first order reaches 0.5% EM and 37.5% step accuracy on L = 21..40."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-glowing-amoeba",
+      "label": "step_ar (token_type_nope, carry_first, query tokens)",
+      "note": "Highest final extrap_len EM on bases={2,4,8,10} (2.5% EM, 37.6% step acc), though still far from length generalisation."
+    },
+    {
+      "run_name": "2026-11-19-ff075f9-picked-husky",
+      "label": "cls (nope)",
+      "note": "Pure nope cls achieves 0.5% final EM (1.5% peak) and 24.2% step accuracy on L = 21..40."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-fluent-duckling",
+      "label": "step_ar (nope, carry_first, query tokens)",
+      "note": "Pure nope step_ar reaches 37.1% step accuracy and 0.0% EM on L = 21..40."
+    },
+    {
+      "run_name": "2026-11-18-3a69456-fond-albacore",
+      "label": "ar (nope)",
+      "note": "Full-trace NoPE ar reaches 0.5% final EM (3.0% peak) and 41.0% step accuracy."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-deciding-dodo",
+      "label": "addressed_step_ar (nope, carry_first, query tokens)",
+      "note": "Explicit base-B addressing in harnessed mode drops to 17.3% step accuracy and 0.0% EM on L = 21..40."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-enough-orca",
+      "label": "addressed_ar (include_alphabet=true, L=12..20)",
+      "note": "Reaches 2.0% overall EM (9.5% on extrap_len_base10, 31.5% step acc, 37.2% address acc)—illustrating the per-base address-width confound."
+    },
+    {
+      "run_name": "2026-11-18-add1fb0-stunning-platypus",
+      "label": "addressed_ar (include_alphabet=false, L=12..20)",
+      "note": "Zero-preamble addressed_ar collapses on L = 21..40 (0.0% EM, 3.5% step acc, 5.6% address acc)."
+    }
+  ],
   "conclusion": null
 }
