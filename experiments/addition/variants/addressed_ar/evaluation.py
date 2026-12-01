@@ -204,11 +204,21 @@ def _parse_addressed_ar_rollout(
             ),
             None,
         )
+        corrupted_q0_full_body = (
+            use_query_tokens
+            and starts_with_idx
+            and expected_addr is not None
+            and len(seg_tokens) == len(expected_addr) + body_len
+            and tuple(seg_tokens[: len(expected_addr)]) == expected_addr
+            and first_query_idx == len(expected_addr) + 2
+            and seg_tokens[first_query_idx] == int(q_1)
+        )
         truncated_query_body_eos = (
             use_query_tokens
             and is_last_seg
             and ended_with_eos
             and starts_with_idx
+            and not corrupted_q0_full_body
             and first_query_idx is not None
             and (len(seg_tokens) - first_query_idx) < body_len
         )

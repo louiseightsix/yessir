@@ -253,7 +253,13 @@ def test_addressed_step_ar_spec_example_1_all_modes_and_prefix_consistency():
 
         # 1. sum_first, use_query_tokens=False
         sf_noq = build_addressed_step_ar_step_labelled_example(
-            alphabet, a, b, k, step_order=StepOrder.SUM_FIRST, use_query_tokens=False
+            alphabet,
+            a,
+            b,
+            k,
+            step_order=StepOrder.SUM_FIRST,
+            use_query_tokens=False,
+            embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
         )
         assert sf_noq.example.input_ids == (*prompt_ids, o_k, c_next)
         assert sf_noq.example.token_type_ids == (
@@ -266,7 +272,13 @@ def test_addressed_step_ar_spec_example_1_all_modes_and_prefix_consistency():
 
         # 2. carry_first, use_query_tokens=False
         cf_noq = build_addressed_step_ar_step_labelled_example(
-            alphabet, a, b, k, step_order=StepOrder.CARRY_FIRST, use_query_tokens=False
+            alphabet,
+            a,
+            b,
+            k,
+            step_order=StepOrder.CARRY_FIRST,
+            use_query_tokens=False,
+            embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
         )
         assert cf_noq.example.input_ids == (*prompt_ids, c_next, o_k)
         assert cf_noq.example.token_type_ids == (
@@ -279,7 +291,13 @@ def test_addressed_step_ar_spec_example_1_all_modes_and_prefix_consistency():
 
         # 3. sum_first, use_query_tokens=True
         sf_q = build_addressed_step_ar_step_labelled_example(
-            alphabet, a, b, k, step_order=StepOrder.SUM_FIRST, use_query_tokens=True
+            alphabet,
+            a,
+            b,
+            k,
+            step_order=StepOrder.SUM_FIRST,
+            use_query_tokens=True,
+            embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
         )
         assert sf_q.example.input_ids == (*prompt_ids, q_s, o_k, q_c, c_next, q_f)
         assert sf_q.example.token_type_ids == (
@@ -301,7 +319,13 @@ def test_addressed_step_ar_spec_example_1_all_modes_and_prefix_consistency():
 
         # 4. carry_first, use_query_tokens=True
         cf_q = build_addressed_step_ar_step_labelled_example(
-            alphabet, a, b, k, step_order=StepOrder.CARRY_FIRST, use_query_tokens=True
+            alphabet,
+            a,
+            b,
+            k,
+            step_order=StepOrder.CARRY_FIRST,
+            use_query_tokens=True,
+            embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
         )
         assert cf_q.example.input_ids == (*prompt_ids, q_c, c_next, q_s, o_k, q_f)
         assert cf_q.example.token_type_ids == (
@@ -326,7 +350,13 @@ def test_addressed_step_ar_spec_example_1_all_modes_and_prefix_consistency():
             t_0, t_1 = pack_step_order(o_k, c_next, order)
             for use_q in (False, True):
                 full_ex = build_addressed_step_ar_step_labelled_example(
-                    alphabet, a, b, k, step_order=order, use_query_tokens=use_q
+                    alphabet,
+                    a,
+                    b,
+                    k,
+                    step_order=order,
+                    use_query_tokens=use_q,
+                    embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
                 )
                 sup_indices = [
                     i for i, lbl in enumerate(full_ex.labels) if lbl != IGNORE_INDEX
@@ -342,6 +372,7 @@ def test_addressed_step_ar_spec_example_1_all_modes_and_prefix_consistency():
                         partial_tokens,
                         step_order=order,
                         use_query_tokens=use_q,
+                        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
                     )
                     end = sup_indices[pass_idx] + 1
                     assert partial_ex.input_ids == full_ex.example.input_ids[:end]
@@ -380,6 +411,7 @@ def test_addressed_step_ar_spec_example_2_zero_preamble_and_multidigit_addresses
         step_order=StepOrder.SUM_FIRST,
         use_query_tokens=True,
         include_alphabet=False,
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
     )
     expected_ids = (
         bos,
@@ -446,6 +478,7 @@ def test_addressed_step_ar_spec_example_2_zero_preamble_and_multidigit_addresses
         step_order=StepOrder.SUM_FIRST,
         use_query_tokens=False,
         include_alphabet=False,
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
     )
     addr_3 = encode_address(3, bin_alpha)
     assert addr_3 == (ord("b"), ord("b"))
@@ -733,6 +766,7 @@ def test_evaluate_and_rollout_addressed_step_ar_with_real_transformer_and_valida
         step_order=StepOrder.CARRY_FIRST,
         use_query_tokens=True,
         include_alphabet=False,
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
     )
     assert 0.0 <= metrics.exact_match <= 1.0
     assert 0.0 <= metrics.step_accuracy <= 1.0
@@ -746,6 +780,7 @@ def test_evaluate_and_rollout_addressed_step_ar_with_real_transformer_and_valida
         step_order=StepOrder.CARRY_FIRST,
         use_query_tokens=True,
         include_alphabet=False,
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
     )
     assert 1 <= len(steps) <= 3
 
@@ -770,9 +805,55 @@ def test_evaluate_and_rollout_addressed_step_ar_with_real_transformer_and_valida
             cls_model,
             iter_problems(bases=(2,), min_length=1, max_length=1, seed=1),
             num_problems=1,
+            embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
         )
     with pytest.raises(ValueError, match="SubspaceLMHead"):
-        rollout_addressed_step_ar(cls_model, b"01", b"0", b"1")
+        rollout_addressed_step_ar(
+            cls_model,
+            b"01",
+            b"0",
+            b"1",
+            embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
+        )
+
+
+def test_addressed_step_ar_helpers_default_to_nope():
+    """Standalone `addressed_step_ar` helpers default to `EmbeddingMode.NOPE`, matching `AdditionAddressedStepArConfig`."""
+    ex = build_addressed_step_ar_example(b"01", b"10", b"11", ord("0"))
+    assert ex.token_type_ids is None
+    assert ex.position_ids is None
+
+    labelled = build_addressed_step_ar_step_labelled_example(b"01", b"10", b"11", 0)
+    assert labelled.example.token_type_ids is None
+    assert labelled.example.position_ids is None
+
+    seed_everything(0)
+    nope_model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=0,
+    )
+    problems = list(
+        itertools.islice(
+            iter_problems(bases=(2, 3), min_length=1, max_length=3, seed=19), 4
+        )
+    )
+    metrics = evaluate_addressed_step_ar(
+        nope_model,
+        problems,
+        num_problems=4,
+        batch_size=2,
+    )
+    assert 0.0 <= metrics.exact_match <= 1.0
+    assert 0.0 <= metrics.step_accuracy <= 1.0
+    assert 0.0 <= metrics.halt_accuracy <= 1.0
+
+    steps = rollout_addressed_step_ar(nope_model, b"01", b"10", b"11")
+    assert 1 <= len(steps) <= 3
 
 
 def test_evaluate_addressed_step_ar_token_budget_subchunking_is_invariant(

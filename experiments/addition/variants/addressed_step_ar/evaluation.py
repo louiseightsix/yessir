@@ -443,7 +443,7 @@ def evaluate_addressed_step_ar(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
-    embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    embedding_mode: EmbeddingMode = EmbeddingMode.NOPE,
     per_base_metrics: dict[int, EvalMetrics] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> EvalMetrics:

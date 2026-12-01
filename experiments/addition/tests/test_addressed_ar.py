@@ -1100,6 +1100,203 @@ def test_evaluate_addressed_ar_multidigit_premature_body_eos():
     assert m3.syntax_malformation == 0.0
 
 
+def test_parse_addressed_ar_rollout_corrupted_q0_valid_q1_final_block():
+    """Corrupted `Q_0` with valid `Q_1` in a full final block keeps valid address, halt, and values."""
+    from experiments.addition.variants.addressed_ar.evaluation import (
+        _parse_addressed_ar_rollout,
+    )
+
+    idx = int(AdditionToken.IDX)
+    eos = int(SpecialToken.EOS)
+    q_s = int(AdditionToken.QUERY_SUM)
+    q_c = int(AdditionToken.QUERY_CARRY)
+
+    # Multi-digit final address (`k = 3`, `addr(3) = b"11"` in base 2):
+    # `[IDX] + addr(3) + [wrong_q0, v_0, QUERY_CARRY, v_1, EOS]`.
+    prob4 = AdditionProblem(alphabet=tuple(b"01"), a=tuple(b"111"), b=tuple(b"1"))
+    steps4 = reference_add(prob4.alphabet, prob4.a, prob4.b)
+    assert len(steps4) == 4
+    prefix_0_to_2 = list(
+        build_addressed_ar_trace_tokens(
+            steps4[:3],
+            prob4.alphabet,
+            step_order=StepOrder.SUM_FIRST,
+            use_query_tokens=True,
+        )
+    )
+    v_0 = steps4[3].sum_digit
+    v_1 = steps4[3].carry_out
+    corrupted_q0_rollout = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("x"),  # corrupted Q_0 (non-query byte)
+        v_0,
+        q_c,  # valid Q_1
+        v_1,
+        eos,
+    ]
+    parsed = _parse_addressed_ar_rollout(
+        corrupted_q0_rollout,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert len(parsed) == 4
+    final_pred = parsed[-1]
+    assert final_pred.address_ok is True
+    assert final_pred.syntax_ok is False
+    assert final_pred.halt_ok is True
+    assert final_pred.sum_digit == v_0
+    assert final_pred.carry_out == v_1
+
+    m = evaluate_addressed_ar(
+        _ScriptedEvalAddressedArModel([prob4], [corrupted_q0_rollout]),  # ty: ignore[invalid-argument-type]
+        [prob4],
+        num_problems=1,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert m.exact_match == 0.0
+    assert m.address_accuracy == 1.0
+    assert m.halt_accuracy == 1.0
+    assert m.digit_accuracy == pytest.approx(0.75)
+    assert m.step_accuracy == pytest.approx(0.75)
+    assert m.syntax_malformation == 1.0
+
+    # Same check under `CARRY_FIRST` (`Q_0 = QUERY_CARRY`, `Q_1 = QUERY_SUM`).
+    prefix_cf = list(
+        build_addressed_ar_trace_tokens(
+            steps4[:3],
+            prob4.alphabet,
+            step_order=StepOrder.CARRY_FIRST,
+            use_query_tokens=True,
+        )
+    )
+    corrupted_q0_cf = [
+        *prefix_cf,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("x"),
+        v_1,  # carry_out first
+        q_s,  # valid Q_1
+        v_0,  # sum_digit second
+        eos,
+    ]
+    parsed_cf = _parse_addressed_ar_rollout(
+        corrupted_q0_cf,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.CARRY_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_cf[-1].address_ok is True
+    assert parsed_cf[-1].syntax_ok is False
+    assert parsed_cf[-1].halt_ok is True
+    assert parsed_cf[-1].sum_digit == v_0
+    assert parsed_cf[-1].carry_out == v_1
+
+    # Genuinely truncated query body (`[IDX] + addr(3) + [Q_0, v_0, EOS]`) and
+    # wrong-length addresses (`addr_short` / `addr_long`) still behave as expected.
+    truncated_q = [*prefix_0_to_2, idx, ord("1"), ord("1"), q_s, v_0, eos]
+    parsed_trunc = _parse_addressed_ar_rollout(
+        truncated_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_trunc[-1].address_ok is True
+    assert parsed_trunc[-1].syntax_ok is False
+    assert parsed_trunc[-1].halt_ok is False
+    assert parsed_trunc[-1].sum_digit == v_0
+    assert parsed_trunc[-1].carry_out == eos
+
+    short_addr_q = [*prefix_0_to_2, idx, ord("1"), q_s, v_0, q_c, v_1, eos]
+    parsed_short = _parse_addressed_ar_rollout(
+        short_addr_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_short[-1].address_ok is False
+    assert parsed_short[-1].syntax_ok is False
+    assert parsed_short[-1].halt_ok is True
+
+    long_addr_q = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("0"),
+        q_s,
+        v_0,
+        q_c,
+        v_1,
+        eos,
+    ]
+    parsed_long = _parse_addressed_ar_rollout(
+        long_addr_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_long[-1].address_ok is False
+    assert parsed_long[-1].syntax_ok is False
+    assert parsed_long[-1].halt_ok is True
+
+    # Over-long wrong address sharing `addr(3)` as prefix + genuinely truncated query body:
+    long_addr_trunc_q = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("0"),
+        q_s,
+        v_0,
+        q_c,
+        eos,
+    ]
+    parsed_long_trunc = _parse_addressed_ar_rollout(
+        long_addr_trunc_q,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_long_trunc[-1].address_ok is False
+    assert parsed_long_trunc[-1].syntax_ok is False
+    assert parsed_long_trunc[-1].halt_ok is False
+
+    # Two extra address digits sharing `addr(3)` prefix + truncated `[Q_0, v_0, EOS]`:
+    long_addr_trunc_q0 = [
+        *prefix_0_to_2,
+        idx,
+        ord("1"),
+        ord("1"),
+        ord("0"),
+        ord("1"),
+        q_s,
+        v_0,
+        eos,
+    ]
+    parsed_long_trunc_q0 = _parse_addressed_ar_rollout(
+        long_addr_trunc_q0,
+        prob4.alphabet,
+        num_steps=len(steps4),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+    )
+    assert parsed_long_trunc_q0[-1].address_ok is False
+    assert parsed_long_trunc_q0[-1].syntax_ok is False
+    assert parsed_long_trunc_q0[-1].halt_ok is False
+
+
 def test_evaluate_and_rollout_addressed_ar_with_real_transformer_and_validation():
     seed_everything(0)
     model = Transformer(

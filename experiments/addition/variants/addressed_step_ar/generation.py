@@ -24,7 +24,7 @@ def rollout_addressed_step_ar(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
-    embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
+    embedding_mode: EmbeddingMode = EmbeddingMode.NOPE,
     dtype: str | torch.dtype | None = None,
 ) -> list[tuple[Token, Token, Token]]:
     """Run free-running greedy `addressed_step_ar` execution step by step on `(alphabet, a, b)`.
