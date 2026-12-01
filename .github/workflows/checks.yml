@@ -20,6 +20,6 @@ jobs:
       - name: Lint and typecheck
         run: ./yessir.sh check
 
-      # Convergence tests are hardware-sensitive; run them locally instead.
+      # Convergence tests are slow and hardware-sensitive; skipped by default in pyproject.toml.
       - name: Test
-        run: ./yessir.sh test -m "not convergence"
+        run: ./yessir.sh test
