@@ -859,7 +859,7 @@ def test_cmd_probe_reports_each_region_and_cancels_unanswered_probes(
         ]
     ]
     out = capsys.readouterr().out
-    assert "asia-south1  no answer after 2 min (probe cancelled)" in out
+    assert "asia-south1  no answer after 2m00s (probe cancelled)" in out
 
 
 def test_cmd_probe_cancels_submitted_probes_on_ctrl_c_during_submission(
@@ -876,12 +876,19 @@ def test_cmd_probe_cancels_submitted_probes_on_ctrl_c_during_submission(
         return subprocess.CompletedProcess(cmd, 0, json.dumps({"name": name}), "")
 
     monkeypatch.setattr(subprocess, "run", _fake_run)
-    with pytest.raises(KeyboardInterrupt):
-        cmd_probe(_sample_settings(), regions=["us-east4", "us-central1", "us-west1"])
+    # Ctrl-C stops the probe without a traceback and still reports every region.
+    outcomes = cmd_probe(
+        _sample_settings(), regions=["us-east4", "us-central1", "us-west1"]
+    )
 
     # us-east4 was submitted before the interrupt, so it is cancelled; us-west1 never was.
     assert [c[3] for c in calls] == ["create", "create", "cancel"]
     assert calls[-1][4] == "projects/123/locations/us-east4/customJobs/us-east4"
+    assert outcomes == {
+        "us-east4": "waiting",
+        "us-central1": "not submitted",
+        "us-west1": "not submitted",
+    }
 
 
 def _fail_if_asked(prompt: str) -> str:

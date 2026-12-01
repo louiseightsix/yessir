@@ -965,12 +965,16 @@ def cmd_probe(
                     + ", ".join(waiting),
                     flush=True,
                 )
+    except KeyboardInterrupt:
+        # Ctrl-C is how you stop early once you've seen enough, so it isn't an
+        # error: cancel what's left (below) and still print the summary.
+        print("\nInterrupted.", flush=True)
     finally:
         # Also runs on Ctrl-C, so an abandoned probe can't grab a GPU later.
         if waiting:
             print(f"Cancelling {len(waiting)} unanswered probe(s)...", flush=True)
         for region in waiting:
-            subprocess.run(
+            res = subprocess.run(
                 [
                     "gcloud",
                     "ai",
@@ -981,16 +985,27 @@ def cmd_probe(
                     region,
                 ],
                 capture_output=True,
+                text=True,
                 check=False,
             )
-            print(f"  {region}: cancelled", flush=True)
+            # Vertex cancels asynchronously: success means the request was accepted.
+            if res.returncode == 0:
+                print(f"  {region}: cancel requested", flush=True)
+            else:
+                print(
+                    f"  {region}: could not cancel {job_names[region]}: "
+                    f"{res.stderr.strip()}",
+                    flush=True,
+                )
 
+    stopped_after = _elapsed(clock() - start)
     width = max(len(r) for r in regions)
     print(f"\n{'REGION':<{width}}  OUTCOME")
     for region in regions:
-        outcome = outcomes[region]
+        # A region has no outcome if Ctrl-C came before its probe was submitted.
+        outcome = outcomes.setdefault(region, "not submitted")
         if outcome == "waiting":
-            outcome = f"no answer after {wait_minutes:g} min (probe cancelled)"
+            outcome = f"no answer after {stopped_after} (probe cancelled)"
         print(f"{region:<{width}}  {outcome}")
     return outcomes
 
