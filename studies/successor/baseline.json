@@ -1,6 +1,6 @@
 {
   "title": "Baseline convergence across variants and embedding modes",
-  "status": "draft",
+  "status": "in_progress",
   "kind": "exploratory",
   "question": "On a clean, non-memorisable in-context baseline (symbol_pool_size = 32, alphabet_size = 10, x_length = 8, fixed +1 offset), do cls (token_type_pe, token_type_nope, nope) and ar each converge to ~100% exact match, and after how many optimiser steps?",
   "notes": [
@@ -8,6 +8,12 @@
     "symbol_pool_size = 32, alphabet_size = 10, x_length = 8 (symbol_set = all, resample_alphabet = true) gives high per-token exposure while keeping P(32, 10) > 10^14 alphabets (negligible train/eval overlap), B >= n_heads (8), and enough output positions for wrap-around sampling and downstream corruption probes.",
     "Hold d_model = 512 (fixed_d_model = true on cls), n_layers = 6, batch_size, max_steps (identical cosine LR schedule), and a fine-grained eval_every constant across the four runs so steps-to-convergence is directly comparable."
   ],
-  "runs": [],
+  "runs": [
+    {
+      "run_name": "2026-12-01-72c6a28-vocal-yeti",
+      "label": "ar (10k)",
+      "note": "Reaches >=95% EM at 5,300 steps, >=99% at 7,400, first 100% at 9,100, and 100% final (exact_match, step_accuracy, halt_accuracy, wrap_around_accuracy = 1.0); 948.9s wall-clock (925.0s training) on mps; checkpoint saved."
+    }
+  ],
   "conclusion": null
 }
