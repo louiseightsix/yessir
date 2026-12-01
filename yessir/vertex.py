@@ -868,58 +868,72 @@ def cmd_probe(
 
     Returns `{region: outcome}`, with outcomes as in `probe_outcome`.
     """
+    accelerator = f"{settings.accelerator_count}x {settings.accelerator_type}"
     if regions is None:
+        print(
+            f"Looking up regions with {settings.accelerator_type} quota...", flush=True
+        )
         gpu_type = settings.accelerator_type.removeprefix("NVIDIA_")
         quotas = _fetch_gpu_quota(settings)
         regions = sorted(r for r, gpus in quotas.items() if gpus.get(gpu_type, 0) != 0)
         if not regions:
             print(f"No region has quota for {settings.accelerator_type}.")
             return {}
+    print(
+        f"Probing {len(regions)} region(s) for {settings.machine_type} + {accelerator}: "
+        + ", ".join(regions),
+        flush=True,
+    )
 
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
     job_names: dict[str, str] = {}
     outcomes: dict[str, str] = {}
-    with tempfile.TemporaryDirectory(prefix="yessir-probe-") as tmp:
-        spec_path = Path(tmp) / "probe_spec.json"
-        spec_path.write_text(
-            json.dumps(build_probe_job_spec(settings)), encoding="utf-8"
-        )
-        for region in regions:
-            try:
-                stdout = _run_checked(
-                    [
-                        "gcloud",
-                        "ai",
-                        "custom-jobs",
-                        "create",
-                        "--project",
-                        settings.project,
-                        "--region",
-                        region,
-                        "--display-name",
-                        f"gpuprobe-{region}-{stamp}",
-                        "--config",
-                        str(spec_path),
-                        "--format=json",
-                    ]
-                )
-            except RuntimeError as e:
-                # One region refusing the job (e.g. a disabled API) shouldn't stop the rest.
-                outcomes[region] = (
-                    f"error: could not submit ({str(e).splitlines()[-1]})"
-                )
-                continue
-            job_names[region] = str(json.loads(stdout).get("name", ""))
-            outcomes[region] = "waiting"
-    print(
-        f"Submitted {len(job_names)} probe(s) for {settings.machine_type} + "
-        f"{settings.accelerator_count}x {settings.accelerator_type}; "
-        f"waiting up to {wait_minutes:g} min."
-    )
-
+    # Regions whose probe is submitted but has no answer yet. Kept up to date from
+    # the first submission on, so Ctrl-C at any point cancels exactly these.
+    waiting: list[str] = []
     start = clock()
-    waiting = [r for r in regions if outcomes[r] == "waiting"]
     try:
+        with tempfile.TemporaryDirectory(prefix="yessir-probe-") as tmp:
+            spec_path = Path(tmp) / "probe_spec.json"
+            spec_path.write_text(
+                json.dumps(build_probe_job_spec(settings)), encoding="utf-8"
+            )
+            for region in regions:
+                try:
+                    stdout = _run_checked(
+                        [
+                            "gcloud",
+                            "ai",
+                            "custom-jobs",
+                            "create",
+                            "--project",
+                            settings.project,
+                            "--region",
+                            region,
+                            "--display-name",
+                            f"gpuprobe-{region}-{stamp}",
+                            "--config",
+                            str(spec_path),
+                            "--format=json",
+                        ]
+                    )
+                except RuntimeError as e:
+                    # One region refusing the job (e.g. a disabled API) shouldn't stop the rest.
+                    reason = str(e).splitlines()[-1]
+                    outcomes[region] = f"error: could not submit ({reason})"
+                    print(f"  {region}: could not submit: {reason}", flush=True)
+                    continue
+                job_names[region] = str(json.loads(stdout).get("name", ""))
+                outcomes[region] = "waiting"
+                waiting.append(region)
+                job_id = job_names[region].rsplit("/", 1)[-1]
+                print(f"  {region}: submitted (job {job_id})", flush=True)
+
+        print(
+            f"Checking every {poll_seconds:g}s for up to {wait_minutes:g} min "
+            "(Ctrl-C cancels the remaining probes)...",
+            flush=True,
+        )
         while waiting and clock() - start < wait_minutes * 60:
             sleep(poll_seconds)
             for region in list(waiting):
@@ -941,10 +955,20 @@ def cmd_probe(
                 if outcome != "waiting":
                     outcomes[region] = outcome
                     waiting.remove(region)
-                    elapsed = (clock() - start) / 60
-                    print(f"  {region}: {outcome} (after {elapsed:.0f} min)")
+                    print(
+                        f"  [{_elapsed(clock() - start)}] {region}: {outcome}",
+                        flush=True,
+                    )
+            if waiting:
+                print(
+                    f"  [{_elapsed(clock() - start)}] still waiting: "
+                    + ", ".join(waiting),
+                    flush=True,
+                )
     finally:
         # Also runs on Ctrl-C, so an abandoned probe can't grab a GPU later.
+        if waiting:
+            print(f"Cancelling {len(waiting)} unanswered probe(s)...", flush=True)
         for region in waiting:
             subprocess.run(
                 [
@@ -959,15 +983,22 @@ def cmd_probe(
                 capture_output=True,
                 check=False,
             )
+            print(f"  {region}: cancelled", flush=True)
 
     width = max(len(r) for r in regions)
     print(f"\n{'REGION':<{width}}  OUTCOME")
     for region in regions:
         outcome = outcomes[region]
         if outcome == "waiting":
-            outcome = f"still waiting after {wait_minutes:g} min (probe cancelled)"
+            outcome = f"no answer after {wait_minutes:g} min (probe cancelled)"
         print(f"{region:<{width}}  {outcome}")
     return outcomes
+
+
+def _elapsed(seconds: float) -> str:
+    """Format a duration as `MmSSs`, e.g. `3m05s`."""
+    minutes, secs = divmod(int(seconds), 60)
+    return f"{minutes}m{secs:02d}s"
 
 
 class RunNotFoundError(ValueError):
