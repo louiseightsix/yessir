@@ -6,7 +6,8 @@
   "headline_metric": "extrap_len_exact_match",
   "notes": [
     "Sinusoidal position_ids (token_type_pe) solve columns up to max_length and fail on unseen positions; nope and explicit base-B addressing have no hard position ceiling.",
-    "Confound for addressed_* at max_length = 20: any >= 2x extrapolation span [max_length + 1, eval_extrap_max_length] necessarily crosses either an address-width boundary or an unseen most-significant address digit value in every base B >= 2. Furthermore, column k = max_length is seen during training only on carry-overflow (o_k = s_1, c_{k+1} = s_0, halt = true) across B = 2, 4, and 10 (not just B = 10), conflicting with non-overflow columns at test time. Check per-base extrap_len_base{b} splits and address_accuracy (recorded for addressed_ar only, since addressed_step_ar receives harness-supplied addresses)."
+    "Confound for addressed_* at max_length = 20: any >= 2x extrapolation span [max_length + 1, eval_extrap_max_length] necessarily crosses either an address-width boundary or an unseen most-significant address digit value in every base B >= 2. Furthermore, column k = max_length is seen during training only on carry-overflow (o_k = s_1, c_{k+1} = s_0, halt = true) across B = 2, 4, and 10 (not just B = 10), conflicting with non-overflow columns at test time. Check per-base extrap_len_base{b} splits and address_accuracy (recorded for addressed_ar only, since addressed_step_ar receives harness-supplied addresses).",
+    "Prototype lead (unreviewed): length extrapolation (L = 21..40) was also unsolved in the prototype — top extrap_len exact match was 10.0% peak (475k, 2.4% final) on SM-Seq-T4 (500k steps) and 7.0% final/peak on AR-T2 (95k steps), with mid-run evals at N = 100."
   ],
   "runs": [
     {

@@ -7,7 +7,8 @@
   "notes": [
     "Key levers to test: training base set size and density (e.g. {2, 10} vs. {2, 4, 8, 10} vs. denser sets), variant and embedding mode, sum_first vs. carry_first emission order, and weight decay.",
     "Watch for OOD overtraining decay: zero-shot base accuracy often peaks mid-training and drops as in-domain loss approaches zero, so evaluate across checkpoints rather than only at the final step.",
-    "Keep p_prior = 0.0 so OOD symbols stay trained. For addressed_ar and addressed_step_ar trained on bases = \"2,4,8,10\" with max_length = 20, ood_base3 introduces unseen 3-digit address combinations (s_2 at addr[1] on k = 15..17 and s_2 at addr[2] on k = 18..20, affecting ~43.75% of ood_base3 problems)."
+    "Keep p_prior = 0.0 so OOD symbols stay trained. For addressed_ar and addressed_step_ar trained on bases = \"2,4,8,10\" with max_length = 20, ood_base3 introduces unseen 3-digit address combinations (s_2 at addr[1] on k = 15..17 and s_2 at addr[2] on k = 18..20, affecting ~43.75% of ood_base3 problems).",
+    "Prototype lead (unreviewed, not directly apples-to-apples): top ood_base3 exact match was 80.7% final on SM-Seq-T4 (step_ar, 100k steps, 10k eval problems, 99.8% ID EM; runner-up 77.2% final on zero-preamble SM-SeqRev-T7 at 86.8% ID EM). Key diffs vs. live: learned 64-d role embeddings with per-query roles ([S]/[C]/[F]) instead of frozen 16-d token_type_ids (SPECIAL), and 100% triggered carry chains instead of 50/50 triggered/foil."
   ],
   "runs": [
     {
