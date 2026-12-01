@@ -1,0 +1,13 @@
+{
+  "title": "Residual-stream scratchpad size across variants and embedding modes",
+  "status": "draft",
+  "kind": "sweep",
+  "question": "Can a transformer solve in-context successor lookup without dedicated residual-stream scratchpad dimensions (d_scratch = 0), and how does the minimum required d_scratch threshold differ across cls embedding modes (token_type_pe, token_type_nope, nope) and ar?",
+  "notes": [
+    "For cls with nope or token_type_nope, set fixed_d_model = false so effective_d_scratch actually equals d_scratch (otherwise dropped slices are added back into effective_d_scratch).",
+    "Start from a task config that reliably converges and sweep d_scratch (e.g. 0, 8, 16, 32, 64, 128, 256), keeping d_model divisible by n_heads (at n_heads = 8, d_scratch = 0 is valid for every mode: d_model = 304, 272, or 256). At d_scratch = 0, ar's parameter-free SubspaceLMHead reads directly from the 256-d token slice that intermediate layers must write into, whereas cls uses untied readout heads.",
+    "Use the full 240-byte symbol pool (symbol_set = all, symbol_pool_size = null): shrinking symbol_pool_size leaves unused coordinates in the 256-d one-hot token slice permanently zero at input, silently acting as free scratchpad dimensions even at d_scratch = 0."
+  ],
+  "runs": [],
+  "conclusion": null
+}

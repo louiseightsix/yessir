@@ -1,0 +1,13 @@
+{
+  "title": "Training with corrupted output tokens",
+  "status": "draft",
+  "kind": "exploratory",
+  "question": "Starting from a converging teacher-forced baseline, how does corrupting earlier output tokens during training affect convergence and steps to converge?",
+  "notes": [
+    "Because ground-truth o_k in successor does not depend on o_{<k}, keep target labels unchanged and corrupt only input_ids in the teacher-forced output sequence (requiring L >= 2; testing per-token corruption rate and type: wrong in-alphabet symbol, out-of-alphabet symbol byte, stray [SEP]).",
+    "Compare across cls embedding modes (token_type_pe, token_type_nope, nope) and ar.",
+    "Optionally evaluate converged models under the output-corruption-eval protocol to check whether noisy training improves robustness."
+  ],
+  "runs": [],
+  "conclusion": null
+}

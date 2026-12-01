@@ -2,10 +2,11 @@
   "title": "Impact of alphabet size",
   "status": "draft",
   "kind": "sweep",
-  "question": "How do convergence speed, step accuracy, and wrap-around accuracy scale as the in-context alphabet size (B) grows?",
+  "question": "How do optimiser steps to convergence, step accuracy, and wrap-around accuracy scale as the in-context alphabet size B grows?",
   "notes": [
     "Hold symbol_pool_size fixed across the entire sweep (>= max B tested) so only alphabet_size varies; a smaller fixed pool (e.g. symbol_pool_size = 32) speeds up convergence compared to the full 240-byte pool without confounding pool size with B.",
-    "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3."
+    "At B = 2, [a, b] and [b, a] define the same cyclic swap, so order-sensitive lookup only starts at B = 3.",
+    "At n = 1, only 1 / B of steps wrap around, so step_accuracy reaches 1 - 1 / B even if wrap-around fails completely and large B needs enough num_eval_problems to sample wrap-around steps reliably."
   ],
   "runs": [],
   "conclusion": null

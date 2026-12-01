@@ -1,10 +1,12 @@
 {
-  "title": "In-context +n offset generalisation at fixed alphabet size",
+  "title": "Fixed alphabet size with unseen in-context +n offsets",
   "status": "draft",
   "kind": "exploratory",
-  "question": "At a fixed alphabet size B, when the cyclic offset n is given in context as a symbol s_n from the alphabet, can a transformer generalise zero-shot to held-out offsets (both interpolation and extrapolation) rather than memorising a static (i, n) position-pair lookup table?",
+  "question": "At a fixed alphabet size B, when the cyclic offset n is given in context as the rank-n alphabet symbol s_n, can a transformer generalise zero-shot to unseen offsets (both interpolation and extrapolation) by computing (rank(x_k) + n) mod B rather than memorising a static B x B rank-pair lookup table?",
   "notes": [
-    "Because shifts are cyclic mod B, n = B - 1 is equivalent to -1 (distance 1 backwards), so forward-rank extrapolation to larger n differs from cyclic-distance extrapolation when choosing held-out offsets."
+    "Use a sufficiently large fixed alphabet (e.g. B = 16 or 32) so enough training offsets exist to constrain modular addition while leaving distinct held-out offsets.",
+    "Because shifts are cyclic mod B, alphabet rank n (0 .. B - 1) differs from cyclic shift distance min(n, B - n) (peaking at floor(B / 2)): n = B - 1 has the largest rank yet shifts by -1 (distance 1 backwards), whereas training on small forward and backward shifts makes n near B / 2 interpolation in rank yet extrapolation in cyclic distance.",
+    "Compare across cls embedding modes (token_type_pe, token_type_nope, nope) and ar via ood_offset_n{n} and wrap_around_accuracy."
   ],
   "runs": [],
   "conclusion": null
