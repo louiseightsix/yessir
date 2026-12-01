@@ -577,6 +577,78 @@ def test_output_corruption_primitives_and_labelled_builders():
         build_ar_labelled_example(alphabet, x, output_corruption_rate=0.5)
     with pytest.raises(ValueError, match="rng must be provided"):
         build_cls_labelled_example(alphabet, x, output_corruption_rate=0.5)
+    with pytest.raises(ValueError, match="rng must be provided"):
+        build_cls_step_labelled_example(alphabet, x, k=0, output_corruption_rate=0.5)
+
+
+def test_labelled_builders_validate_corruption_boundary_and_x_length():
+    alphabet = tuple(b"0123")
+    x = tuple(b"130")
+    x_single = tuple(b"1")
+    rng = random.Random(7)
+
+    # Invalid rates (negative, > 1.0, NaN, +/-inf) fail even when rate <= 0 or NaN.
+    for bad_rate in (-0.5, 1.5, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError, match="output_corruption_rate"):
+            build_ar_labelled_example(
+                alphabet, x, output_corruption_rate=bad_rate, rng=rng
+            )
+        with pytest.raises(ValueError, match="output_corruption_rate"):
+            build_cls_labelled_example(
+                alphabet, x, output_corruption_rate=bad_rate, rng=rng
+            )
+        with pytest.raises(ValueError, match="output_corruption_rate"):
+            build_cls_step_labelled_example(
+                alphabet, x, k=1, output_corruption_rate=bad_rate, rng=rng
+            )
+
+    # Invalid output_corruption_type is rejected even when output_corruption_rate == 0.0.
+    with pytest.raises(ValueError, match="bogus"):
+        build_ar_labelled_example(
+            alphabet,
+            x,
+            output_corruption_rate=0.0,
+            output_corruption_type="bogus",  # ty: ignore[invalid-argument-type]
+        )
+    with pytest.raises(ValueError, match="bogus"):
+        build_cls_labelled_example(
+            alphabet,
+            x,
+            output_corruption_rate=0.0,
+            output_corruption_type="bogus",  # ty: ignore[invalid-argument-type]
+        )
+    with pytest.raises(ValueError, match="bogus"):
+        build_cls_step_labelled_example(
+            alphabet,
+            x,
+            k=0,
+            output_corruption_rate=0.0,
+            output_corruption_type="bogus",  # ty: ignore[invalid-argument-type]
+        )
+
+    # len(x) == 1 fails when output_corruption_rate > 0, but succeeds at rate 0.0.
+    build_ar_labelled_example(alphabet, x_single, output_corruption_rate=0.0)
+    build_cls_labelled_example(alphabet, x_single, output_corruption_rate=0.0)
+    build_cls_step_labelled_example(alphabet, x_single, k=0, output_corruption_rate=0.0)
+    with pytest.raises(ValueError, match=r"len\(x\) must be >= 2"):
+        build_ar_labelled_example(
+            alphabet, x_single, output_corruption_rate=0.5, rng=rng
+        )
+    with pytest.raises(ValueError, match=r"len\(x\) must be >= 2"):
+        build_cls_labelled_example(
+            alphabet, x_single, output_corruption_rate=0.5, rng=rng
+        )
+    with pytest.raises(ValueError, match=r"len\(x\) must be >= 2"):
+        build_cls_step_labelled_example(
+            alphabet, x_single, k=0, output_corruption_rate=0.5, rng=rng
+        )
+
+    # k == 0 remains valid in build_cls_step_labelled_example when len(x) >= 2 and rate > 0.
+    step0 = build_cls_step_labelled_example(
+        alphabet, x, k=0, output_corruption_rate=1.0, rng=rng
+    )
+    assert step0.labels == (ord("2"), int(SpecialToken.FLAG_CONTINUE))
+    assert len(step0.example) == len(alphabet) + len(x) + 3
 
 
 def test_out_of_alphabet_corruption_respects_restricted_symbol_pool():

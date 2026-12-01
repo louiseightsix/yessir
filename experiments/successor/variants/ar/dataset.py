@@ -72,7 +72,13 @@ class SuccessorArDataset:
             raise ValueError(
                 f"output_corruption_rate must be in 0.0..1.0 and finite, got {output_corruption_rate}"
             )
-        if output_corruption_rate > 0.0:
+        if output_corruption_rate == 0.0:
+            if corruption_type != OutputCorruptionType.WRONG_IN_ALPHABET:
+                raise ValueError(
+                    "output_corruption_type is unused when output_corruption_rate == 0.0; "
+                    f"leave output_corruption_type='wrong_in_alphabet', got {corruption_type.value!r}"
+                )
+        else:
             if x_length < 2:
                 raise ValueError(
                     f"x_length must be >= 2 when output_corruption_rate > 0, got {x_length}"

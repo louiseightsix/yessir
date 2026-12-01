@@ -39,8 +39,16 @@ def _validate_cls_item(item: LabelledExample) -> list[tuple[int, int]]:
             f"expected per-position labels ({len(item.example)}), got {len(item.labels)}"
         )
     target_steps: list[tuple[int, int]] = []
+    seen_supervised = False
     for pos, step in enumerate(item.labels):
-        if not isinstance(step, tuple) or len(step) != 2:
+        if (
+            not isinstance(step, tuple)
+            or len(step) != 2
+            or isinstance(step[0], bool)
+            or not isinstance(step[0], int)
+            or isinstance(step[1], bool)
+            or not isinstance(step[1], int)
+        ):
             raise ValueError(
                 "expected per-position 2-tuple labels (o_k, flag_k) for cls evaluation"
             )
@@ -49,7 +57,12 @@ def _validate_cls_item(item: LabelledExample) -> list[tuple[int, int]]:
                 f"cls step labels at position {pos} must both be IGNORE_INDEX or both supervised, got {step!r}"
             )
         if step[0] != IGNORE_INDEX:
+            seen_supervised = True
             target_steps.append((step[0], step[1]))
+        elif seen_supervised:
+            raise ValueError(
+                "expected non-ignored cls labels to form a contiguous suffix"
+            )
     if not target_steps:
         raise ValueError("expected at least 1 non-ignored step in cls LabelledExample")
     if target_steps[-1][1] != SpecialToken.FLAG_FINISHED:
@@ -272,6 +285,10 @@ def evaluate_cls(
         prefix_len = len(item.example) - n_steps + 1
         prefix = _slice_prefix_example(item.example, prefix_len)
         alphabet, x, parsed_offset = parse_prompt_prefix(prefix.input_ids)
+        if n_steps != len(x):
+            raise ValueError(
+                f"expected {len(x)} cls target steps matching len(x), got {n_steps}"
+            )
         offset = resolve_problem_offset(alphabet, x, target_steps[0][0], parsed_offset)
         targets_per_problem.append(target_steps)
         prefixes.append(prefix)

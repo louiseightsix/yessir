@@ -471,6 +471,100 @@ def test_evaluate_cls_validation_errors():
                 num_problems=1,
             )
 
+    # Non-contiguous cls label mask (supervised before ignored, or trailing ignore)
+    ex_two = build_example(b"0123", b"13", b"2")
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_two,
+                    labels=((ord("2"), int(SpecialToken.FLAG_CONTINUE)),)
+                    + ((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_two) - 2)
+                    + ((ord("0"), int(SpecialToken.FLAG_FINISHED)),),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_two,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_two) - 2)
+                    + (
+                        (ord("0"), int(SpecialToken.FLAG_FINISHED)),
+                        (IGNORE_INDEX, IGNORE_INDEX),
+                    ),
+                )
+            ],
+            num_problems=1,
+        )
+
+    # n_steps != len(x) (both fewer and more target steps than len(x))
+    ex_short_out = build_example(b"0123", b"130", b"")
+    with pytest.raises(ValueError, match="expected 3 cls target steps matching len"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_short_out,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_short_out) - 1)
+                    + ((ord("2"), int(SpecialToken.FLAG_FINISHED)),),
+                )
+            ],
+            num_problems=1,
+        )
+    ex_long_out = build_example(b"0123", b"1", b"20")
+    with pytest.raises(ValueError, match="expected 1 cls target steps matching len"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=ex_long_out,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * (len(ex_long_out) - 3)
+                    + (
+                        (ord("2"), int(SpecialToken.FLAG_CONTINUE)),
+                        (ord("0"), int(SpecialToken.FLAG_CONTINUE)),
+                        (ord("1"), int(SpecialToken.FLAG_FINISHED)),
+                    ),
+                )
+            ],
+            num_problems=1,
+        )
+
+    # Hand-constructed Example with out-of-alphabet x[1] raises ValueError (not KeyError)
+    bad_x_cls = Example(
+        input_ids=(
+            int(SpecialToken.BOS),
+            ord("0"),
+            ord("1"),
+            int(SpecialToken.SEP),
+            ord("0"),
+            ord("9"),
+            int(SpecialToken.SEP),
+            ord("1"),
+        ),
+        token_type_ids=(0, 1, 1, 0, 2, 2, 0, 3),
+        position_ids=(0, 0, 1, 0, 0, 1, 0, 1),
+    )
+    with pytest.raises(ValueError, match="position 1 not found in prompt alphabet"):
+        evaluate_cls(
+            model,
+            [
+                LabelledExample(
+                    example=bad_x_cls,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * 6
+                    + (
+                        (ord("1"), int(SpecialToken.FLAG_CONTINUE)),
+                        (ord("0"), int(SpecialToken.FLAG_FINISHED)),
+                    ),
+                )
+            ],
+            num_problems=1,
+        )
+
     lm_model = Transformer(
         head_type=HeadType.SUBSPACE_LM,
         n_layers=1,
@@ -657,6 +751,64 @@ def test_parse_prompt_prefix_and_resolve_problem_offset():
                 ord("9"),
                 int(SpecialToken.SEP),
                 ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    # Alphabet invariants: len >= 2, no duplicates, all in SYMBOL_RANGE.
+    with pytest.raises(ValueError, match="at least 2 symbols"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="must not contain duplicates"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("0"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="is not a symbol"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                int(SpecialToken.BOS),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.SEP),
+            )
+        )
+    with pytest.raises(ValueError, match="is not a symbol"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                int(SpecialToken.EOS),
+                int(SpecialToken.SEP),
+            )
+        )
+    # Out-of-alphabet x[k] (including k >= 1) raises ValueError, not KeyError.
+    with pytest.raises(ValueError, match="position 1 not found in prompt alphabet"):
+        parse_prompt_prefix(
+            (
+                int(SpecialToken.BOS),
+                ord("0"),
+                ord("1"),
+                int(SpecialToken.SEP),
+                ord("0"),
+                ord("9"),
                 int(SpecialToken.SEP),
             )
         )
@@ -1528,6 +1680,98 @@ def test_evaluate_ar_metrics_and_validation():
                     example=ex_ar,
                     labels=(IGNORE_INDEX,) * (len(ex_ar) - 2)
                     + (int(SpecialToken.EOS), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    # Non-integer labels and non-contiguous label masks
+    with pytest.raises(TypeError, match="expected integer per-position labels"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=((IGNORE_INDEX, IGNORE_INDEX),) * len(ex_ar),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(ord("1"),)
+                    + (IGNORE_INDEX,) * (len(ex_ar) - 3)
+                    + (ord("0"), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    with pytest.raises(ValueError, match="contiguous suffix"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar) - 3)
+                    + (ord("1"), int(SpecialToken.EOS), IGNORE_INDEX),
+                )
+            ],
+            num_problems=1,
+        )
+    # n_steps != len(x) (both fewer and more target steps than len(x))
+    ex_ar_short = build_example(
+        b"0123", b"130", b"2", embedding_mode=EmbeddingMode.NOPE
+    )
+    with pytest.raises(ValueError, match="expected 3 AR symbol targets matching len"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar_short,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar_short) - 2)
+                    + (ord("2"), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    ex_ar_long = build_example(b"0123", b"1", b"201", embedding_mode=EmbeddingMode.NOPE)
+    with pytest.raises(ValueError, match="expected 1 AR symbol targets matching len"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=ex_ar_long,
+                    labels=(IGNORE_INDEX,) * (len(ex_ar_long) - 4)
+                    + (ord("2"), ord("0"), ord("1"), int(SpecialToken.EOS)),
+                )
+            ],
+            num_problems=1,
+        )
+    # Hand-constructed Example with out-of-alphabet x[1] raises ValueError (not KeyError)
+    bad_x_ar = Example(
+        input_ids=(
+            int(SpecialToken.BOS),
+            ord("0"),
+            ord("1"),
+            int(SpecialToken.SEP),
+            ord("0"),
+            ord("9"),
+            int(SpecialToken.SEP),
+            ord("1"),
+            ord("0"),
+        )
+    )
+    with pytest.raises(ValueError, match="position 1 not found in prompt alphabet"):
+        evaluate_ar(
+            model,
+            [
+                LabelledExample(
+                    example=bad_x_ar,
+                    labels=(IGNORE_INDEX,) * 6
+                    + (ord("1"), ord("0"), int(SpecialToken.EOS)),
                 )
             ],
             num_problems=1,

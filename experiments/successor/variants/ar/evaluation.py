@@ -37,7 +37,20 @@ def _validate_ar_item(item: LabelledExample) -> list[int]:
         raise ValueError(
             f"expected per-position labels ({len(item.example)}), got {len(item.labels)}"
         )
-    target_tokens = [t for t in item.labels if isinstance(t, int) and t != IGNORE_INDEX]
+    target_tokens: list[int] = []
+    seen_supervised = False
+    for pos, tok in enumerate(item.labels):
+        if isinstance(tok, bool) or not isinstance(tok, int):
+            raise TypeError(
+                f"expected integer per-position labels for ar evaluation, got {tok!r} at position {pos}"
+            )
+        if tok != IGNORE_INDEX:
+            seen_supervised = True
+            target_tokens.append(tok)
+        elif seen_supervised:
+            raise ValueError(
+                "expected non-ignored AR labels to form a contiguous suffix"
+            )
     if len(target_tokens) < 2:
         raise ValueError(
             f"expected non-ignored AR target length >= 2 (L >= 1 symbols + EOS), got {len(target_tokens)}"
@@ -180,6 +193,10 @@ def evaluate_ar(
         prefix_len = len(item.example) - n_steps
         prefix = _slice_prefix_example(item.example, prefix_len)
         alphabet, x, parsed_offset = parse_prompt_prefix(prefix.input_ids)
+        if n_steps != len(x):
+            raise ValueError(
+                f"expected {len(x)} AR symbol targets matching len(x), got {n_steps}"
+            )
         offset = resolve_problem_offset(alphabet, x, targets[0], parsed_offset)
         targets_per_problem.append(targets)
         prefixes.append(prefix)

@@ -429,6 +429,24 @@ def test_datasets_output_corruption_preserves_problems_and_labels(
             )
 
     # Dataset validation mirrors config rules (including restricted symbol_pool).
+    for non_default_type in (
+        OutputCorruptionType.OUT_OF_ALPHABET,
+        OutputCorruptionType.SEP,
+    ):
+        with pytest.raises(
+            ValueError,
+            match="output_corruption_type is unused when output_corruption_rate == 0.0",
+        ):
+            SuccessorArDataset(
+                output_corruption_rate=0.0, output_corruption_type=non_default_type
+            )
+        with pytest.raises(
+            ValueError,
+            match="output_corruption_type is unused when output_corruption_rate == 0.0",
+        ):
+            SuccessorClsDataset(
+                output_corruption_rate=0.0, output_corruption_type=non_default_type
+            )
     with pytest.raises(ValueError, match="x_length must be >= 2"):
         SuccessorArDataset(x_length=1, output_corruption_rate=0.5)
     with pytest.raises(ValueError, match="requires all alphabet sizes < 240"):

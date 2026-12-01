@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from yessir.special_tokens import SpecialToken
+from yessir.vocab import SYMBOL_RANGE
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,21 @@ def parse_prompt_prefix(
         )
 
     alphabet = tuple(prefix_input_ids[1 : sep_indices[0]])
+    if len(alphabet) < 2:
+        raise ValueError(
+            f"alphabet in successor prompt prefix must contain at least 2 symbols, got {len(alphabet)}"
+        )
+    for sym in alphabet:
+        if isinstance(sym, bool) or not isinstance(sym, int) or sym not in SYMBOL_RANGE:
+            raise ValueError(
+                f"alphabet token {sym!r} is not a symbol (an int in 0x00..0xEF)"
+            )
+    alphabet_set = set(alphabet)
+    if len(alphabet_set) != len(alphabet):
+        raise ValueError(
+            "alphabet in successor prompt prefix must not contain duplicates"
+        )
+
     if len(sep_indices) == 2:
         x = tuple(prefix_input_ids[sep_indices[0] + 1 : sep_indices[1]])
         offset: int | None = None
@@ -144,16 +160,32 @@ def parse_prompt_prefix(
             raise ValueError(
                 f"expected single offset symbol s_n between [SEP] delimiters, got {len(offset_section)} tokens"
             )
-        try:
-            offset = alphabet.index(offset_section[0])
-        except ValueError:
-            raise ValueError(
-                f"offset symbol 0x{offset_section[0]:02X} not found in prompt alphabet"
-            ) from None
+        offset_sym = offset_section[0]
+        if (
+            isinstance(offset_sym, bool)
+            or not isinstance(offset_sym, int)
+            or offset_sym not in alphabet_set
+        ):
+            formatted = (
+                f"0x{offset_sym:02X}"
+                if isinstance(offset_sym, int) and not isinstance(offset_sym, bool)
+                else repr(offset_sym)
+            )
+            raise ValueError(f"offset symbol {formatted} not found in prompt alphabet")
+        offset = alphabet.index(offset_sym)
         x = tuple(prefix_input_ids[sep_indices[1] + 1 : sep_indices[2]])
 
-    if not alphabet or not x:
-        raise ValueError("alphabet and x in successor prompt prefix must be non-empty")
+    if not x:
+        raise ValueError("x in successor prompt prefix must be non-empty")
+    for idx, sym in enumerate(x):
+        if isinstance(sym, bool) or not isinstance(sym, int) or sym not in SYMBOL_RANGE:
+            raise ValueError(
+                f"input token {sym!r} at position {idx} is not a symbol (an int in 0x00..0xEF)"
+            )
+        if sym not in alphabet_set:
+            raise ValueError(
+                f"input symbol {sym!r} at position {idx} not found in prompt alphabet"
+            )
     return alphabet, x, offset
 
 

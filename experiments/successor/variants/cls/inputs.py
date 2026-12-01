@@ -1,5 +1,6 @@
 """Parallel classification label construction (`build_cls_labelled_example`, `build_cls_step_labelled_example`) for the `cls` variant of `successor`."""
 
+import math
 import random
 
 from experiments.successor.inputs import (
@@ -47,6 +48,13 @@ def build_cls_labelled_example(
       with `IGNORE_INDEX = -100`.
     """
     alphabet_tokens, x_tokens = validate_problem(alphabet, x)
+    corruption_type = OutputCorruptionType(output_corruption_type)
+    if not math.isfinite(output_corruption_rate) or not (
+        0.0 <= output_corruption_rate <= 1.0
+    ):
+        raise ValueError(
+            f"output_corruption_rate must be in 0.0..1.0 and finite, got {output_corruption_rate}"
+        )
     steps = tuple(
         (o_k, int(flag_k))
         for o_k, flag_k in (
@@ -56,12 +64,16 @@ def build_cls_labelled_example(
     )
     clean_output = tuple(o_k for o_k, _ in steps[:-1])
     if output_corruption_rate > 0.0:
+        if len(x_tokens) < 2:
+            raise ValueError(
+                f"len(x) must be >= 2 when output_corruption_rate > 0, got {len(x_tokens)}"
+            )
         if rng is None:
             raise ValueError("rng must be provided when output_corruption_rate > 0")
         input_output = corrupt_output_tokens(
             clean_output,
             alphabet_tokens,
-            corruption_type=output_corruption_type,
+            corruption_type=corruption_type,
             symbol_pool=symbol_pool,
             rate=output_corruption_rate,
             rng=rng,
@@ -104,17 +116,28 @@ def build_cls_step_labelled_example(
     - `labels` is the 1D per-head tuple `(o_k, int(flag_k))`.
     """
     alphabet_tokens, x_tokens = validate_problem(alphabet, x)
+    corruption_type = OutputCorruptionType(output_corruption_type)
+    if not math.isfinite(output_corruption_rate) or not (
+        0.0 <= output_corruption_rate <= 1.0
+    ):
+        raise ValueError(
+            f"output_corruption_rate must be in 0.0..1.0 and finite, got {output_corruption_rate}"
+        )
     o_k, flag_k = reference_step(alphabet_tokens, x_tokens, k, offset=offset)
     clean_output = tuple(
         reference_step(alphabet_tokens, x_tokens, j, offset=offset)[0] for j in range(k)
     )
     if output_corruption_rate > 0.0:
+        if len(x_tokens) < 2:
+            raise ValueError(
+                f"len(x) must be >= 2 when output_corruption_rate > 0, got {len(x_tokens)}"
+            )
         if rng is None:
             raise ValueError("rng must be provided when output_corruption_rate > 0")
         input_output = corrupt_output_tokens(
             clean_output,
             alphabet_tokens,
-            corruption_type=output_corruption_type,
+            corruption_type=corruption_type,
             symbol_pool=symbol_pool,
             rate=output_corruption_rate,
             rng=rng,
