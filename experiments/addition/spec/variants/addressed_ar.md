@@ -36,6 +36,15 @@ For any non-negative column index `j >= 0` and ordered alphabet `alphabet = [s_0
 3. **`include_alphabet: bool`** (`True` default):
    - `True`: includes the explicit `s_0 ... s_{B-1} [SEP]` alphabet section after `[BOS]`.
    - `False` *(zero-preamble mode)*: omits `s_0 ... s_{B-1} [SEP]` from the prompt and clamps each sampled problem's minimum operand length to `eff_min = max(min_length, B)` so every symbol `s_0, ..., s_{B-1}` appears in ascending order as the single-digit column addresses `addr(0) .. addr(B - 1)` of the operands (for length-matched comparisons against `include_alphabet=True`, set `min_length >= max_base` and `max_length > max_base`).
+4. **`use_value_token: bool`** (`False` default):
+   - `False`: operand entries are `[IDX] addr(j) a_j` / `[IDX] addr(j) b_j`, and trace entries without query tokens are `[IDX] addr(k) o_k c_{k+1}` (or `c_{k+1} o_k`).
+   - `True`: inserts `[VAL]` (`AdditionToken.VAL = 0xFC`) immediately after `addr(j)` in operand entries (`[IDX] addr(j) [VAL] a_j`, `[IDX] addr(j) [VAL] b_j`) so each value digit is unambiguously separated from variable-width addresses under causal masking. In the trace, `[VAL]` is inserted when `use_query_tokens=False` (`[IDX] addr(k) [VAL] o_k c_{k+1}` or `[IDX] addr(k) [VAL] c_{k+1} o_k`); when `use_query_tokens=True`, `[S]` / `[C]` already close `addr(k)` so no redundant `[VAL]` is inserted in the trace.
+5. **`permute_operands: bool`** (`False` default):
+   - `False`: operand entries inside `a` and `b` appear in ascending column order `j = 0 .. L - 1`.
+   - `True`: independently shuffles the `[IDX] addr(j) ...` entries inside `a` and inside `b` per problem (in both training and evaluation, while the trace remains ascending `k = 0 .. K`), preventing sequential-order shortcuts and forcing content-based address lookup. Requires `include_alphabet=True`.
+6. **`max_address_width: int | None`** (`None` default):
+   - `None`: column addresses start at `0` (`addr(0) .. addr(K)`), and the prompt ends at the third `[SEP]`.
+   - `W >= 2` (requires `include_alphabet=True` and `min_base**W > eval_extrap_max_length` when `eval_extrap_max_length` is set, or `> max_length` otherwise): samples a random starting `address_offset` per problem uniformly across base-`B` address widths `1..W` (with `25%` rollover-band sampling across `B**w - 1 -> B**w` boundaries and strict `offset + max_col <= B**W - 1` so training never leaks into width `W + 1`). Requiring `min_base**W > eval_extrap_max_length` guarantees `extrap_len` (evaluated at `offset = 0`) stays purely within seen widths `1..W` across all bases, cleanly isolating sequence-length extrapolation from the `extrap_addr_width` split (`L = 1..max_length` at unseen width `W + 1`). To identify the starting column even under permuted operands, the prompt ends with `[IDX] addr(offset)` (masked from loss; `address_accuracy` scores model-generated addresses `k >= 1`).
 
 After column `K`, the trace terminates with `[EOS]`.
 

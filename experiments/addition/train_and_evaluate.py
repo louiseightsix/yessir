@@ -101,10 +101,11 @@ def train_and_evaluate(
         if config.exclude_length_range is not None
         else ""
     )
+    ssmax_str = ", ssmax=True" if config.use_ssmax else ""
     print(
         f"{tag} Starting run: bases={config.bases}, L={config.min_length}..{config.max_length}{gap_str}, "
         f"mode={config.embedding_mode_label}, layers={config.n_layers}, heads={config.n_heads}, "
-        f"d_model={config.d_model}, max_steps={config.max_steps}, eval_every={eval_every_str}, "
+        f"d_model={config.d_model}{ssmax_str}, max_steps={config.max_steps}, eval_every={eval_every_str}, "
         f"batch_size={config.batch_size}, accum={config.grad_accum_steps}, lr={config.lr}, "
         f"wd={config.weight_decay}, warmup={config.warmup_steps}, seed={config.seed}, "
         f"device={resolved_device}, dtype={resolved_dtype_name} -> {dest}",
@@ -137,6 +138,7 @@ def train_and_evaluate(
         use_token_type=config.use_token_type,
         d_position=config.effective_d_position,
         d_scratch=config.effective_d_scratch,
+        use_ssmax=config.use_ssmax,
     ).to(resolved_device)
 
     optimizer = build_optimizer(model, lr=config.lr, weight_decay=config.weight_decay)
@@ -224,6 +226,9 @@ def train_and_evaluate(
                 per_base: dict[int, EvalMetrics] | None = (
                     {} if len(split.bases) > 1 else None
                 )
+                extra_eval_kwargs: dict[str, Any] = {}
+                if split.address_width_range is not None:
+                    extra_eval_kwargs["address_width_range"] = split.address_width_range
                 if per_base is not None:
                     metrics = evaluate_fn(
                         model,
@@ -232,6 +237,7 @@ def train_and_evaluate(
                         batch_size=config.eval_batch_size,
                         per_base_metrics=per_base,
                         dtype=resolved_dtype,
+                        **extra_eval_kwargs,
                     )
                 else:
                     metrics = evaluate_fn(
@@ -240,6 +246,7 @@ def train_and_evaluate(
                         num_problems=config.num_eval_problems,
                         batch_size=config.eval_batch_size,
                         dtype=resolved_dtype,
+                        **extra_eval_kwargs,
                     )
                 eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
                 eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy

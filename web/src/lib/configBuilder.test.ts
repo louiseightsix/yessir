@@ -532,6 +532,41 @@ describe("addition cross-field validation", () => {
     }
   });
 
+  it("validates permute_operands and max_address_width on addressed_ar", () => {
+    assert.equal(validate("addition", "addressed_ar", { permute_operands: true }).valid, true);
+    assert.equal(
+      validate("addition", "addressed_ar", { permute_operands: true, include_alphabet: false }).valid,
+      false,
+    );
+
+    assert.equal(validate("addition", "addressed_ar", { max_address_width: 1 }).valid, false);
+    assert.equal(
+      validate("addition", "addressed_ar", { max_address_width: 6, include_alphabet: false }).valid,
+      false,
+    );
+    // Default bases="2,4,8,10", max_length=20, eval_extrap_max_length=40:
+    // base 2 needs 2^W > 40 => W >= 6 (W = 5 gives 32 <= 40, valid only when eval_extrap_max_length is null).
+    assert.equal(validate("addition", "addressed_ar", { max_address_width: 5 }).valid, false);
+    assert.equal(validate("addition", "addressed_ar", { max_address_width: 6 }).valid, true);
+    assert.equal(
+      validate("addition", "addressed_ar", { max_address_width: 5, eval_extrap_max_length: null }).valid,
+      true,
+    );
+    assert.equal(
+      validate("addition", "addressed_ar", { max_address_width: 4, eval_extrap_max_length: null }).valid,
+      false,
+    );
+    // OOD base smaller than training bases also governs minBase.
+    assert.equal(
+      validate("addition", "addressed_ar", {
+        bases: "4,8,10",
+        eval_ood_bases: "2",
+        max_address_width: 5,
+      }).valid,
+      false,
+    );
+  });
+
   it("validates probabilities, d_position, grad_accum_steps, seeds, and drafts on addition", () => {
     assert.equal(validate("addition", "cls", { p_prior: -0.1 }).valid, false);
     assert.equal(validate("addition", "cls", { p_chain: 1.1 }).valid, false);

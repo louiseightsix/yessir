@@ -40,6 +40,7 @@ class AdditionToken(IntEnum):
     QUERY_CARRY = 0xF9  # [C]: queries or marks the outgoing carry c_{k+1}
     QUERY_FLAG = 0xFA  # [F]: queries the halting flag flag_k
     IDX = 0xFB  # [IDX]: opens a base-B column-addressed entry [IDX] addr(j) ...
+    VAL = 0xFC  # [VAL]: closes a base-B address before its value token(s)
 
 
 ADDITION_TOKEN_LABELS: dict[int, str] = {
@@ -47,6 +48,7 @@ ADDITION_TOKEN_LABELS: dict[int, str] = {
     int(AdditionToken.QUERY_CARRY): "[C]",
     int(AdditionToken.QUERY_FLAG): "[F]",
     int(AdditionToken.IDX): "[IDX]",
+    int(AdditionToken.VAL): "[VAL]",
 }
 
 _HEX_SYMBOLS: tuple[int, ...] = tuple(SymbolSet.HEX)
@@ -289,18 +291,122 @@ def append_index_header(
     position_ids.extend([j] * len(addr))
 
 
+def _resolve_operand_order(
+    length: int,
+    order: Sequence[int] | None,
+    *,
+    name: str,
+) -> tuple[int, ...]:
+    """Validate an optional permutation `order` of `range(length)` and return it as a tuple."""
+    if order is None:
+        return tuple(range(length))
+    resolved = tuple(order)
+    if len(resolved) != length or any(
+        isinstance(idx, bool) or not isinstance(idx, int) for idx in resolved
+    ):
+        raise ValueError(
+            f"{name} must be a permutation of 0..{length - 1}, got {resolved!r}"
+        )
+    if set(resolved) != set(range(length)):
+        raise ValueError(
+            f"{name} must be a permutation of 0..{length - 1}, got {resolved!r}"
+        )
+    return resolved
+
+
+def sample_operand_orders(
+    len_a: int,
+    len_b: int,
+    rng: random.Random,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Sample independent random column-index permutations for operands `a` and `b`."""
+    a_order = list(range(len_a))
+    b_order = list(range(len_b))
+    rng.shuffle(a_order)
+    rng.shuffle(b_order)
+    return tuple(a_order), tuple(b_order)
+
+
+def sample_address_offset(
+    base: int,
+    max_col: int,
+    *,
+    min_width: int,
+    max_width: int,
+    rng: random.Random,
+    p_boundary: float = 0.25,
+) -> int:
+    """Sample a starting base-`B` address offset uniformly across widths `min_width..max_width`.
+
+    Guarantees `offset + max_col <= base**max_width - 1` so no column address
+    (including overflow column `max_col`) leaks into width `max_width + 1`.
+    When `min_width < max_width` and `max_col >= 1`, samples from the width
+    rollover band `[base**w - max_col, base**w - 1]` with probability
+    `p_boundary` so multi-digit width carries (`B**w - 1 -> B**w`) are well
+    represented even in larger bases.
+    """
+    if isinstance(base, bool) or not isinstance(base, int) or base < 2:
+        raise ValueError(f"base must be an int >= 2, got {base!r}")
+    if isinstance(max_col, bool) or not isinstance(max_col, int) or max_col < 0:
+        raise ValueError(f"max_col must be an int >= 0, got {max_col!r}")
+    for name, val in (("min_width", min_width), ("max_width", max_width)):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+            raise ValueError(f"{name} must be an int >= 1, got {val!r}")
+    if min_width > max_width:
+        raise ValueError(f"min_width ({min_width}) must be <= max_width ({max_width})")
+    if not (0.0 <= p_boundary <= 1.0):
+        raise ValueError(f"p_boundary must be in 0.0..1.0, got {p_boundary}")
+
+    max_addr = base**max_width - 1
+    max_start = max_addr - max_col
+    if max_start < 0:
+        raise ValueError(
+            f"base**max_width - 1 ({max_addr}) cannot accommodate max_col={max_col} "
+            f"for base={base}, max_width={max_width}"
+        )
+
+    valid_widths: list[tuple[int, int, int]] = []
+    for w in range(min_width, max_width + 1):
+        lo = 0 if w == 1 else base ** (w - 1)
+        hi = min(base**w - 1, max_start)
+        if lo <= hi:
+            valid_widths.append((w, lo, hi))
+    if not valid_widths:
+        raise ValueError(
+            f"No valid address offsets in widths {min_width}..{max_width} for "
+            f"base={base}, max_col={max_col}"
+        )
+
+    w, lo, hi = rng.choice(valid_widths)
+    if (
+        w < max_width
+        and max_col >= 1
+        and p_boundary > 0.0
+        and rng.random() < p_boundary
+    ):
+        rollover_lo = max(lo, base**w - max_col)
+        rollover_hi = min(base**w - 1, hi)
+        if rollover_lo <= rollover_hi:
+            return rng.randint(rollover_lo, rollover_hi)
+    return rng.randint(lo, hi)
+
+
 def build_addressed_prefix_tokens(
     alphabet: TokenSequence,
     a: TokenSequence,
     b: TokenSequence,
     *,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
+    address_offset: int = 0,
     validate: bool = True,
 ) -> tuple[list[int], list[TokenTypeId], list[int]]:
     """Build mutable `(input_ids, token_type_ids, position_ids)` lists for the addressed problem prefix.
 
     Shared by `addressed_step_ar` and `addressed_ar`:
-    `[BOS] (alphabet [SEP])? [IDX] addr(0) a_0 ... [SEP] [IDX] addr(0) b_0 ... [SEP]`.
+    `[BOS] (alphabet [SEP])? [IDX] addr(offset + j) ([VAL])? a_j ... [SEP] [IDX] addr(offset + j) ([VAL])? b_j ... [SEP]`.
     """
     if validate:
         alphabet_tokens, a_tokens, b_tokens = validate_problem(
@@ -308,6 +414,27 @@ def build_addressed_prefix_tokens(
         )
     else:
         alphabet_tokens, a_tokens, b_tokens = tuple(alphabet), tuple(a), tuple(b)
+
+    if (
+        isinstance(address_offset, bool)
+        or not isinstance(address_offset, int)
+        or address_offset < 0
+    ):
+        raise ValueError(
+            f"address_offset must be a non-negative int, got {address_offset!r}"
+        )
+    if not include_alphabet and address_offset > 0:
+        raise ValueError(
+            "address_offset > 0 cannot be combined with include_alphabet=False "
+            "(zero-preamble mode relies on addr(0)..addr(B-1) appearing at the start)"
+        )
+    if not include_alphabet and (a_order is not None or b_order is not None):
+        raise ValueError(
+            "a_order / b_order cannot be combined with include_alphabet=False "
+            "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
+        )
+    resolved_a_order = _resolve_operand_order(len(a_tokens), a_order, name="a_order")
+    resolved_b_order = _resolve_operand_order(len(b_tokens), b_order, name="b_order")
 
     input_ids: list[int] = [int(SpecialToken.BOS)]
     token_type_ids: list[TokenTypeId] = [TokenType.SPECIAL]
@@ -322,21 +449,37 @@ def build_addressed_prefix_tokens(
         token_type_ids.append(TokenType.SPECIAL)
         position_ids.append(0)
 
-    for j, sym in enumerate(a_tokens):
-        append_index_header(input_ids, token_type_ids, position_ids, j, alphabet_tokens)
+    for j in resolved_a_order:
+        sym = a_tokens[j]
+        addr_idx = address_offset + j
+        append_index_header(
+            input_ids, token_type_ids, position_ids, addr_idx, alphabet_tokens
+        )
+        if use_value_token:
+            input_ids.append(int(AdditionToken.VAL))
+            token_type_ids.append(TokenType.SPECIAL)
+            position_ids.append(addr_idx)
         input_ids.append(sym)
         token_type_ids.append(TokenType.OPERAND_A)
-        position_ids.append(j)
+        position_ids.append(addr_idx)
 
     input_ids.append(int(SpecialToken.SEP))
     token_type_ids.append(TokenType.SPECIAL)
     position_ids.append(0)
 
-    for j, sym in enumerate(b_tokens):
-        append_index_header(input_ids, token_type_ids, position_ids, j, alphabet_tokens)
+    for j in resolved_b_order:
+        sym = b_tokens[j]
+        addr_idx = address_offset + j
+        append_index_header(
+            input_ids, token_type_ids, position_ids, addr_idx, alphabet_tokens
+        )
+        if use_value_token:
+            input_ids.append(int(AdditionToken.VAL))
+            token_type_ids.append(TokenType.SPECIAL)
+            position_ids.append(addr_idx)
         input_ids.append(sym)
         token_type_ids.append(TokenType.OPERAND_B)
-        position_ids.append(j)
+        position_ids.append(addr_idx)
 
     input_ids.append(int(SpecialToken.SEP))
     token_type_ids.append(TokenType.SPECIAL)
@@ -351,11 +494,22 @@ def build_addressed_prefix_example(
     b: TokenSequence,
     *,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
+    address_offset: int = 0,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
 ) -> Example:
     """Build the shared addressed prefix `Example` for `addressed_step_ar` and `addressed_ar`."""
     input_ids, token_type_ids, position_ids = build_addressed_prefix_tokens(
-        alphabet, a, b, include_alphabet=include_alphabet
+        alphabet,
+        a,
+        b,
+        include_alphabet=include_alphabet,
+        use_value_token=use_value_token,
+        a_order=a_order,
+        b_order=b_order,
+        address_offset=address_offset,
     )
     return make_example(input_ids, token_type_ids, position_ids, embedding_mode)
 

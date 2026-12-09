@@ -1,7 +1,7 @@
 """Configuration schemas, evaluation-split specs, and cross-parameter validation for `addition`."""
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from experiments.addition.inputs import EmbeddingMode, StepOrder
 from yessir.alphabet import SymbolSet, SymbolSetName
@@ -45,6 +45,7 @@ class EvalSplit:
     p_prior: float
     permuted_canonical: bool
     p_chain: float
+    address_width_range: tuple[int, int] | None = None
     seed: int | str
 
 
@@ -118,6 +119,7 @@ class AdditionConfig(ExperimentConfig):
     n_heads: int = field(default=8, metadata={"domain": "int >= 1 (divides d_model)"})
     d_ff: int = field(default=1376, metadata={"domain": "int >= 1", "step": 32})
     d_scratch: int = field(default=256, metadata={"domain": "int >= 0", "step": 16})
+    use_ssmax: bool = False
 
     # Training & logging
     max_steps: int = field(
@@ -752,7 +754,83 @@ class AdditionAddressedArConfig(AdditionArConfig):
     """Configuration schema for the pure-LM full-trace `addressed_ar` variant of `addition` (`input_ids` only)."""
 
     include_alphabet: bool = True
+    use_value_token: bool = False
+    permute_operands: bool = False
+    max_address_width: int | None = field(
+        default=None,
+        metadata={
+            "domain": "int >= 2 (with min_base**W > eval_extrap_max_length or max_length) or None"
+        },
+    )
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.permute_operands and not self.include_alphabet:
+            raise ValueError(
+                "permute_operands=True requires include_alphabet=True "
+                "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
+            )
+        if self.max_address_width is not None:
+            if (
+                isinstance(self.max_address_width, bool)
+                or not isinstance(self.max_address_width, int)
+                or self.max_address_width < 2
+            ):
+                raise ValueError(
+                    f"max_address_width must be an int >= 2 or None, got {self.max_address_width!r}"
+                )
+            if not self.include_alphabet:
+                raise ValueError(
+                    "max_address_width requires include_alphabet=True "
+                    "(zero-preamble mode relies on addr(0)..addr(B-1) appearing at the start)"
+                )
+            all_bases = (*self.parsed_bases, *self.parsed_eval_ood_bases)
+            min_base = min(all_bases)
+            max_addressed_len = (
+                self.eval_extrap_max_length
+                if self.eval_extrap_max_length is not None
+                else self.max_length
+            )
+            bound_name = (
+                "eval_extrap_max_length"
+                if self.eval_extrap_max_length is not None
+                else "max_length"
+            )
+            if min_base**self.max_address_width <= max_addressed_len:
+                raise ValueError(
+                    f"max_address_width={self.max_address_width} is too small for "
+                    f"base={min_base} and {bound_name}={max_addressed_len} "
+                    f"(need {min_base}**max_address_width > {max_addressed_len} so "
+                    f"training and extrap_len addresses stay within widths 1..{self.max_address_width} "
+                    f"without mixing into width {self.max_address_width + 1})"
+                )
         _validate_zero_preamble_lengths(self, include_alphabet=self.include_alphabet)
+
+    def eval_splits(self) -> tuple[EvalSplit, ...]:
+        base_splits = super().eval_splits()
+        if self.max_address_width is None:
+            return base_splits
+
+        w = self.max_address_width
+        updated = [
+            split
+            if split.name == "extrap_len"
+            else replace(split, address_width_range=(1, w))
+            for split in base_splits
+        ]
+        updated.append(
+            EvalSplit(
+                name="extrap_addr_width",
+                prefix="extrap_addr_width_",
+                bases=self.parsed_bases,
+                min_length=self.min_length,
+                max_length=self.max_length,
+                exclude_length_range=self.exclude_length_range,
+                p_prior=self.p_prior,
+                permuted_canonical=False,
+                p_chain=self.eval_p_chain,
+                address_width_range=(w + 1, w + 1),
+                seed=self._split_seed("extrap_addr_width"),
+            )
+        )
+        return tuple(updated)

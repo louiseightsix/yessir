@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from yessir.blocks import (
+    SSMAX_INIT,
     KVCache,
     MultiHeadSelfAttention,
     RMSNorm,
@@ -391,3 +392,81 @@ def test_kv_cache_truncate_and_select_rows_match_uncached_transformer():
         uninit.truncate(0)
     with pytest.raises(RuntimeError, match="uncommitted"):
         uninit.select_rows([0])
+
+
+def test_ssmax_exact_formula_gradient_and_no_weight_decay():
+    import math
+
+    from yessir.heads import HeadType
+    from yessir.model import Transformer
+    from yessir.training import build_optimizer
+
+    torch.manual_seed(0)
+    attn = MultiHeadSelfAttention(d_model=16, n_heads=4, use_ssmax=True)
+    assert attn.ssmax_scale is not None
+    assert attn.ssmax_scale.shape == (4,)
+    assert torch.allclose(attn.ssmax_scale.data, torch.full((4,), SSMAX_INIT))
+
+    # `Transformer.reset_parameters()` restores perturbed `ssmax_scale` back to `SSMAX_INIT`.
+    model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=0,
+        use_ssmax=True,
+    )
+    layer0 = model.layers[0]
+    assert isinstance(layer0, TransformerBlock)
+    assert layer0.attn.ssmax_scale is not None
+    with torch.no_grad():
+        layer0.attn.ssmax_scale.fill_(3.25)
+    model.reset_parameters()
+    assert torch.allclose(layer0.attn.ssmax_scale.data, torch.full((4,), SSMAX_INIT))
+
+    # `ssmax_scale` is 1D, so `build_optimizer` places it in the zero-weight-decay group.
+    opt = build_optimizer(attn, lr=1e-3, weight_decay=0.1)
+    no_decay = next(g for g in opt.param_groups if g["weight_decay"] == 0.0)["params"]
+    assert any(p is attn.ssmax_scale for p in no_decay)
+
+    with torch.no_grad():
+        attn.ssmax_scale.copy_(torch.tensor([0.5, 1.0, 1.5, 2.0]))
+
+    x = torch.randn(2, 5, 16)
+    out = attn(x)
+    assert not torch.isnan(out).any()
+
+    # Compare against explicit manual `s * log(n_visible)` causal softmax attention.
+    q = attn.q_proj(x).view(2, 5, 4, 4).transpose(1, 2)
+    k = attn.k_proj(x).view(2, 5, 4, 4).transpose(1, 2)
+    v = attn.v_proj(x).view(2, 5, 4, 4).transpose(1, 2)
+    scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(4)
+    log_n = torch.log(torch.arange(1, 6, dtype=torch.float32)).view(1, 1, 5, 1)
+    s = attn.ssmax_scale.view(1, 4, 1, 1)
+    scores = scores * (s * log_n)
+    causal_mask = torch.tril(torch.ones(5, 5, dtype=torch.bool))
+    scores = scores.masked_fill(~causal_mask, float("-inf"))
+    weights = torch.softmax(scores, dim=-1)
+    manual = attn.out_proj(
+        torch.matmul(weights, v).transpose(1, 2).contiguous().view(2, 5, 16)
+    )
+    assert torch.allclose(out, manual, atol=1e-5)
+
+    # Gradients flow into `ssmax_scale`.
+    out.pow(2).sum().backward()
+    assert attn.ssmax_scale.grad is not None
+    assert attn.ssmax_scale.grad.abs().sum().item() > 0.0
+
+    # Non-boolean `attn_mask` is rejected explicitly under SSMax.
+    with pytest.raises(ValueError, match="boolean attn_mask"):
+        attn(x, attn_mask=torch.zeros(2, 1, 5, 5))
+
+    # `bfloat16` path rescales `q` in `float32` and stays finite in `bfloat16`.
+    attn_bf16 = MultiHeadSelfAttention(d_model=16, n_heads=4, use_ssmax=True).to(
+        dtype=torch.bfloat16
+    )
+    out_bf16 = attn_bf16(x.to(dtype=torch.bfloat16))
+    assert out_bf16.dtype == torch.bfloat16
+    assert torch.isfinite(out_bf16).all()

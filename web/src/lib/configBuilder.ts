@@ -919,6 +919,42 @@ function additionChecks(
     }
   }
 
+  // 5b. Operand permutation & random multi-width address offsets (`addressed_ar`)
+  if (fieldNames.has("permute_operands") && values.permute_operands === true && values.include_alphabet === false) {
+    onlyIfFailing.push({
+      ok: false,
+      text: "permute_operands=True requires include_alphabet=True (zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)",
+    });
+  }
+  if (fieldNames.has("max_address_width") && values.max_address_width !== null && values.max_address_width !== undefined) {
+    const maxAddrWidth = Number(values.max_address_width);
+    if (!Number.isInteger(maxAddrWidth) || maxAddrWidth < 2) {
+      onlyIfFailing.push({
+        ok: false,
+        text: `max_address_width must be an int >= 2 or None, got ${String(values.max_address_width)}`,
+      });
+    } else {
+      if (values.include_alphabet === false) {
+        onlyIfFailing.push({
+          ok: false,
+          text: "max_address_width requires include_alphabet=True (zero-preamble mode relies on addr(0)..addr(B-1) appearing at the start)",
+        });
+      }
+      if (trainBases !== null && trainBases.length > 0) {
+        const allBases = [...trainBases, ...oodBases];
+        const minBase = Math.min(...allBases);
+        const maxAddressedLen = evalExtrapMaxLength !== null ? evalExtrapMaxLength : maxLength;
+        const boundName = evalExtrapMaxLength !== null ? "eval_extrap_max_length" : "max_length";
+        if (minBase ** maxAddrWidth <= maxAddressedLen) {
+          onlyIfFailing.push({
+            ok: false,
+            text: `max_address_width=${maxAddrWidth} is too small for base=${minBase} and ${boundName}=${maxAddressedLen} (need ${minBase}**max_address_width > ${maxAddressedLen})`,
+          });
+        }
+      }
+    }
+  }
+
   // 6. Model, d_position / d_model, training & eval bounds
   const dModel = checkEmbeddingAndDModel(fieldNames, values, always, onlyIfFailing);
   checkCommonTrainingAndModelBounds(values, always, onlyIfFailing);
