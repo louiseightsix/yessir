@@ -291,6 +291,42 @@ def append_index_header(
     position_ids.extend([j] * len(addr))
 
 
+def _resolve_operand_order(
+    length: int,
+    order: Sequence[int] | None,
+    *,
+    name: str,
+) -> tuple[int, ...]:
+    """Validate an optional permutation `order` of `range(length)` and return it as a tuple."""
+    if order is None:
+        return tuple(range(length))
+    resolved = tuple(order)
+    if len(resolved) != length or any(
+        isinstance(idx, bool) or not isinstance(idx, int) for idx in resolved
+    ):
+        raise ValueError(
+            f"{name} must be a permutation of 0..{length - 1}, got {resolved!r}"
+        )
+    if set(resolved) != set(range(length)):
+        raise ValueError(
+            f"{name} must be a permutation of 0..{length - 1}, got {resolved!r}"
+        )
+    return resolved
+
+
+def sample_operand_orders(
+    len_a: int,
+    len_b: int,
+    rng: random.Random,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Sample independent random column-index permutations for operands `a` and `b`."""
+    a_order = list(range(len_a))
+    b_order = list(range(len_b))
+    rng.shuffle(a_order)
+    rng.shuffle(b_order)
+    return tuple(a_order), tuple(b_order)
+
+
 def build_addressed_prefix_tokens(
     alphabet: TokenSequence,
     a: TokenSequence,
@@ -298,12 +334,14 @@ def build_addressed_prefix_tokens(
     *,
     include_alphabet: bool = True,
     use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
     validate: bool = True,
 ) -> tuple[list[int], list[TokenTypeId], list[int]]:
     """Build mutable `(input_ids, token_type_ids, position_ids)` lists for the addressed problem prefix.
 
     Shared by `addressed_step_ar` and `addressed_ar`:
-    `[BOS] (alphabet [SEP])? [IDX] addr(0) ([VAL])? a_0 ... [SEP] [IDX] addr(0) ([VAL])? b_0 ... [SEP]`.
+    `[BOS] (alphabet [SEP])? [IDX] addr(j) ([VAL])? a_j ... [SEP] [IDX] addr(j) ([VAL])? b_j ... [SEP]`.
     """
     if validate:
         alphabet_tokens, a_tokens, b_tokens = validate_problem(
@@ -311,6 +349,14 @@ def build_addressed_prefix_tokens(
         )
     else:
         alphabet_tokens, a_tokens, b_tokens = tuple(alphabet), tuple(a), tuple(b)
+
+    if not include_alphabet and (a_order is not None or b_order is not None):
+        raise ValueError(
+            "a_order / b_order cannot be combined with include_alphabet=False "
+            "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
+        )
+    resolved_a_order = _resolve_operand_order(len(a_tokens), a_order, name="a_order")
+    resolved_b_order = _resolve_operand_order(len(b_tokens), b_order, name="b_order")
 
     input_ids: list[int] = [int(SpecialToken.BOS)]
     token_type_ids: list[TokenTypeId] = [TokenType.SPECIAL]
@@ -325,7 +371,8 @@ def build_addressed_prefix_tokens(
         token_type_ids.append(TokenType.SPECIAL)
         position_ids.append(0)
 
-    for j, sym in enumerate(a_tokens):
+    for j in resolved_a_order:
+        sym = a_tokens[j]
         append_index_header(input_ids, token_type_ids, position_ids, j, alphabet_tokens)
         if use_value_token:
             input_ids.append(int(AdditionToken.VAL))
@@ -339,7 +386,8 @@ def build_addressed_prefix_tokens(
     token_type_ids.append(TokenType.SPECIAL)
     position_ids.append(0)
 
-    for j, sym in enumerate(b_tokens):
+    for j in resolved_b_order:
+        sym = b_tokens[j]
         append_index_header(input_ids, token_type_ids, position_ids, j, alphabet_tokens)
         if use_value_token:
             input_ids.append(int(AdditionToken.VAL))
@@ -363,6 +411,8 @@ def build_addressed_prefix_example(
     *,
     include_alphabet: bool = True,
     use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
 ) -> Example:
     """Build the shared addressed prefix `Example` for `addressed_step_ar` and `addressed_ar`."""
@@ -372,6 +422,8 @@ def build_addressed_prefix_example(
         b,
         include_alphabet=include_alphabet,
         use_value_token=use_value_token,
+        a_order=a_order,
+        b_order=b_order,
     )
     return make_example(input_ids, token_type_ids, position_ids, embedding_mode)
 

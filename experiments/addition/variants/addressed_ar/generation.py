@@ -112,6 +112,8 @@ def rollout_addressed_ar(
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
     use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> list[Token]:
     """Run free-running greedy `addressed_ar` generation on `(alphabet, a, b)` until `[EOS]` or length cap.
@@ -153,6 +155,8 @@ def rollout_addressed_ar(
                 trace,
                 include_alphabet=include_alphabet,
                 use_value_token=use_value_token,
+                a_order=a_order,
+                b_order=b_order,
             )
             batch = collate([example]).to(device)
             logits = model(batch.input_ids, batch.lengths)

@@ -1,6 +1,7 @@
 """Training data generator (`AdditionAddressedArDataset`) for the `addressed_ar` variant of `addition`."""
 
 import argparse
+import random
 from collections.abc import Iterator, Sequence
 
 from experiments.addition.inputs import (
@@ -9,6 +10,7 @@ from experiments.addition.inputs import (
     add_common_dataset_args,
     iter_problems,
     resolve_exclude_length_range,
+    sample_operand_orders,
     validate_sampling_params,
 )
 from experiments.addition.reference import _reference_add_trusted
@@ -45,8 +47,14 @@ class AdditionAddressedArDataset:
         use_query_tokens: bool = False,
         include_alphabet: bool = True,
         use_value_token: bool = False,
+        permute_operands: bool = False,
         seed: int = 42,
     ) -> None:
+        if permute_operands and not include_alphabet:
+            raise ValueError(
+                "permute_operands=True requires include_alphabet=True "
+                "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
+            )
         bases_tuple, symbol_pool = validate_sampling_params(
             bases=bases,
             min_length=min_length,
@@ -70,9 +78,15 @@ class AdditionAddressedArDataset:
         self._use_query_tokens = use_query_tokens
         self._include_alphabet = include_alphabet
         self._use_value_token = use_value_token
+        self._permute_operands = permute_operands
         self._seed = seed
 
     def __iter__(self) -> Iterator[LabelledExample]:
+        perm_rng = (
+            random.Random(f"{self._seed}:permute_operands")
+            if self._permute_operands
+            else None
+        )
         for problem in iter_problems(
             bases=self._bases,
             min_length=self._min_length,
@@ -86,6 +100,11 @@ class AdditionAddressedArDataset:
             seed=self._seed,
         ):
             steps = _reference_add_trusted(problem.alphabet, problem.a, problem.b)
+            a_order, b_order = (
+                sample_operand_orders(len(problem.a), len(problem.b), perm_rng)
+                if perm_rng is not None
+                else (None, None)
+            )
             yield build_addressed_ar_labelled_example(
                 problem.alphabet,
                 problem.a,
@@ -95,6 +114,8 @@ class AdditionAddressedArDataset:
                 use_query_tokens=self._use_query_tokens,
                 include_alphabet=self._include_alphabet,
                 use_value_token=self._use_value_token,
+                a_order=a_order,
+                b_order=b_order,
                 validate=False,
             )
 
@@ -126,6 +147,12 @@ def _add_cli_args(parser: argparse.ArgumentParser) -> None:
         default=False,
         help="Insert explicit [VAL] delimiter between each base-B address and its value token(s) (default: False)",
     )
+    parser.add_argument(
+        "--permute-operands",
+        action="store_true",
+        default=False,
+        help="Randomly permute addressed column entries inside operands a and b (default: False; requires --include-alphabet)",
+    )
 
 
 def _build_from_args(args: argparse.Namespace) -> AdditionAddressedArDataset:
@@ -144,6 +171,7 @@ def _build_from_args(args: argparse.Namespace) -> AdditionAddressedArDataset:
         use_query_tokens=args.use_query_tokens,
         include_alphabet=args.include_alphabet,
         use_value_token=args.use_value_token,
+        permute_operands=args.permute_operands,
         seed=args.seed,
     )
 

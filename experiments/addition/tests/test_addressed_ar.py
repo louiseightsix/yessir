@@ -1797,3 +1797,204 @@ def test_addressed_ar_use_value_token_layouts_rollout_and_eval(tmp_path: Path):
         ]
     )
     assert len(dump_path.read_text().splitlines()) == 2
+
+
+def test_addressed_ar_permute_operands_layout_dataset_and_eval(tmp_path: Path):
+    """Verify `permute_operands=True` across layout, validation, dataset stream, rollout, and eval."""
+    from experiments.addition.config import AdditionAddressedArConfig
+
+    assert AdditionAddressedArConfig().permute_operands is False
+    assert AdditionAddressedArConfig(permute_operands=True).permute_operands is True
+    with pytest.raises(
+        ValueError, match="permute_operands=True requires include_alphabet=True"
+    ):
+        AdditionAddressedArConfig(
+            bases="2,4",
+            min_length=4,
+            max_length=6,
+            eval_ood_bases=None,
+            include_alphabet=False,
+            permute_operands=True,
+        )
+
+    alphabet = b"0123456789"
+    a = b"789"  # cols 0:'7', 1:'8', 2:'9'
+    b = b"52"  # cols 0:'5', 1:'2'
+    bos = int(SpecialToken.BOS)
+    sep = int(SpecialToken.SEP)
+    eos = int(SpecialToken.EOS)
+    idx = int(AdditionToken.IDX)
+    val = int(AdditionToken.VAL)
+
+    # Explicit permutation on operands `a` and `b` with `use_value_token=True` keeps trace ascending.
+    perm_ex = build_addressed_ar_labelled_example(
+        alphabet,
+        a,
+        b,
+        use_value_token=True,
+        a_order=(2, 0, 1),
+        b_order=(1, 0),
+    )
+    expected_prefix = (
+        bos,
+        *alphabet,
+        sep,
+        idx,
+        ord("2"),
+        val,
+        ord("9"),
+        idx,
+        ord("0"),
+        val,
+        ord("7"),
+        idx,
+        ord("1"),
+        val,
+        ord("8"),
+        sep,
+        idx,
+        ord("1"),
+        val,
+        ord("2"),
+        idx,
+        ord("0"),
+        val,
+        ord("5"),
+        sep,
+    )
+    expected_trace = build_addressed_ar_trace_tokens(
+        reference_add(alphabet, a, b), alphabet, use_value_token=True
+    )
+    assert perm_ex.example.input_ids == (*expected_prefix, *expected_trace)
+    assert perm_ex.labels == (IGNORE_INDEX,) * (len(expected_prefix) - 1) + (
+        *expected_trace,
+        eos,
+    )
+
+    # Invalid permutations and zero-preamble combinations are rejected.
+    with pytest.raises(ValueError, match="a_order must be a permutation"):
+        build_addressed_ar_example(alphabet, a, b, a_order=(0, 0, 1))
+    with pytest.raises(ValueError, match="b_order must be a permutation"):
+        build_addressed_ar_example(alphabet, a, b, b_order=(0, 2))
+    with pytest.raises(ValueError, match="include_alphabet=False"):
+        build_addressed_ar_example(
+            b"01", b"01", b"10", include_alphabet=False, a_order=(1, 0)
+        )
+    with pytest.raises(
+        ValueError, match="permute_operands=True requires include_alphabet=True"
+    ):
+        AdditionAddressedArDataset(
+            bases=(2,),
+            min_length=2,
+            max_length=4,
+            include_alphabet=False,
+            permute_operands=True,
+        )
+
+    # Dataset with `permute_operands=True` preserves the exact underlying problem/trace stream
+    # while shuffling operand entries across problems.
+    ds_ord = AdditionAddressedArDataset(
+        bases=(4,),
+        min_length=5,
+        max_length=5,
+        use_value_token=True,
+        permute_operands=False,
+        seed=19,
+    )
+    ds_perm = AdditionAddressedArDataset(
+        bases=(4,),
+        min_length=5,
+        max_length=5,
+        use_value_token=True,
+        permute_operands=True,
+        seed=19,
+    )
+    ord_items = list(itertools.islice(ds_ord, 8))
+    perm_items = list(itertools.islice(ds_perm, 8))
+    assert any(
+        o.example.input_ids != p.example.input_ids
+        for o, p in zip(ord_items, perm_items, strict=True)
+    )
+    for o_item, p_item in zip(ord_items, perm_items, strict=True):
+        # Labels (the ground-truth ascending trace + EOS) are identical on every problem.
+        assert o_item.labels == p_item.labels
+        assert len(o_item.example.input_ids) == len(p_item.example.input_ids)
+
+    # `rollout_addressed_ar` forwards `a_order` and `b_order` to every step prefix.
+    scripted = [*expected_trace, eos]
+    roll_model = _ScriptedRolloutAddressedArModel(scripted)
+    emitted = rollout_addressed_ar(
+        roll_model,  # ty: ignore[invalid-argument-type]
+        alphabet,
+        a,
+        b,
+        use_value_token=True,
+        a_order=(2, 0, 1),
+        b_order=(1, 0),
+    )
+    assert emitted == scripted
+    assert roll_model.seen_examples[0].input_ids == expected_prefix
+
+    # `evaluate_addressed_ar` with `permute_operands=True` is deterministic across calls and batch sizes.
+    seed_everything(23)
+    tiny = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=0,
+    )
+    probs = list(
+        itertools.islice(
+            iter_problems(bases=(2, 4), min_length=4, max_length=6, seed=17), 4
+        )
+    )
+    for use_val in (False, True):
+        m1 = evaluate_addressed_ar(
+            tiny,
+            probs,
+            num_problems=4,
+            batch_size=1,
+            use_value_token=use_val,
+            permute_operands=True,
+            permute_seed=999,
+        )
+        m4 = evaluate_addressed_ar(
+            tiny,
+            probs,
+            num_problems=4,
+            batch_size=4,
+            use_value_token=use_val,
+            permute_operands=True,
+            permute_seed=999,
+        )
+        assert m1 == m4
+
+    with pytest.raises(
+        ValueError, match="permute_operands=True requires include_alphabet=True"
+    ):
+        evaluate_addressed_ar(
+            tiny, probs, num_problems=4, include_alphabet=False, permute_operands=True
+        )
+
+    # Dataset CLI `--permute-operands` round-trip.
+    dump_path = tmp_path / "perm_dump.jsonl"
+    addressed_ar_dataset_main(
+        [
+            "--bases",
+            "4",
+            "--min-length",
+            "3",
+            "--max-length",
+            "4",
+            "--use-value-token",
+            "--permute-operands",
+            "--num-examples",
+            "2",
+            "--out",
+            str(dump_path),
+        ]
+    )
+    assert len(dump_path.read_text().splitlines()) == 2

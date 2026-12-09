@@ -1,6 +1,7 @@
 """Free-running rollout evaluation (`evaluate_addressed_ar`) for the `addressed_ar` variant of `addition`."""
 
 import itertools
+import random
 from collections.abc import Iterable, Sequence
 
 import torch
@@ -16,6 +17,7 @@ from experiments.addition.inputs import (
     AdditionToken,
     StepOrder,
     encode_address,
+    sample_operand_orders,
     step_query_tokens,
     unpack_step_order,
 )
@@ -37,6 +39,21 @@ from yessir.training import autocast_context
 MAX_EVAL_CHUNK_TOKENS = 65_536
 
 
+def _eval_operand_orders_for_problem(
+    prob: AdditionProblem,
+    *,
+    permute_operands: bool,
+    permute_seed: int | str,
+) -> tuple[tuple[int, ...] | None, tuple[int, ...] | None]:
+    """Derive deterministic, batch-size-invariant `(a_order, b_order)` for one evaluated problem."""
+    if not permute_operands:
+        return None, None
+    rng = random.Random(
+        f"{permute_seed}:permute_operands:{prob.alphabet}:{prob.a}:{prob.b}"
+    )
+    return sample_operand_orders(len(prob.a), len(prob.b), rng)
+
+
 @torch.no_grad()
 def _rollout_addressed_ar_chunk(
     model: Transformer,
@@ -45,12 +62,17 @@ def _rollout_addressed_ar_chunk(
     *,
     include_alphabet: bool,
     use_value_token: bool = False,
+    orders_chunk: Sequence[tuple[tuple[int, ...] | None, tuple[int, ...] | None]]
+    | None = None,
     device: torch.device,
 ) -> list[list[int]]:
     """Run batched pure-LM (`input_ids`-only) greedy rollout on `problems_chunk` using `KVCache`."""
     eos = int(SpecialToken.EOS)
     pad = int(SpecialToken.PAD)
     chunk_size = len(problems_chunk)
+    resolved_orders = (
+        orders_chunk if orders_chunk is not None else [(None, None)] * chunk_size
+    )
     emitted: list[list[int]] = [[] for _ in range(chunk_size)]
     done: list[bool] = [False] * chunk_size
 
@@ -63,8 +85,12 @@ def _rollout_addressed_ar_chunk(
                 (),
                 include_alphabet=include_alphabet,
                 use_value_token=use_value_token,
+                a_order=a_ord,
+                b_order=b_ord,
             )
-            for prob in problems_chunk
+            for prob, (a_ord, b_ord) in zip(
+                problems_chunk, resolved_orders, strict=True
+            )
         ]
         prefill = collate_left_padded(prefix_examples).to(device)
         kv_cache = model.init_kv_cache(
@@ -115,6 +141,8 @@ def _rollout_addressed_ar_chunk(
                 emitted[b_idx],
                 include_alphabet=include_alphabet,
                 use_value_token=use_value_token,
+                a_order=resolved_orders[b_idx][0],
+                b_order=resolved_orders[b_idx][1],
             )
             for b_idx in active
         ]
@@ -354,6 +382,8 @@ def _compute_addressed_ar_oracle_counts(
     use_query_tokens: bool,
     include_alphabet: bool,
     use_value_token: bool = False,
+    orders: Sequence[tuple[tuple[int, ...] | None, tuple[int, ...] | None]]
+    | None = None,
     device: torch.device,
 ) -> list[int]:
     """Return per-problem teacher-forced column match counts across all `K + 1` columns."""
@@ -362,10 +392,13 @@ def _compute_addressed_ar_oracle_counts(
     q_0, q_1, _ = step_query_tokens(step_order)
     trace_uses_val = use_value_token and not use_query_tokens
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
+    resolved_orders = orders if orders is not None else [(None, None)] * len(problems)
 
     examples: list[Example] = []
     num_targets_list: list[int] = []
-    for prob, steps in zip(problems, oracle_steps, strict=True):
+    for prob, steps, (a_ord, b_ord) in zip(
+        problems, oracle_steps, resolved_orders, strict=True
+    ):
         trace = build_addressed_ar_trace_tokens(
             steps,
             prob.alphabet,
@@ -381,6 +414,8 @@ def _compute_addressed_ar_oracle_counts(
                 trace,
                 include_alphabet=include_alphabet,
                 use_value_token=use_value_token,
+                a_order=a_ord,
+                b_order=b_ord,
             )
         )
         num_targets_list.append(len(trace) + 1)
@@ -455,6 +490,8 @@ def evaluate_addressed_ar(
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
     use_value_token: bool = False,
+    permute_operands: bool = False,
+    permute_seed: int | str = 0,
     per_base_metrics: dict[int, EvalMetrics] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> EvalMetrics:
@@ -471,6 +508,11 @@ def evaluate_addressed_ar(
         raise ValueError(f"num_problems must be >= 1, got {num_problems}")
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+    if permute_operands and not include_alphabet:
+        raise ValueError(
+            "permute_operands=True requires include_alphabet=True "
+            "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
+        )
     order = StepOrder(step_order)
     trace_uses_val = use_value_token and not use_query_tokens
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
@@ -484,6 +526,12 @@ def evaluate_addressed_ar(
             f"problems stream exhausted early: needed {num_problems}, got {len(problem_list)}"
         )
 
+    orders_all = [
+        _eval_operand_orders_for_problem(
+            prob, permute_operands=permute_operands, permute_seed=permute_seed
+        )
+        for prob in problem_list
+    ]
     oracle_steps = [
         reference_add(prob.alphabet, prob.a, prob.b) for prob in problem_list
     ]
@@ -505,9 +553,11 @@ def evaluate_addressed_ar(
                 (),
                 include_alphabet=include_alphabet,
                 use_value_token=use_value_token,
+                a_order=a_ord,
+                b_order=b_ord,
             )
         )
-        for prob in problem_list
+        for prob, (a_ord, b_ord) in zip(problem_list, orders_all, strict=True)
     ]
 
     model.eval()
@@ -532,6 +582,7 @@ def evaluate_addressed_ar(
                         max_tokens_all[sub:sub_end],
                         include_alphabet=include_alphabet,
                         use_value_token=use_value_token,
+                        orders_chunk=orders_all[sub:sub_end],
                         device=device,
                     )
                 )
@@ -545,6 +596,7 @@ def evaluate_addressed_ar(
             use_query_tokens=use_query_tokens,
             include_alphabet=include_alphabet,
             use_value_token=use_value_token,
+            orders=orders_all,
             device=device,
         )
 

@@ -753,7 +753,13 @@ class AdditionAddressedArConfig(AdditionArConfig):
 
     include_alphabet: bool = True
     use_value_token: bool = False
+    permute_operands: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.permute_operands and not self.include_alphabet:
+            raise ValueError(
+                "permute_operands=True requires include_alphabet=True "
+                "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
+            )
         _validate_zero_preamble_lengths(self, include_alphabet=self.include_alphabet)

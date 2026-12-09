@@ -57,6 +57,8 @@ def build_addressed_ar_example(
     *,
     include_alphabet: bool = True,
     use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
     validate: bool = True,
 ) -> Example:
     """Build a pure-LM (`input_ids`-only) `addressed_ar` `Example` appending `trace` tokens to the addressed prefix."""
@@ -66,6 +68,8 @@ def build_addressed_ar_example(
         b,
         include_alphabet=include_alphabet,
         use_value_token=use_value_token,
+        a_order=a_order,
+        b_order=b_order,
         validate=validate,
     )
     input_ids.extend(int(raw_tok) for raw_tok in trace)
@@ -82,6 +86,8 @@ def build_addressed_ar_labelled_example(
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
     use_value_token: bool = False,
+    a_order: Sequence[int] | None = None,
+    b_order: Sequence[int] | None = None,
     validate: bool = True,
 ) -> LabelledExample:
     """Build the full-trace teacher-forced `LabelledExample` for `(alphabet, a, b)` (`spec/variants/addressed_ar.md` §3).
@@ -106,6 +112,8 @@ def build_addressed_ar_labelled_example(
         trace,
         include_alphabet=include_alphabet,
         use_value_token=use_value_token,
+        a_order=a_order,
+        b_order=b_order,
         validate=validate,
     )
     prefix_len = len(example) - len(trace)
