@@ -57,8 +57,6 @@ def parse_addressed_ar_trace(
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
 
     tokens = [int(t) for t in emitted]
-    if start_address is not None:
-        tokens = [idx_tok, *(int(t) for t in start_address), *tokens]
     if not tokens or tokens[-1] != eos or eos in tokens[:-1]:
         halted_cleanly = False
         body_tokens = tokens[: tokens.index(eos)] if eos in tokens else tokens
@@ -66,41 +64,66 @@ def parse_addressed_ar_trace(
         halted_cleanly = True
         body_tokens = tokens[:-1]
 
-    if not body_tokens or body_tokens[0] != idx_tok:
-        return [], False
+    def _parse_body(body: Sequence[int]) -> tuple[Token, Token] | None:
+        if use_query_tokens:
+            pred_q0, pred_t0, pred_q1, pred_t1 = body
+            if pred_q0 != int(q_0) or pred_q1 != int(q_1):
+                return None
+        elif trace_uses_val:
+            pred_val, pred_t0, pred_t1 = body
+            if pred_val != val_tok:
+                return None
+        else:
+            pred_t0, pred_t1 = body
+        if pred_t0 not in SYMBOL_RANGE or pred_t1 not in SYMBOL_RANGE:
+            return None
+        return unpack_step_order(pred_t0, pred_t1, order)
+
+    parsed: list[AddressedTraceStep] = []
+    if start_address is not None:
+        start_addr = tuple(int(t) for t in start_address)
+        if not start_addr or any(tok not in SYMBOL_RANGE for tok in start_addr):
+            return [], False
+        if not body_tokens:
+            return [], False
+        first_idx = next(
+            (i for i, tok in enumerate(body_tokens) if tok == idx_tok), None
+        )
+        col0_body = body_tokens if first_idx is None else body_tokens[:first_idx]
+        if len(col0_body) != body_len:
+            return [], False
+        col0_vals = _parse_body(col0_body)
+        if col0_vals is None:
+            return [], False
+        parsed.append(
+            AddressedTraceStep(
+                address=start_addr, sum_digit=col0_vals[0], carry_out=col0_vals[1]
+            )
+        )
+        rest_tokens = [] if first_idx is None else body_tokens[first_idx:]
+    else:
+        if not body_tokens or body_tokens[0] != idx_tok:
+            return [], False
+        rest_tokens = body_tokens
 
     segments: list[list[int]] = []
-    for tok in body_tokens:
+    for tok in rest_tokens:
         if tok == idx_tok:
             segments.append([])
         else:
             segments[-1].append(tok)
 
-    parsed: list[AddressedTraceStep] = []
     for seg in segments:
         if len(seg) < 1 + body_len:
             return parsed, False
         addr = tuple(seg[:-body_len])
-        body = seg[-body_len:]
-        if use_query_tokens:
-            pred_q0, pred_t0, pred_q1, pred_t1 = body
-            if pred_q0 != int(q_0) or pred_q1 != int(q_1):
-                return parsed, False
-        elif trace_uses_val:
-            pred_val, pred_t0, pred_t1 = body
-            if pred_val != val_tok:
-                return parsed, False
-        else:
-            pred_t0, pred_t1 = body
-        if (
-            any(tok not in SYMBOL_RANGE for tok in addr)
-            or pred_t0 not in SYMBOL_RANGE
-            or pred_t1 not in SYMBOL_RANGE
-        ):
+        if any(tok not in SYMBOL_RANGE for tok in addr):
             return parsed, False
-        sum_digit, carry_out = unpack_step_order(pred_t0, pred_t1, order)
+        vals = _parse_body(seg[-body_len:])
+        if vals is None:
+            return parsed, False
         parsed.append(
-            AddressedTraceStep(address=addr, sum_digit=sum_digit, carry_out=carry_out)
+            AddressedTraceStep(address=addr, sum_digit=vals[0], carry_out=vals[1])
         )
 
     return parsed, halted_cleanly

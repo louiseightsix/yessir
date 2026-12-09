@@ -33,6 +33,7 @@ from yessir.example import Example
 from yessir.model import Transformer
 from yessir.special_tokens import SpecialToken
 from yessir.training import autocast_context
+from yessir.vocab import Token
 
 # Caps per-chunk KV-cache / teacher-forced token allocation (`chunk_len * max_seq_len <= 65_536`)
 # so default `eval_batch_size = 64` on `B = 2, L = 40` (`911` tokens -> `58,304`) runs
@@ -211,18 +212,60 @@ def _parse_addressed_ar_rollout(
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
     q_0, q_1, _ = step_query_tokens(step_order)
 
-    full_emitted = (
-        [idx_tok, *encode_address(address_offset, alphabet), *emitted]
-        if prompt_start_address
-        else list(emitted)
-    )
-    ended_with_eos = bool(full_emitted and full_emitted[-1] == eos)
-    stream = list(full_emitted[:-1]) if ended_with_eos else list(full_emitted)
-    if not stream:
+    ended_with_eos = bool(emitted and emitted[-1] == eos)
+    stream = list(emitted[:-1]) if ended_with_eos else list(emitted)
+    if not stream and not (prompt_start_address and ended_with_eos):
         return ()
 
+    def _parse_premature_body(rem: Sequence[int]) -> tuple[bool, Token, Token]:
+        if not use_query_tokens and not trace_uses_val:
+            pred_t0 = rem[0] if len(rem) >= 1 else eos
+            return True, *unpack_step_order(pred_t0, eos, step_order)
+        if trace_uses_val:
+            if len(rem) == 1 and rem[0] == val_tok:
+                return True, *unpack_step_order(eos, eos, step_order)
+            if len(rem) == 2 and rem[0] == val_tok:
+                return True, *unpack_step_order(rem[1], eos, step_order)
+            pred_t0 = rem[1] if len(rem) >= 2 else eos
+            return False, *unpack_step_order(pred_t0, eos, step_order)
+        if len(rem) == 1 and rem[0] == int(q_0):
+            return True, *unpack_step_order(eos, eos, step_order)
+        if len(rem) == 3:
+            syntax_ok_rem = (rem[0] == int(q_0)) and (rem[2] == int(q_1))
+            return syntax_ok_rem, *unpack_step_order(rem[1], eos, step_order)
+        pred_t0 = rem[1] if len(rem) >= 2 else eos
+        return False, *unpack_step_order(pred_t0, eos, step_order)
+
+    def _unpack_full_body(body: Sequence[int]) -> tuple[bool, Token, Token]:
+        if use_query_tokens:
+            pred_q0, pred_t0, pred_q1, pred_t1 = body
+            queries_ok_val = (pred_q0 == int(q_0)) and (pred_q1 == int(q_1))
+        elif trace_uses_val:
+            pred_val, pred_t0, pred_t1 = body
+            queries_ok_val = pred_val == val_tok
+        else:
+            pred_t0, pred_t1 = body
+            queries_ok_val = True
+        return queries_ok_val, *unpack_step_order(pred_t0, pred_t1, step_order)
+
+    step_preds: list[StepPrediction] = []
+    last_k = num_steps - 1
+    canonical_alphabet = (
+        SymbolSet.HEX[: len(alphabet)]
+        if is_permuted_canonical_alphabet(alphabet)
+        else None
+    )
+
+    if prompt_start_address:
+        first_idx = next((i for i, tok in enumerate(stream) if tok == idx_tok), None)
+        col0_body = stream if first_idx is None else stream[:first_idx]
+        rest_stream = [] if first_idx is None else stream[first_idx:]
+    else:
+        col0_body = None
+        rest_stream = stream
+
     segments: list[tuple[bool, list[int]]] = []
-    for tok in stream:
+    for tok in rest_stream:
         if tok == idx_tok:
             segments.append((True, []))
         elif not segments:
@@ -230,17 +273,43 @@ def _parse_addressed_ar_rollout(
         else:
             segments[-1][1].append(tok)
 
-    num_segments = len(segments)
-    last_k = num_steps - 1
-    canonical_alphabet = (
-        SymbolSet.HEX[: len(alphabet)]
-        if is_permuted_canonical_alphabet(alphabet)
-        else None
-    )
-    step_preds: list[StepPrediction] = []
+    num_segments = len(segments) + (1 if prompt_start_address else 0)
 
-    for k, (starts_with_idx, raw_seg) in enumerate(segments):
-        is_last_seg = k == num_segments - 1
+    if col0_body is not None:
+        is_last_seg = len(segments) == 0
+        if is_last_seg and not ended_with_eos and len(col0_body) > body_len:
+            col0_body = col0_body[:body_len]
+        col0_full = len(col0_body) == body_len
+        col0_premature_eos = (
+            is_last_seg and ended_with_eos and len(col0_body) < body_len
+        )
+        if 0 < last_k:
+            col0_halt_ok = col0_full and len(segments) > 0 and segments[0][0]
+        elif 0 == last_k:
+            col0_halt_ok = col0_full and (num_segments == num_steps) and ended_with_eos
+        else:
+            col0_halt_ok = False
+        if col0_full:
+            col0_syntax_ok, col0_o, col0_c = _unpack_full_body(col0_body)
+        elif col0_premature_eos:
+            col0_syntax_ok, col0_o, col0_c = _parse_premature_body(col0_body)
+        else:
+            col0_syntax_ok, col0_o, col0_c = False, eos, eos
+        step_preds.append(
+            StepPrediction(
+                sum_digit=col0_o,
+                carry_out=col0_c,
+                syntax_ok=col0_syntax_ok,
+                halt_ok=col0_halt_ok,
+                address_ok=None,
+                canonical_address_ok=None,
+            )
+        )
+
+    seg_k_offset = 1 if prompt_start_address else 0
+    for seg_i, (starts_with_idx, raw_seg) in enumerate(segments):
+        k = seg_i + seg_k_offset
+        is_last_seg = seg_i == len(segments) - 1
         expected_addr = (
             encode_address(address_offset + k, alphabet) if k < num_steps else None
         )
@@ -304,11 +373,20 @@ def _parse_addressed_ar_rollout(
             if trace_uses_val
             else None
         )
+        corrupted_val_full_body = (
+            trace_uses_val
+            and starts_with_idx
+            and expected_addr is not None
+            and len(seg_tokens) == len(expected_addr) + body_len
+            and tuple(seg_tokens[: len(expected_addr)]) == expected_addr
+            and seg_tokens[len(expected_addr)] != val_tok
+        )
         truncated_val_body_eos = (
             trace_uses_val
             and is_last_seg
             and ended_with_eos
             and starts_with_idx
+            and not corrupted_val_full_body
             and first_val_idx is not None
             and (len(seg_tokens) - first_val_idx) < body_len
         )
@@ -322,8 +400,8 @@ def _parse_addressed_ar_rollout(
             halt_ok = (
                 starts_with_idx
                 and has_full_entry
-                and (k + 1 < num_segments)
-                and segments[k + 1][0]
+                and (seg_i + 1 < len(segments))
+                and segments[seg_i + 1][0]
             )
         elif k == last_k:
             halt_ok = (
@@ -343,15 +421,7 @@ def _parse_addressed_ar_rollout(
                 and expected_addr is not None
                 and pred_addr == expected_addr
             )
-            if use_query_tokens:
-                pred_q0, pred_t0, pred_q1, pred_t1 = body
-                queries_ok = (pred_q0 == int(q_0)) and (pred_q1 == int(q_1))
-            elif trace_uses_val:
-                pred_val, pred_t0, pred_t1 = body
-                queries_ok = pred_val == val_tok
-            else:
-                pred_t0, pred_t1 = body
-                queries_ok = True
+            queries_ok, pred_o, pred_c = _unpack_full_body(body)
             syntax_ok = address_ok and queries_ok
             canonical_address_ok = bool(
                 starts_with_idx
@@ -360,38 +430,14 @@ def _parse_addressed_ar_rollout(
                 and canonical_addr is not None
                 and pred_addr == canonical_addr
             )
-            pred_o, pred_c = unpack_step_order(pred_t0, pred_t1, step_order)
         elif valid_header_premature_eos:
             assert expected_addr is not None
             # Valid `[IDX] + addr(k)` header followed by premature `[EOS]` inside body.
             address_ok = True
             canonical_address_ok = False
-            rem = seg_tokens[len(expected_addr) :]
-            if not use_query_tokens and not trace_uses_val:
-                pred_t0 = rem[0] if len(rem) >= 1 else eos
-                syntax_ok = True
-                pred_o, pred_c = unpack_step_order(pred_t0, eos, step_order)
-            elif trace_uses_val:
-                if len(rem) == 1 and rem[0] == val_tok:
-                    syntax_ok = True
-                    pred_o, pred_c = unpack_step_order(eos, eos, step_order)
-                elif len(rem) == 2 and rem[0] == val_tok:
-                    syntax_ok = True
-                    pred_o, pred_c = unpack_step_order(rem[1], eos, step_order)
-                else:
-                    syntax_ok = False
-                    pred_t0 = rem[1] if len(rem) >= 2 else eos
-                    pred_o, pred_c = unpack_step_order(pred_t0, eos, step_order)
-            elif len(rem) == 1 and rem[0] == int(q_0):
-                syntax_ok = True
-                pred_o, pred_c = unpack_step_order(eos, eos, step_order)
-            elif len(rem) == 3:
-                syntax_ok = (rem[0] == int(q_0)) and (rem[2] == int(q_1))
-                pred_o, pred_c = unpack_step_order(rem[1], eos, step_order)
-            else:
-                syntax_ok = False
-                pred_t0 = rem[1] if len(rem) >= 2 else eos
-                pred_o, pred_c = unpack_step_order(pred_t0, eos, step_order)
+            syntax_ok, pred_o, pred_c = _parse_premature_body(
+                seg_tokens[len(expected_addr) :]
+            )
         else:
             address_ok = False
             syntax_ok = False
@@ -404,10 +450,8 @@ def _parse_addressed_ar_rollout(
                 carry_out=pred_c,
                 syntax_ok=syntax_ok,
                 halt_ok=halt_ok,
-                address_ok=None if (prompt_start_address and k == 0) else address_ok,
-                canonical_address_ok=(
-                    None if (prompt_start_address and k == 0) else canonical_address_ok
-                ),
+                address_ok=address_ok,
+                canonical_address_ok=canonical_address_ok,
             )
         )
 
@@ -476,7 +520,7 @@ def _compute_addressed_ar_oracle_counts(
         sub_size = max(1, min(len(outer_ex), MAX_EVAL_CHUNK_TOKENS // max(1, max_len)))
         for sub in range(0, len(outer_ex), sub_size):
             s = start + sub
-            e = s + sub_size
+            e = min(start + len(outer_ex), s + sub_size)
             chunk = examples[s:e]
             probs_chunk = problems[s:e]
             steps_chunk = oracle_steps[s:e]

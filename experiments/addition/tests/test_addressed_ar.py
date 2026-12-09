@@ -2025,20 +2025,39 @@ def test_addressed_ar_multi_width_offsets_eval_and_run_smoke(tmp_path: Path):
         )
     with pytest.raises(ValueError, match="too small for base=2"):
         AdditionAddressedArConfig(bases="2,4,8,10", max_length=20, max_address_width=4)
+    # With default `eval_extrap_max_length=40`, `W=5` (`2^5 = 32 <= 40`) would mix width
+    # extrapolation into `extrap_len` on base 2, so validation requires `W >= 6` (or
+    # `eval_extrap_max_length=None`).
+    with pytest.raises(
+        ValueError, match="too small for base=2 and eval_extrap_max_length=40"
+    ):
+        AdditionAddressedArConfig(bases="2,4,8,10", max_length=20, max_address_width=5)
+
+    cfg_no_extrap = AdditionAddressedArConfig(
+        bases="2,4,8,10",
+        min_length=1,
+        max_length=20,
+        eval_extrap_max_length=None,
+        max_address_width=5,
+    )
+    no_extrap_splits = {s.name: s for s in cfg_no_extrap.eval_splits()}
+    assert "extrap_len" not in no_extrap_splits
+    assert no_extrap_splits["id"].address_width_range == (1, 5)
+    assert no_extrap_splits["extrap_addr_width"].address_width_range == (6, 6)
 
     cfg = AdditionAddressedArConfig(
         bases="2,4,8,10",
         min_length=1,
         max_length=20,
         eval_ood_bases="3,12",
-        max_address_width=5,
+        max_address_width=6,
     )
     splits_by_name = {s.name: s for s in cfg.eval_splits()}
     assert "extrap_addr_width" in splits_by_name
-    assert splits_by_name["id"].address_width_range == (1, 5)
-    assert splits_by_name["ood_base3"].address_width_range == (1, 5)
+    assert splits_by_name["id"].address_width_range == (1, 6)
+    assert splits_by_name["ood_base3"].address_width_range == (1, 6)
     assert splits_by_name["extrap_len"].address_width_range is None
-    assert splits_by_name["extrap_addr_width"].address_width_range == (6, 6)
+    assert splits_by_name["extrap_addr_width"].address_width_range == (7, 7)
     assert splits_by_name["extrap_addr_width"].min_length == 1
     assert splits_by_name["extrap_addr_width"].max_length == 20
 
@@ -2274,3 +2293,145 @@ def test_addressed_ar_multi_width_offsets_eval_and_run_smoke(tmp_path: Path):
         ]
     )
     assert len(dump_path.read_text().splitlines()) == 2
+
+
+def test_addressed_ar_review_regressions(monkeypatch: pytest.MonkeyPatch):
+    """Regression tests for oracle sub-chunking, `start_address` parsing, `[VAL]` corruption, and negative offsets."""
+    from experiments.addition.evaluation import score_predictions
+    from experiments.addition.variants.addressed_ar import evaluation as eval_mod
+    from experiments.addition.variants.addressed_ar.evaluation import (
+        _parse_addressed_ar_rollout,
+    )
+
+    idx = int(AdditionToken.IDX)
+    val = int(AdditionToken.VAL)
+    q_s = int(AdditionToken.QUERY_SUM)
+    eos = int(SpecialToken.EOS)
+
+    # 1. Oracle sub-chunking must cap each sub-chunk at the end of its outer batch
+    # (regression when `len(outer_ex) % sub_size != 0` across multiple outer batches).
+    seed_everything(7)
+    tiny = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=0,
+    )
+    tiny.eval()
+    probs = list(
+        itertools.islice(
+            iter_problems(bases=(2, 4), min_length=3, max_length=4, seed=41), 10
+        )
+    )
+    # Longest full example for L=4 with `[VAL]` is ~55 tokens; setting `MAX_EVAL_CHUNK_TOKENS=120`
+    # forces `sub_size = 2` inside `batch_size = 5` (5 % 2 == 1) across 2 outer batches.
+    monkeypatch.setattr(eval_mod, "MAX_EVAL_CHUNK_TOKENS", 120)
+    m_subchunk = evaluate_addressed_ar(
+        tiny, probs, num_problems=10, batch_size=5, use_value_token=True
+    )
+    m_single = evaluate_addressed_ar(
+        tiny, probs, num_problems=10, batch_size=1, use_value_token=True
+    )
+    assert m_subchunk == m_single
+    assert m_subchunk.oracle_step_accuracy is not None
+    assert 0.0 <= m_subchunk.oracle_step_accuracy <= 1.0
+
+    # 2. `_parse_addressed_ar_rollout` must reject column-0 truncation or overrun under
+    # `prompt_start_address=True` instead of slicing back into the prompt's `addr(offset)`.
+    alphabet = b"0123456789"
+    prob = AdditionProblem(alphabet=tuple(alphabet), a=tuple(b"71"), b=tuple(b"12"))
+    steps = reference_add(alphabet, b"71", b"12")  # LSD-first: 17 + 21 = 38 (2 steps)
+    assert len(steps) == 2
+
+    # Missing `c_1` on column 0 at `address_offset=12` (`addr(12) = b"21"`, width 2):
+    trunc_col0 = [
+        val,
+        steps[0].sum_digit,
+        idx,
+        ord("3"),
+        ord("1"),
+        val,
+        steps[1].sum_digit,
+        steps[1].carry_out,
+        eos,
+    ]
+    # Zero tokens on column 0 (immediate `[IDX]`):
+    empty_col0 = [
+        idx,
+        ord("3"),
+        ord("1"),
+        val,
+        steps[1].sum_digit,
+        steps[1].carry_out,
+        eos,
+    ]
+    # Extra token on column 0 before `[IDX]`:
+    overrun_col0 = [
+        val,
+        steps[0].sum_digit,
+        steps[0].carry_out,
+        ord("9"),
+        idx,
+        ord("3"),
+        ord("1"),
+        val,
+        steps[1].sum_digit,
+        steps[1].carry_out,
+        eos,
+    ]
+    for bad_trace in (trunc_col0, empty_col0, overrun_col0):
+        preds = _parse_addressed_ar_rollout(
+            bad_trace,
+            prob.alphabet,
+            num_steps=len(steps),
+            step_order=StepOrder.SUM_FIRST,
+            use_query_tokens=False,
+            use_value_token=True,
+            address_offset=12,
+            prompt_start_address=True,
+        )
+        assert preds[0].syntax_ok is False
+        assert preds[0].halt_ok is False
+        assert preds[0].address_ok is None
+        scored = score_predictions(
+            [(prob, steps, preds)],
+            step_order=StepOrder.SUM_FIRST,
+            track_addresses=True,
+            skip_first_address=True,
+        )
+        assert scored.halt_accuracy == 0.0
+        assert scored.exact_match == 0.0
+
+    # 3. `parse_addressed_ar_trace` must not cannibalise `start_address` or absorb extra tokens.
+    assert parse_addressed_ar_trace([eos], start_address=b"321") == ([], False)
+    assert parse_addressed_ar_trace([ord("7"), eos], start_address=b"21") == ([], False)
+    assert parse_addressed_ar_trace(
+        [ord("7"), ord("8"), ord("9"), eos], start_address=b"21"
+    ) == ([], False)
+    assert parse_addressed_ar_trace(
+        [val, ord("7"), eos], use_value_token=True, start_address=b"21"
+    ) == ([], False)
+
+    # 4. Full-length `[VAL]` segment with corrupted `[VAL]` token and accidental `[VAL]` inside
+    # the payload must still score `address_ok=True` and `syntax_ok=False`.
+    one_step_preds = _parse_addressed_ar_rollout(
+        [idx, ord("0"), q_s, val, ord("1"), eos],
+        prob.alphabet,
+        num_steps=1,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert one_step_preds[0].address_ok is True
+    assert one_step_preds[0].syntax_ok is False
+
+    # 5. Standalone `build_addressed_ar_trace_tokens` rejects negative `address_offset` even
+    # when `prompt_start_address=True` and `len(steps) == 1`.
+    one_step = reference_add(alphabet, b"1", b"2")[:1]
+    with pytest.raises(ValueError, match="address_offset must be a non-negative int"):
+        build_addressed_ar_trace_tokens(
+            one_step, alphabet, address_offset=-1, prompt_start_address=True
+        )

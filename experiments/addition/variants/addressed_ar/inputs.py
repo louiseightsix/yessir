@@ -35,6 +35,14 @@ def build_addressed_ar_trace_tokens(
     `[IDX] addr(address_offset + k)` from column `1` onward.
     """
     alphabet_tokens = tuple(alphabet)
+    if (
+        isinstance(address_offset, bool)
+        or not isinstance(address_offset, int)
+        or address_offset < 0
+    ):
+        raise ValueError(
+            f"address_offset must be a non-negative int, got {address_offset!r}"
+        )
     order = StepOrder(step_order)
     q_0, q_1, _ = step_query_tokens(order)
     idx_tok = int(AdditionToken.IDX)

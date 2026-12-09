@@ -333,6 +333,12 @@ class KVCache:
         self._seq_len = self._end_pos
 
 
+# Default initial value for learned per-head SSMax scale `s` (`1 / log(150) ≈ 0.20`),
+# matching standard softmax temperature around typical sequence lengths so enabling
+# `use_ssmax` isolates `log(n)` scaling without shifting initial attention temperature.
+SSMAX_INIT = 0.2
+
+
 class MultiHeadSelfAttention(nn.Module):
     """Causal multi-head self-attention using `F.scaled_dot_product_attention`.
 
@@ -366,7 +372,7 @@ class MultiHeadSelfAttention(nn.Module):
         if use_ssmax:
             # 1D parameter so `build_optimizer` excludes it from weight decay
             # alongside `RMSNorm.weight`.
-            self.ssmax_scale = nn.Parameter(torch.ones(n_heads))
+            self.ssmax_scale = nn.Parameter(torch.full((n_heads,), SSMAX_INIT))
         else:
             self.register_parameter("ssmax_scale", None)
 
@@ -407,7 +413,7 @@ class MultiHeadSelfAttention(nn.Module):
             scale = self.ssmax_scale.float().view(1, self._n_heads, 1, 1) * torch.log(
                 n_visible.to(torch.float32)
             )
-            q = q * scale.to(dtype=q.dtype)
+            q = (q.float() * scale).to(dtype=q.dtype)
 
         use_causal = attn_mask is None and (kv_cache is None or kv_cache.start_pos == 0)
         attn_out = F.scaled_dot_product_attention(

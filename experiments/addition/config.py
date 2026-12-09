@@ -758,7 +758,9 @@ class AdditionAddressedArConfig(AdditionArConfig):
     permute_operands: bool = False
     max_address_width: int | None = field(
         default=None,
-        metadata={"domain": "int >= 2 (with min_base**W > max_length) or None"},
+        metadata={
+            "domain": "int >= 2 (with min_base**W > eval_extrap_max_length or max_length) or None"
+        },
     )
 
     def __post_init__(self) -> None:
@@ -784,12 +786,23 @@ class AdditionAddressedArConfig(AdditionArConfig):
                 )
             all_bases = (*self.parsed_bases, *self.parsed_eval_ood_bases)
             min_base = min(all_bases)
-            if min_base**self.max_address_width <= self.max_length:
+            max_addressed_len = (
+                self.eval_extrap_max_length
+                if self.eval_extrap_max_length is not None
+                else self.max_length
+            )
+            bound_name = (
+                "eval_extrap_max_length"
+                if self.eval_extrap_max_length is not None
+                else "max_length"
+            )
+            if min_base**self.max_address_width <= max_addressed_len:
                 raise ValueError(
                     f"max_address_width={self.max_address_width} is too small for "
-                    f"base={min_base} and max_length={self.max_length} "
-                    f"(need {min_base}**max_address_width > {self.max_length} so "
-                    f"training addresses never leak into width {self.max_address_width + 1})"
+                    f"base={min_base} and {bound_name}={max_addressed_len} "
+                    f"(need {min_base}**max_address_width > {max_addressed_len} so "
+                    f"training and extrap_len addresses stay within widths 1..{self.max_address_width} "
+                    f"without mixing into width {self.max_address_width + 1})"
                 )
         _validate_zero_preamble_lengths(self, include_alphabet=self.include_alphabet)
 

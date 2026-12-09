@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from yessir.blocks import (
+    SSMAX_INIT,
     KVCache,
     RMSNorm,
     TransformerBlock,
@@ -119,7 +120,7 @@ class Transformer(nn.Module):
             layer.attn.out_proj.weight.mul_(residual_scale)
             layer.ffn.down_proj.weight.mul_(residual_scale)
             if layer.attn.ssmax_scale is not None:
-                nn.init.ones_(layer.attn.ssmax_scale)
+                nn.init.constant_(layer.attn.ssmax_scale, SSMAX_INIT)
 
     def init_kv_cache(self, max_seq_len: int) -> KVCache:
         """Create an empty `KVCache` sized for `len(self.layers)` blocks up to `max_seq_len` tokens."""

@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from yessir.blocks import (
+    SSMAX_INIT,
     KVCache,
     MultiHeadSelfAttention,
     RMSNorm,
@@ -396,13 +397,34 @@ def test_kv_cache_truncate_and_select_rows_match_uncached_transformer():
 def test_ssmax_exact_formula_gradient_and_no_weight_decay():
     import math
 
+    from yessir.heads import HeadType
+    from yessir.model import Transformer
     from yessir.training import build_optimizer
 
     torch.manual_seed(0)
     attn = MultiHeadSelfAttention(d_model=16, n_heads=4, use_ssmax=True)
     assert attn.ssmax_scale is not None
     assert attn.ssmax_scale.shape == (4,)
-    assert torch.equal(attn.ssmax_scale.data, torch.ones(4))
+    assert torch.allclose(attn.ssmax_scale.data, torch.full((4,), SSMAX_INIT))
+
+    # `Transformer.reset_parameters()` restores perturbed `ssmax_scale` back to `SSMAX_INIT`.
+    model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=0,
+        use_ssmax=True,
+    )
+    layer0 = model.layers[0]
+    assert isinstance(layer0, TransformerBlock)
+    assert layer0.attn.ssmax_scale is not None
+    with torch.no_grad():
+        layer0.attn.ssmax_scale.fill_(3.25)
+    model.reset_parameters()
+    assert torch.allclose(layer0.attn.ssmax_scale.data, torch.full((4,), SSMAX_INIT))
 
     # `ssmax_scale` is 1D, so `build_optimizer` places it in the zero-weight-decay group.
     opt = build_optimizer(attn, lr=1e-3, weight_decay=0.1)
@@ -440,3 +462,11 @@ def test_ssmax_exact_formula_gradient_and_no_weight_decay():
     # Non-boolean `attn_mask` is rejected explicitly under SSMax.
     with pytest.raises(ValueError, match="boolean attn_mask"):
         attn(x, attn_mask=torch.zeros(2, 1, 5, 5))
+
+    # `bfloat16` path rescales `q` in `float32` and stays finite in `bfloat16`.
+    attn_bf16 = MultiHeadSelfAttention(d_model=16, n_heads=4, use_ssmax=True).to(
+        dtype=torch.bfloat16
+    )
+    out_bf16 = attn_bf16(x.to(dtype=torch.bfloat16))
+    assert out_bf16.dtype == torch.bfloat16
+    assert torch.isfinite(out_bf16).all()
