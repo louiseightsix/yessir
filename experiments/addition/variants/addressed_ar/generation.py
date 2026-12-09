@@ -38,12 +38,15 @@ def parse_addressed_ar_trace(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     use_value_token: bool = False,
+    start_address: Sequence[Token] | None = None,
 ) -> tuple[list[AddressedTraceStep], bool]:
     """Parse an emitted `addressed_ar` token stream (`[IDX] addr(k) ... [EOS]`) into column predictions.
 
     Returns `(steps, is_well_formed)`, where `is_well_formed` is `True` iff `emitted`
     terminates at a single trailing `[EOS]` preceded by one or more well-formed
-    `[IDX] addr(k) ...` segments.
+    `[IDX] addr(k) ...` segments. When `start_address` is given (matching
+    `prompt_start_address=True`), prepends `[IDX] + start_address` to `emitted`
+    before segmenting.
     """
     order = StepOrder(step_order)
     q_0, q_1, _ = step_query_tokens(order)
@@ -54,6 +57,8 @@ def parse_addressed_ar_trace(
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
 
     tokens = [int(t) for t in emitted]
+    if start_address is not None:
+        tokens = [idx_tok, *(int(t) for t in start_address), *tokens]
     if not tokens or tokens[-1] != eos or eos in tokens[:-1]:
         halted_cleanly = False
         body_tokens = tokens[: tokens.index(eos)] if eos in tokens else tokens
@@ -114,14 +119,16 @@ def rollout_addressed_ar(
     use_value_token: bool = False,
     a_order: Sequence[int] | None = None,
     b_order: Sequence[int] | None = None,
+    address_offset: int = 0,
+    prompt_start_address: bool = False,
     dtype: str | torch.dtype | None = None,
 ) -> list[Token]:
     """Run free-running greedy `addressed_ar` generation on `(alphabet, a, b)` until `[EOS]` or length cap.
 
-    Starts with an empty trace after the third `[SEP]` (`input_ids` only, with no
-    side-channel `token_type_ids` or `position_ids`), appends greedy `argmax`
-    tokens from `SubspaceLMHead` up to the maximum well-formed target length for
-    `max(len(a), len(b)) + 1` addressed columns plus `[EOS]`
+    Starts with an empty trace after the third `[SEP]` (or after the prompt-supplied
+    `[IDX] addr(address_offset)` header when `prompt_start_address=True`), appends
+    greedy `argmax` tokens from `SubspaceLMHead` up to the maximum well-formed
+    target length for `max(len(a), len(b)) + 1` addressed columns plus `[EOS]`
     (`spec/variants/addressed_ar.md` §4), and stops as soon as `SpecialToken.EOS`
     is emitted (including `EOS` as the final element of the returned list when emitted).
     """
@@ -132,11 +139,17 @@ def rollout_addressed_ar(
     trace_uses_val = use_value_token and not use_query_tokens
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
     max_columns = max(len(a_tokens), len(b_tokens)) + 1
+    start_header_len = (
+        1 + len(encode_address(address_offset, alphabet_tokens))
+        if prompt_start_address
+        else 0
+    )
     max_tokens = (
         sum(
-            1 + len(encode_address(k, alphabet_tokens)) + body_len
+            1 + len(encode_address(address_offset + k, alphabet_tokens)) + body_len
             for k in range(max_columns)
         )
+        - start_header_len
         + 1
     )
 
@@ -157,6 +170,8 @@ def rollout_addressed_ar(
                 use_value_token=use_value_token,
                 a_order=a_order,
                 b_order=b_order,
+                address_offset=address_offset,
+                prompt_start_address=prompt_start_address,
             )
             batch = collate([example]).to(device)
             logits = model(batch.input_ids, batch.lengths)

@@ -17,6 +17,7 @@ from experiments.addition.inputs import (
     AdditionToken,
     StepOrder,
     encode_address,
+    sample_address_offset,
     sample_operand_orders,
     step_query_tokens,
     unpack_step_order,
@@ -54,6 +55,29 @@ def _eval_operand_orders_for_problem(
     return sample_operand_orders(len(prob.a), len(prob.b), rng)
 
 
+def _eval_address_offset_for_problem(
+    prob: AdditionProblem,
+    *,
+    address_width_range: tuple[int, int] | None,
+    offset_seed: int | str,
+) -> int:
+    """Derive deterministic, batch-size-invariant `address_offset` for one evaluated problem."""
+    if address_width_range is None:
+        return 0
+    min_w, max_w = address_width_range
+    rng = random.Random(
+        f"{offset_seed}:address_offset:{min_w}:{max_w}:{prob.alphabet}:{prob.a}:{prob.b}"
+    )
+    return sample_address_offset(
+        len(prob.alphabet),
+        max(len(prob.a), len(prob.b)),
+        min_width=min_w,
+        max_width=max_w,
+        rng=rng,
+        p_boundary=0.25 if min_w < max_w else 0.0,
+    )
+
+
 @torch.no_grad()
 def _rollout_addressed_ar_chunk(
     model: Transformer,
@@ -64,6 +88,8 @@ def _rollout_addressed_ar_chunk(
     use_value_token: bool = False,
     orders_chunk: Sequence[tuple[tuple[int, ...] | None, tuple[int, ...] | None]]
     | None = None,
+    offsets_chunk: Sequence[int] | None = None,
+    prompt_start_address: bool = False,
     device: torch.device,
 ) -> list[list[int]]:
     """Run batched pure-LM (`input_ids`-only) greedy rollout on `problems_chunk` using `KVCache`."""
@@ -73,6 +99,7 @@ def _rollout_addressed_ar_chunk(
     resolved_orders = (
         orders_chunk if orders_chunk is not None else [(None, None)] * chunk_size
     )
+    resolved_offsets = offsets_chunk if offsets_chunk is not None else [0] * chunk_size
     emitted: list[list[int]] = [[] for _ in range(chunk_size)]
     done: list[bool] = [False] * chunk_size
 
@@ -87,9 +114,11 @@ def _rollout_addressed_ar_chunk(
                 use_value_token=use_value_token,
                 a_order=a_ord,
                 b_order=b_ord,
+                address_offset=offset,
+                prompt_start_address=prompt_start_address,
             )
-            for prob, (a_ord, b_ord) in zip(
-                problems_chunk, resolved_orders, strict=True
+            for prob, (a_ord, b_ord), offset in zip(
+                problems_chunk, resolved_orders, resolved_offsets, strict=True
             )
         ]
         prefill = collate_left_padded(prefix_examples).to(device)
@@ -143,6 +172,8 @@ def _rollout_addressed_ar_chunk(
                 use_value_token=use_value_token,
                 a_order=resolved_orders[b_idx][0],
                 b_order=resolved_orders[b_idx][1],
+                address_offset=resolved_offsets[b_idx],
+                prompt_start_address=prompt_start_address,
             )
             for b_idx in active
         ]
@@ -169,6 +200,8 @@ def _parse_addressed_ar_rollout(
     step_order: StepOrder,
     use_query_tokens: bool,
     use_value_token: bool = False,
+    address_offset: int = 0,
+    prompt_start_address: bool = False,
 ) -> tuple[StepPrediction, ...]:
     """Segment emitted `addressed_ar` tokens on `[IDX]` into `StepPrediction`s."""
     idx_tok = int(AdditionToken.IDX)
@@ -178,8 +211,13 @@ def _parse_addressed_ar_rollout(
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
     q_0, q_1, _ = step_query_tokens(step_order)
 
-    ended_with_eos = bool(emitted and emitted[-1] == eos)
-    stream = list(emitted[:-1]) if ended_with_eos else list(emitted)
+    full_emitted = (
+        [idx_tok, *encode_address(address_offset, alphabet), *emitted]
+        if prompt_start_address
+        else list(emitted)
+    )
+    ended_with_eos = bool(full_emitted and full_emitted[-1] == eos)
+    stream = list(full_emitted[:-1]) if ended_with_eos else list(full_emitted)
     if not stream:
         return ()
 
@@ -203,9 +241,11 @@ def _parse_addressed_ar_rollout(
 
     for k, (starts_with_idx, raw_seg) in enumerate(segments):
         is_last_seg = k == num_segments - 1
-        expected_addr = encode_address(k, alphabet) if k < num_steps else None
+        expected_addr = (
+            encode_address(address_offset + k, alphabet) if k < num_steps else None
+        )
         canonical_addr = (
-            encode_address(k, canonical_alphabet)
+            encode_address(address_offset + k, canonical_alphabet)
             if canonical_alphabet is not None and k < num_steps
             else None
         )
@@ -364,8 +404,10 @@ def _parse_addressed_ar_rollout(
                 carry_out=pred_c,
                 syntax_ok=syntax_ok,
                 halt_ok=halt_ok,
-                address_ok=address_ok,
-                canonical_address_ok=canonical_address_ok,
+                address_ok=None if (prompt_start_address and k == 0) else address_ok,
+                canonical_address_ok=(
+                    None if (prompt_start_address and k == 0) else canonical_address_ok
+                ),
             )
         )
 
@@ -384,6 +426,8 @@ def _compute_addressed_ar_oracle_counts(
     use_value_token: bool = False,
     orders: Sequence[tuple[tuple[int, ...] | None, tuple[int, ...] | None]]
     | None = None,
+    offsets: Sequence[int] | None = None,
+    prompt_start_address: bool = False,
     device: torch.device,
 ) -> list[int]:
     """Return per-problem teacher-forced column match counts across all `K + 1` columns."""
@@ -393,11 +437,12 @@ def _compute_addressed_ar_oracle_counts(
     trace_uses_val = use_value_token and not use_query_tokens
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
     resolved_orders = orders if orders is not None else [(None, None)] * len(problems)
+    resolved_offsets = offsets if offsets is not None else [0] * len(problems)
 
     examples: list[Example] = []
     num_targets_list: list[int] = []
-    for prob, steps, (a_ord, b_ord) in zip(
-        problems, oracle_steps, resolved_orders, strict=True
+    for prob, steps, (a_ord, b_ord), offset in zip(
+        problems, oracle_steps, resolved_orders, resolved_offsets, strict=True
     ):
         trace = build_addressed_ar_trace_tokens(
             steps,
@@ -405,6 +450,8 @@ def _compute_addressed_ar_oracle_counts(
             step_order=step_order,
             use_query_tokens=use_query_tokens,
             use_value_token=use_value_token,
+            address_offset=offset,
+            prompt_start_address=prompt_start_address,
         )
         examples.append(
             build_addressed_ar_example(
@@ -416,6 +463,8 @@ def _compute_addressed_ar_oracle_counts(
                 use_value_token=use_value_token,
                 a_order=a_ord,
                 b_order=b_ord,
+                address_offset=offset,
+                prompt_start_address=prompt_start_address,
             )
         )
         num_targets_list.append(len(trace) + 1)
@@ -432,28 +481,39 @@ def _compute_addressed_ar_oracle_counts(
             probs_chunk = problems[s:e]
             steps_chunk = oracle_steps[s:e]
             targets_chunk = num_targets_list[s:e]
+            offsets_chunk = resolved_offsets[s:e]
             batch = collate(chunk).to(device)
             logits = model(batch.input_ids, batch.lengths)
             assert isinstance(logits, torch.Tensor)
             argmax_ids = logits.argmax(dim=-1)
-            for b_idx, (prob, steps, num_targets) in enumerate(
-                zip(probs_chunk, steps_chunk, targets_chunk, strict=True)
+            for b_idx, (prob, steps, num_targets, offset) in enumerate(
+                zip(
+                    probs_chunk,
+                    steps_chunk,
+                    targets_chunk,
+                    offsets_chunk,
+                    strict=True,
+                )
             ):
                 n = int(batch.lengths[b_idx].item())
                 preds = argmax_ids[b_idx, n - num_targets : n].tolist()
                 col_offset = 0
                 prob_ok = 0
                 for k, step in enumerate(steps):
-                    addr_k = encode_address(k, prob.alphabet)
-                    addr_len = len(addr_k)
-                    entry_len = 1 + addr_len + body_len
-                    col_slice = preds[col_offset : col_offset + entry_len]
-                    col_offset += entry_len
-
-                    header_ok = (col_slice[0] == idx_tok) and (
-                        tuple(col_slice[1 : 1 + addr_len]) == addr_k
-                    )
-                    body = col_slice[1 + addr_len :]
+                    if prompt_start_address and k == 0:
+                        body = preds[col_offset : col_offset + body_len]
+                        col_offset += body_len
+                        header_ok = True
+                    else:
+                        addr_k = encode_address(offset + k, prob.alphabet)
+                        addr_len = len(addr_k)
+                        entry_len = 1 + addr_len + body_len
+                        col_slice = preds[col_offset : col_offset + entry_len]
+                        col_offset += entry_len
+                        header_ok = (col_slice[0] == idx_tok) and (
+                            tuple(col_slice[1 : 1 + addr_len]) == addr_k
+                        )
+                        body = col_slice[1 + addr_len :]
                     if use_query_tokens:
                         pred_q0, pred_t0, pred_q1, pred_t1 = body
                         syntax_ok = (
@@ -492,6 +552,9 @@ def evaluate_addressed_ar(
     use_value_token: bool = False,
     permute_operands: bool = False,
     permute_seed: int | str = 0,
+    address_width_range: tuple[int, int] | None = None,
+    prompt_start_address: bool = False,
+    offset_seed: int | str = 0,
     per_base_metrics: dict[int, EvalMetrics] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> EvalMetrics:
@@ -513,6 +576,11 @@ def evaluate_addressed_ar(
             "permute_operands=True requires include_alphabet=True "
             "(zero-preamble mode relies on addr(0)..addr(B-1) appearing in ascending order)"
         )
+    if address_width_range is not None and not include_alphabet:
+        raise ValueError(
+            "address_width_range requires include_alphabet=True "
+            "(zero-preamble mode relies on addr(0)..addr(B-1) appearing at the start)"
+        )
     order = StepOrder(step_order)
     trace_uses_val = use_value_token and not use_query_tokens
     body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
@@ -532,16 +600,27 @@ def evaluate_addressed_ar(
         )
         for prob in problem_list
     ]
+    offsets_all = [
+        _eval_address_offset_for_problem(
+            prob, address_width_range=address_width_range, offset_seed=offset_seed
+        )
+        for prob in problem_list
+    ]
     oracle_steps = [
         reference_add(prob.alphabet, prob.a, prob.b) for prob in problem_list
     ]
     max_tokens_all = [
         sum(
-            1 + len(encode_address(k, prob.alphabet)) + body_len
+            1 + len(encode_address(offset + k, prob.alphabet)) + body_len
             for k in range(max(len(prob.a), len(prob.b)) + 1)
         )
+        - (
+            1 + len(encode_address(offset, prob.alphabet))
+            if prompt_start_address
+            else 0
+        )
         + 1
-        for prob in problem_list
+        for prob, offset in zip(problem_list, offsets_all, strict=True)
     ]
 
     prefix_lens_all = [
@@ -555,9 +634,13 @@ def evaluate_addressed_ar(
                 use_value_token=use_value_token,
                 a_order=a_ord,
                 b_order=b_ord,
+                address_offset=offset,
+                prompt_start_address=prompt_start_address,
             )
         )
-        for prob, (a_ord, b_ord) in zip(problem_list, orders_all, strict=True)
+        for prob, (a_ord, b_ord), offset in zip(
+            problem_list, orders_all, offsets_all, strict=True
+        )
     ]
 
     model.eval()
@@ -583,6 +666,8 @@ def evaluate_addressed_ar(
                         include_alphabet=include_alphabet,
                         use_value_token=use_value_token,
                         orders_chunk=orders_all[sub:sub_end],
+                        offsets_chunk=offsets_all[sub:sub_end],
+                        prompt_start_address=prompt_start_address,
                         device=device,
                     )
                 )
@@ -597,6 +682,8 @@ def evaluate_addressed_ar(
             include_alphabet=include_alphabet,
             use_value_token=use_value_token,
             orders=orders_all,
+            offsets=offsets_all,
+            prompt_start_address=prompt_start_address,
             device=device,
         )
 
@@ -613,10 +700,12 @@ def evaluate_addressed_ar(
                 step_order=order,
                 use_query_tokens=use_query_tokens,
                 use_value_token=use_value_token,
+                address_offset=offset,
+                prompt_start_address=prompt_start_address,
             ),
         )
-        for prob, steps, emitted in zip(
-            problem_list, oracle_steps, emitted_per_problem, strict=True
+        for prob, steps, emitted, offset in zip(
+            problem_list, oracle_steps, emitted_per_problem, offsets_all, strict=True
         )
     ]
 
@@ -625,5 +714,6 @@ def evaluate_addressed_ar(
         step_order=order,
         oracle_ok_per_problem=oracle_ok_counts,
         track_addresses=True,
+        skip_first_address=prompt_start_address,
         per_base_metrics=per_base_metrics,
     )

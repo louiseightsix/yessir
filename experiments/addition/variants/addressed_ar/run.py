@@ -38,6 +38,7 @@ def run_addition_addressed_ar(
         include_alphabet=config.include_alphabet,
         use_value_token=config.use_value_token,
         permute_operands=config.permute_operands,
+        max_address_width=config.max_address_width,
         seed=config.seed,
     )
     evaluate_fn = partial(
@@ -48,6 +49,8 @@ def run_addition_addressed_ar(
         use_value_token=config.use_value_token,
         permute_operands=config.permute_operands,
         permute_seed=config.eval_seed,
+        prompt_start_address=config.max_address_width is not None,
+        offset_seed=config.eval_seed,
     )
     return train_and_evaluate(
         variant_name="addressed_ar",

@@ -1998,3 +1998,278 @@ def test_addressed_ar_permute_operands_layout_dataset_and_eval(tmp_path: Path):
         ]
     )
     assert len(dump_path.read_text().splitlines()) == 2
+
+
+def test_addressed_ar_multi_width_offsets_eval_and_run_smoke(tmp_path: Path):
+    """Verify `max_address_width` sampling, zero width leakage, prompt start header, `extrap_addr_width`, and runner."""
+    import random
+
+    from experiments.addition.config import AdditionAddressedArConfig
+    from experiments.addition.inputs import sample_address_offset
+    from experiments.addition.variants.addressed_ar.run import run_addition_addressed_ar
+
+    # 1. Config validation and `eval_splits()` wiring.
+    assert AdditionAddressedArConfig().max_address_width is None
+    with pytest.raises(ValueError, match="max_address_width must be an int >= 2"):
+        AdditionAddressedArConfig(max_address_width=1)
+    with pytest.raises(
+        ValueError, match="max_address_width requires include_alphabet=True"
+    ):
+        AdditionAddressedArConfig(
+            bases="2,4",
+            min_length=4,
+            max_length=6,
+            eval_ood_bases=None,
+            include_alphabet=False,
+            max_address_width=4,
+        )
+    with pytest.raises(ValueError, match="too small for base=2"):
+        AdditionAddressedArConfig(bases="2,4,8,10", max_length=20, max_address_width=4)
+
+    cfg = AdditionAddressedArConfig(
+        bases="2,4,8,10",
+        min_length=1,
+        max_length=20,
+        eval_ood_bases="3,12",
+        max_address_width=5,
+    )
+    splits_by_name = {s.name: s for s in cfg.eval_splits()}
+    assert "extrap_addr_width" in splits_by_name
+    assert splits_by_name["id"].address_width_range == (1, 5)
+    assert splits_by_name["ood_base3"].address_width_range == (1, 5)
+    assert splits_by_name["extrap_len"].address_width_range is None
+    assert splits_by_name["extrap_addr_width"].address_width_range == (6, 6)
+    assert splits_by_name["extrap_addr_width"].min_length == 1
+    assert splits_by_name["extrap_addr_width"].max_length == 20
+
+    # 2. `sample_address_offset`: zero leakage into width W+1, hits all widths + rollovers,
+    # and unseen width (W+1, W+1) strictly stays inside width W+1.
+    rng = random.Random(123)
+    seen_start_widths: set[int] = set()
+    saw_rollover = False
+    for _ in range(300):
+        off = sample_address_offset(10, 10, min_width=1, max_width=4, rng=rng)
+        w_start = len(encode_address(off, b"0123456789"))
+        w_end = len(encode_address(off + 10, b"0123456789"))
+        assert 1 <= w_start <= 4
+        assert w_end <= 4
+        seen_start_widths.add(w_start)
+        if w_end > w_start:
+            saw_rollover = True
+    assert seen_start_widths == {1, 2, 3, 4}
+    assert saw_rollover is True
+
+    for base in (2, 4, 10):
+        alpha = bytes(range(ord("a"), ord("a") + base))
+        for _ in range(50):
+            off = sample_address_offset(
+                base, 20, min_width=6, max_width=6, rng=rng, p_boundary=0.0
+            )
+            assert len(encode_address(off, alpha)) == 6
+            assert len(encode_address(off + 20, alpha)) == 6
+
+    # 3. Exact layout & labels with `address_offset > 0` + `prompt_start_address=True` + `[VAL]` + permutation.
+    alphabet = b"0123456789"
+    a = b"789"
+    b = b"52"
+    bos = int(SpecialToken.BOS)
+    sep = int(SpecialToken.SEP)
+    eos = int(SpecialToken.EOS)
+    idx = int(AdditionToken.IDX)
+    val = int(AdditionToken.VAL)
+
+    # Offset 98 -> cols 98 ('8','9'), 99 ('9','9'), 100 ('0','0','1'), overflow 101 ('1','0','1')
+    steps = reference_add(alphabet, a, b)
+    ex_off = build_addressed_ar_labelled_example(
+        alphabet,
+        a,
+        b,
+        steps=steps,
+        use_value_token=True,
+        a_order=(2, 0, 1),
+        b_order=(1, 0),
+        address_offset=98,
+        prompt_start_address=True,
+    )
+    expected_prefix = (
+        bos,
+        *alphabet,
+        sep,
+        idx,
+        ord("0"),
+        ord("0"),
+        ord("1"),
+        val,
+        ord("9"),
+        idx,
+        ord("8"),
+        ord("9"),
+        val,
+        ord("7"),
+        idx,
+        ord("9"),
+        ord("9"),
+        val,
+        ord("8"),
+        sep,
+        idx,
+        ord("9"),
+        ord("9"),
+        val,
+        ord("2"),
+        idx,
+        ord("8"),
+        ord("9"),
+        val,
+        ord("5"),
+        sep,
+        idx,
+        ord("8"),
+        ord("9"),
+    )
+    expected_trace = (
+        val,
+        ord("2"),
+        ord("1"),
+        idx,
+        ord("9"),
+        ord("9"),
+        val,
+        ord("1"),
+        ord("1"),
+        idx,
+        ord("0"),
+        ord("0"),
+        ord("1"),
+        val,
+        ord("0"),
+        ord("1"),
+        idx,
+        ord("1"),
+        ord("0"),
+        ord("1"),
+        val,
+        ord("1"),
+        ord("0"),
+    )
+    assert ex_off.example.input_ids == (*expected_prefix, *expected_trace)
+    assert ex_off.labels == (IGNORE_INDEX,) * (len(expected_prefix) - 1) + (
+        *expected_trace,
+        eos,
+    )
+
+    # Rollout + trace parsing with `prompt_start_address=True`.
+    scripted = [*expected_trace, eos]
+    roll_model = _ScriptedRolloutAddressedArModel(scripted)
+    emitted = rollout_addressed_ar(
+        roll_model,  # ty: ignore[invalid-argument-type]
+        alphabet,
+        a,
+        b,
+        use_value_token=True,
+        a_order=(2, 0, 1),
+        b_order=(1, 0),
+        address_offset=98,
+        prompt_start_address=True,
+    )
+    assert emitted == scripted
+    assert roll_model.seen_examples[0].input_ids == expected_prefix
+    parsed, ok = parse_addressed_ar_trace(
+        emitted,
+        use_value_token=True,
+        start_address=encode_address(98, alphabet),
+    )
+    assert ok is True
+    assert [st.address for st in parsed] == [
+        encode_address(98 + k, alphabet) for k in range(len(steps))
+    ]
+
+    # 4. `address_accuracy` excludes prompt-supplied column 0 (`k == 0`) and scores `k >= 1`.
+    from experiments.addition.evaluation import score_predictions
+    from experiments.addition.variants.addressed_ar.evaluation import (
+        _parse_addressed_ar_rollout,
+    )
+
+    prob = AdditionProblem(alphabet=tuple(alphabet), a=tuple(a), b=tuple(b))
+    # Corrupt k = 1's address ('9','9' -> '7','9') while keeping k = 2, 3 correct -> 2/3 address_accuracy.
+    bad_addr_trace = list(scripted)
+    bad_addr_trace[4] = ord("7")
+    preds = _parse_addressed_ar_rollout(
+        bad_addr_trace,
+        prob.alphabet,
+        num_steps=len(steps),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+        address_offset=98,
+        prompt_start_address=True,
+    )
+    assert preds[0].address_ok is None
+    assert preds[1].address_ok is False
+    assert preds[2].address_ok is True
+    assert preds[3].address_ok is True
+    scored = score_predictions(
+        [(prob, steps, preds)],
+        step_order=StepOrder.SUM_FIRST,
+        track_addresses=True,
+        skip_first_address=True,
+    )
+    assert scored.address_accuracy == pytest.approx(2 / 3)
+
+    # 5. End-to-end `run_addition_addressed_ar` + dataset CLI smoke test with all 3 new flags combined.
+    smoke_out = tmp_path / "addressed_ar_offsets_smoke"
+    summary = run_addition_addressed_ar(
+        AdditionAddressedArConfig(
+            bases="2,4",
+            min_length=1,
+            max_length=3,
+            eval_ood_bases="3",
+            eval_extrap_max_length=5,
+            use_value_token=True,
+            permute_operands=True,
+            max_address_width=3,
+            n_layers=1,
+            n_heads=4,
+            d_ff=32,
+            d_scratch=0,
+            max_steps=2,
+            batch_size=4,
+            eval_every=0,
+            num_eval_problems=4,
+            eval_batch_size=2,
+            seed=5,
+            eval_seed=99,
+        ),
+        out_dir=smoke_out,
+        device="cpu",
+        dtype="float32",
+    )
+    import json
+
+    assert "extrap_addr_width_exact_match" in summary
+    eval_splits_json = json.loads((smoke_out / "eval_splits.json").read_text())
+    assert "extrap_addr_width" in eval_splits_json
+    assert "extrap_addr_width_base2" in eval_splits_json
+    assert "extrap_addr_width_base4" in eval_splits_json
+
+    dump_path = tmp_path / "offset_dump.jsonl"
+    addressed_ar_dataset_main(
+        [
+            "--bases",
+            "2",
+            "4",
+            "--min-length",
+            "1",
+            "--max-length",
+            "3",
+            "--use-value-token",
+            "--permute-operands",
+            "--max-address-width",
+            "3",
+            "--num-examples",
+            "2",
+            "--out",
+            str(dump_path),
+        ]
+    )
+    assert len(dump_path.read_text().splitlines()) == 2

@@ -224,6 +224,9 @@ def train_and_evaluate(
                 per_base: dict[int, EvalMetrics] | None = (
                     {} if len(split.bases) > 1 else None
                 )
+                extra_eval_kwargs: dict[str, Any] = {}
+                if split.address_width_range is not None:
+                    extra_eval_kwargs["address_width_range"] = split.address_width_range
                 if per_base is not None:
                     metrics = evaluate_fn(
                         model,
@@ -232,6 +235,7 @@ def train_and_evaluate(
                         batch_size=config.eval_batch_size,
                         per_base_metrics=per_base,
                         dtype=resolved_dtype,
+                        **extra_eval_kwargs,
                     )
                 else:
                     metrics = evaluate_fn(
@@ -240,6 +244,7 @@ def train_and_evaluate(
                         num_problems=config.num_eval_problems,
                         batch_size=config.eval_batch_size,
                         dtype=resolved_dtype,
+                        **extra_eval_kwargs,
                     )
                 eval_results[f"{split.prefix}exact_match"] = metrics.exact_match
                 eval_results[f"{split.prefix}step_accuracy"] = metrics.step_accuracy

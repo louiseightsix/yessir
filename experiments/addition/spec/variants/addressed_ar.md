@@ -42,6 +42,9 @@ For any non-negative column index `j >= 0` and ordered alphabet `alphabet = [s_0
 5. **`permute_operands: bool`** (`False` default):
    - `False`: operand entries inside `a` and `b` appear in ascending column order `j = 0 .. L - 1`.
    - `True`: independently shuffles the `[IDX] addr(j) ...` entries inside `a` and inside `b` per problem (in both training and evaluation, while the trace remains ascending `k = 0 .. K`), preventing sequential-order shortcuts and forcing content-based address lookup. Requires `include_alphabet=True`.
+6. **`max_address_width: int | None`** (`None` default):
+   - `None`: column addresses start at `0` (`addr(0) .. addr(K)`), and the prompt ends at the third `[SEP]`.
+   - `W >= 2` (requires `include_alphabet=True` and `min_base**W > max_length`): samples a random starting `address_offset` per problem uniformly across base-`B` address widths `1..W` (with `25%` rollover-band sampling across `B**w - 1 -> B**w` boundaries and strict `offset + max_col <= B**W - 1` so training never leaks into width `W + 1`). To identify the starting column even under permuted operands, the prompt ends with `[IDX] addr(offset)` (masked from loss; `address_accuracy` scores model-generated addresses `k >= 1`), and evaluation adds an `extrap_addr_width` split (`L = 1..max_length` at unseen address width `W + 1`) while keeping `extrap_len` at `offset = 0`.
 
 After column `K`, the trace terminates with `[EOS]`.
 

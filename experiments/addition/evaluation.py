@@ -218,6 +218,7 @@ def score_predictions(
     oracle_step_accuracy: float | None = None,
     oracle_ok_per_problem: Sequence[int] | None = None,
     track_addresses: bool = False,
+    skip_first_address: bool = False,
     per_base_metrics: dict[int, EvalMetrics] | None = None,
 ) -> EvalMetrics:
     """Compute `EvalMetrics` over `(problem, steps, predictions)` tuples.
@@ -255,6 +256,7 @@ def score_predictions(
     carry_ok_count = 0
     ripple_carry_steps = 0
     ripple_carry_ok_count = 0
+    address_steps = 0
     address_ok_count = 0
     error_counts: dict[FirstErrorType, int] = dict.fromkeys(FirstErrorType, 0)
 
@@ -290,6 +292,9 @@ def score_predictions(
             is_ripple_carry = propagate_run >= 3
             if is_ripple_carry:
                 ripple_carry_steps += 1
+            score_this_address = track_addresses and not (skip_first_address and k == 0)
+            if score_this_address:
+                address_steps += 1
 
             if k < len(preds):
                 pred = preds[k]
@@ -306,7 +311,7 @@ def score_predictions(
                     carry_ok_count += 1
                 if is_ripple_carry and both_ok:
                     ripple_carry_ok_count += 1
-                if track_addresses and pred.address_ok is True:
+                if score_this_address and pred.address_ok is True:
                     address_ok_count += 1
 
         if len(preds) == len(steps) and all(p.halt_ok for p in preds):
@@ -342,6 +347,7 @@ def score_predictions(
                 ),
                 oracle_ok_per_problem=sub_oracle,
                 track_addresses=track_addresses,
+                skip_first_address=skip_first_address,
             )
 
     return EvalMetrics(
@@ -359,7 +365,11 @@ def score_predictions(
             else None
         ),
         halt_accuracy=halt_ok_count / num_problems,
-        address_accuracy=(address_ok_count / total_steps if track_addresses else None),
+        address_accuracy=(
+            address_ok_count / address_steps
+            if (track_addresses and address_steps > 0)
+            else None
+        ),
         out_of_alphabet=error_counts[FirstErrorType.OUT_OF_ALPHABET] / num_problems,
         prior_intrusion=error_counts[FirstErrorType.PRIOR_INTRUSION] / num_problems,
         procedural_error=error_counts[FirstErrorType.PROCEDURAL_ERROR] / num_problems,
