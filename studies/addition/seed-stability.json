@@ -6,6 +6,7 @@
   "notes": [
     "Run multiple seeds on the same config and evaluate across checkpoints to separate seed variance in grokking onset from checkpoint-timing effects (such as mid-run OOD peaks followed by overtraining decay).",
     "Prototype runs showed a surprisingly high likelihood of seed choice impacting steps to grok.",
+    "Open question from live 100k step_ar (token_type_nope) runs: why is grokking horizon so sensitive to seed (e.g. perfect-flamingo on seed 39032 stayed flat until ~80k and finished at 30.0% ID EM, whereas robust-squid on seed 83624 broke out ~70k and reached 82.5% ID EM by 100k)? Candidate explanations to isolate: flat saddle-escape variance while jointly discovering cold-counting pointer and mod-B circuits, 14x fewer column transitions per step than ar, base-by-base grokking amplified by exact_match, and a cosine LR confound when comparing 100k vs. 200k schedules (hold max_steps and LR schedule fixed in seed sweeps).",
     "Check peak vs. final OOD trajectories in eval.jsonl (study tables show final eval.json only), and avoid pairing p_prior = 1.0 with eval_ood_bases (which leaves 230/240 symbol coordinates untrained)."
   ],
   "runs": [],

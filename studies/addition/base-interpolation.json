@@ -24,7 +24,7 @@
     {
       "run_name": "2026-11-19-ff075f9-tolerant-stingray",
       "label": "ar (bases={2,4,5,6,8,10})",
-      "note": "Denser 6-base training set yields the highest final base-3 EM (44.0% final / 56.0% peak at 35k)."
+      "note": "Denser 6-base training set lifts plain ar base-3 EM sharply over fond-albacore (44.0% final / 56.0% peak at 35k)."
     },
     {
       "run_name": "2026-11-19-ff075f9-renewing-mantis",
@@ -54,7 +54,7 @@
     {
       "run_name": "2026-11-19-ff075f9-robust-squid",
       "label": "step_ar (token_type_nope, sum_first, query tokens)",
-      "note": "Strongest harnessed base-3 interpolation (37.0% final / 72.5% peak at 80k)."
+      "note": "Strong 4-base harnessed interpolation (37.0% final / 72.5% peak at 80k), decaying with late training."
     },
     {
       "run_name": "2026-11-19-ff075f9-glowing-amoeba",
@@ -84,39 +84,47 @@
     {
       "run_name": "2026-11-19-ff075f9-legal-kangaroo",
       "label": "ar (query tokens, wd=1.0)",
-      "note": "Higher weight decay lifts peak base-3 EM to 75.5% at 20k (highest across all runs), though it still decays to 19.5% final."
+      "note": "On 4 bases, higher weight decay lifts peak base-3 EM to 75.5% at 20k (vs. 54.0% on wd=0.1), though it still decays to 19.5% final."
     },
     {
-      "run_name": "2026-12-01-72c6a28-obliging-mammoth",
-      "label": "ar (bases={2,10}, query tokens)"
+      "run_name": "2026-12-01-fabdd86-loyal-satyr",
+      "label": "ar (bases={2,10}, query tokens)",
+      "note": "Sparse 2-base bracket stays weak on base-3 interpolation (13.0% final / 15.5% peak at 65k) even with query tokens, contrasting with its 67.0% base-12 extrapolation."
     },
     {
-      "run_name": "2026-12-01-72c6a28-prompt-grubworm",
-      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)"
+      "run_name": "2026-12-01-fabdd86-handy-tortoise",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)",
+      "note": "Query tokens stack with 6-base training on ar to reach 57.0% final / 82.5% peak base-3 EM (20k), beating both tolerant-stingray and capable-viper."
     },
     {
-      "run_name": "2026-12-01-72c6a28-enabling-perch",
-      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)"
+      "run_name": "2026-12-01-fabdd86-ultimate-foxhound",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)",
+      "note": "Reverses the 4-base legal-kangaroo pattern: wd=1.0 hurts 6-base ar interpolation (32.5% final / 40.5% peak at 60k vs. 57.0% / 82.5% on wd=0.1)."
     },
     {
-      "run_name": "2026-12-01-72c6a28-boss-sheep",
-      "label": "cls (token_type_nope, 100k)"
+      "run_name": "2026-12-01-fabdd86-upward-moccasin",
+      "label": "cls (token_type_nope, 100k)",
+      "note": "Stopping at 100k (95.5% final / 100% peak ID EM) preserves 83.5% final / 85.5% peak (90k) base-3 EM, avoiding rational-grub's 200k overtraining decay."
     },
     {
       "run_name": "2026-12-01-72c6a28-perfect-flamingo",
-      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)"
+      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)",
+      "note": "Only 30.0% ID EM at 100k (late grokking onset ~80k under 100k cosine LR), yet still hits 55.0% final / 67.0% peak (95k) base-3 EM because smaller bases grok first."
     },
     {
-      "run_name": "2026-12-01-72c6a28-liberal-robin",
-      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)"
+      "run_name": "2026-12-01-fabdd86-active-beetle",
+      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)",
+      "note": "Groks earlier than perfect-flamingo (90.0% ID EM at 100k), reaching 35.5% final / 48.0% peak (85k) base-3 EM—still below sum_first counterparts."
     },
     {
-      "run_name": "2026-12-01-72c6a28-select-sawfly",
-      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)"
+      "run_name": "2026-12-01-fabdd86-gorgeous-hippo",
+      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)",
+      "note": "Highest base-3 interpolation across all runs (85.0% final / 94.0% peak at 170k, 97.3% step acc, 99.0% ID EM), combining token_type_nope step_ar with 6 training bases."
     },
     {
-      "run_name": "2026-12-01-72c6a28-pleased-gelding",
-      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)"
+      "run_name": "2026-12-01-fabdd86-pumped-crab",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)",
+      "note": "Unconverged at 200k (66.5% ID EM) with weak base-3 transfer (9.5% final / 26.5% peak at 80k); ran with min_length = 1 so base-dependent clamping applies."
     }
   ],
   "conclusion": null

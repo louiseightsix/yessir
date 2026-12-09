@@ -55,7 +55,7 @@
     {
       "run_name": "2026-11-19-ff075f9-robust-squid",
       "label": "step_ar (token_type_nope, sum_first, query tokens)",
-      "note": "Highest base-12 peak across all runs (27.5% at 140k steps), decaying to 5.5% final."
+      "note": "Strong 4-base step_ar base-12 peak (27.5% at 140k steps), decaying to 5.5% final."
     },
     {
       "run_name": "2026-11-19-ff075f9-glowing-amoeba",
@@ -65,7 +65,7 @@
     {
       "run_name": "2026-11-18-add1fb0-deciding-dodo",
       "label": "addressed_step_ar (nope, carry_first, query tokens)",
-      "note": "Highest final base-12 EM (12.5% final / 15.5% peak, 73.8% step acc) with minimal overtraining decay."
+      "note": "Strong final base-12 retention for a harnessed variant (12.5% final / 15.5% peak, 73.8% step acc) with minimal overtraining decay."
     },
     {
       "run_name": "2026-11-18-add1fb0-enough-orca",
@@ -83,36 +83,44 @@
       "note": "In contrast to base-3 interpolation, wd=1.0 lowers peak base-12 EM (8.5% vs. 15.5%; 4.5% final)."
     },
     {
-      "run_name": "2026-12-01-72c6a28-obliging-mammoth",
-      "label": "ar (bases={2,10}, query tokens)"
+      "run_name": "2026-12-01-fabdd86-loyal-satyr",
+      "label": "ar (bases={2,10}, query tokens)",
+      "note": "Breakthrough outlier: reaches 67.0% final and peak base-12 EM at 100k (96.1% step acc, 99.9% carry_out acc, 100.0% halt acc) despite only 13.0% base-3 EM; oscillating mid-run trajectory needs multi-seed replication."
     },
     {
-      "run_name": "2026-12-01-72c6a28-prompt-grubworm",
-      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)"
+      "run_name": "2026-12-01-fabdd86-handy-tortoise",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=0.1)",
+      "note": "Query tokens + 6 bases lift ar base-12 extrapolation to 11.5% final / 24.5% peak (35k), outperforming tolerant-stingray and capable-viper."
     },
     {
-      "run_name": "2026-12-01-72c6a28-enabling-perch",
-      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)"
+      "run_name": "2026-12-01-fabdd86-ultimate-foxhound",
+      "label": "ar (bases={2,4,5,6,8,10}, query tokens, wd=1.0)",
+      "note": "As on 4 bases, wd=1.0 lowers 6-base ar base-12 extrapolation (4.5% final / 10.0% peak at 45k vs. 11.5% / 24.5% on wd=0.1)."
     },
     {
-      "run_name": "2026-12-01-72c6a28-boss-sheep",
-      "label": "cls (token_type_nope, 100k)"
+      "run_name": "2026-12-01-fabdd86-upward-moccasin",
+      "label": "cls (token_type_nope, 100k)",
+      "note": "Matches rational-grub's 18.0% base-12 peak (at 70k) before decaying to 2.0% final at 100k."
     },
     {
       "run_name": "2026-12-01-72c6a28-perfect-flamingo",
-      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)"
+      "label": "step_ar (token_type_nope, sum_first, query tokens, 100k)",
+      "note": "Unconverged on larger ID bases at 100k (30.0% ID EM; 5.6% base-10 EM), limiting base-12 EM to 4.0% final/peak."
     },
     {
-      "run_name": "2026-12-01-72c6a28-liberal-robin",
-      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)"
+      "run_name": "2026-12-01-fabdd86-active-beetle",
+      "label": "step_ar (token_type_nope, carry_first, query tokens, 100k)",
+      "note": "Reaches 90.0% ID EM at 100k but stays weak on base 12 (0.5% final / 4.5% peak at 65k), matching glowing-amoeba's carry_first drop."
     },
     {
-      "run_name": "2026-12-01-72c6a28-select-sawfly",
-      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)"
+      "run_name": "2026-12-01-fabdd86-gorgeous-hippo",
+      "label": "step_ar (token_type_nope, bases={2,4,5,6,8,10}, sum_first, query tokens)",
+      "note": "Best harnessed base-12 peak (30.5% at 100k), decaying to 8.5% final at 200k even while base-3 EM stays at 85.0%."
     },
     {
-      "run_name": "2026-12-01-72c6a28-pleased-gelding",
-      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)"
+      "run_name": "2026-12-01-fabdd86-pumped-crab",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)",
+      "note": "0.0% base-12 EM throughout (44.5% step acc); unconverged on ID (66.5% EM, 21.1% base-10 EM) and confounded by min_length = 1 clamping (L >= 12 on base 12)."
     }
   ],
   "conclusion": null

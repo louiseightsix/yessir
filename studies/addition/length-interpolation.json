@@ -6,36 +6,44 @@
   "headline_metric": "interp_len_exact_match",
   "notes": [
     "Use --exclude-min-length and --exclude-max-length (e.g. min_length = 1, max_length = 20 with an excluded band 9..12) to hold out an interior operand-length band during training and evaluate it on the interp_len split (where both L_a and L_b lie inside the gap).",
-    "Because longer training problems above exclude_max_length already traverse every column index, position_id, and base-B address inside the held-out band, interior length gaps specifically isolate halting and operand-length interpolation rather than unseen column positions or addresses."
+    "Because longer training problems above exclude_max_length already traverse every column index, position_id, and base-B address inside the held-out band, interior length gaps specifically isolate halting and operand-length interpolation rather than unseen column positions or addresses.",
+    "Open question to probe: why is cls (token_type_pe) (lasting-mouse) so bad at halting on interp_len (76.0% EM, 77.0% halt acc, 21.0% syntax malformation despite 99.6% oracle step acc) compared with step_ar (token_type_pe) (supreme-toad: 94.5% EM, 98.5% halt acc, though noisy mid-run) and all NoPE/addressed variants (98.0-100.0% EM, 99.5-100.0% halt acc)? Leading hypotheses: positions k = 9..11 are never terminal during training under excl = 9..12; cls has a dedicated linear halt head (heads[2]) directly reading frozen sinusoidal position_ids in parallel with carry prediction, whereas step_ar uses a parameter-free SubspaceLMHead and predicts flag_k at [F] after emitting c_{k+1}."
   ],
   "runs": [
     {
-      "run_name": "2026-12-01-72c6a28-glorious-blowfish",
-      "label": "ar (nope, 100k)"
+      "run_name": "2026-12-01-fabdd86-funky-toad",
+      "label": "ar (nope, 100k)",
+      "note": "Clean 100.0% interp_len EM and halt accuracy (100.0% ID EM); interpolates across the 9..12 gap with zero degradation."
     },
     {
-      "run_name": "2026-12-01-72c6a28-loved-lab",
-      "label": "cls (token_type_pe, 100k)"
+      "run_name": "2026-12-01-fabdd86-lasting-mouse",
+      "label": "cls (token_type_pe, 100k)",
+      "note": "Drops to 76.0% interp_len EM (83.0% peak at 35k) despite 99.6% oracle step acc and 100.0% ID EM—failures are overwhelmingly halting (77.0% halt acc, 21.0% syntax malformation)."
     },
     {
-      "run_name": "2026-12-01-72c6a28-rare-viper",
-      "label": "cls (token_type_nope, 200k)"
+      "run_name": "2026-12-01-fabdd86-uncommon-grackle",
+      "label": "cls (token_type_nope, 200k)",
+      "note": "Removing sinusoidal PE restores near-perfect interpolation (99.5% final / 100.0% peak interp_len EM, 100.0% halt acc)."
     },
     {
-      "run_name": "2026-12-01-72c6a28-honest-pony",
-      "label": "cls (nope, 200k)"
+      "run_name": "2026-12-01-11b30fe-profound-macaque",
+      "label": "cls (nope, 200k)",
+      "note": "Pure nope cls matches token_type_nope on interp_len (99.5% final / 100.0% peak EM, 99.5% halt acc)."
     },
     {
-      "run_name": "2026-12-01-72c6a28-secure-buzzard",
-      "label": "step_ar (token_type_pe, query tokens, 100k)"
+      "run_name": "2026-12-01-fabdd86-supreme-toad",
+      "label": "step_ar (token_type_pe, query tokens, 100k)",
+      "note": "Recovers to 94.5% final interp_len EM (98.5% halt acc, 99.5% oracle step acc), but oscillates heavily mid-run (44.0-94.5%) after reaching ~100% ID EM."
     },
     {
-      "run_name": "2026-12-01-72c6a28-lasting-whale",
-      "label": "step_ar (token_type_nope, query tokens, 200k)"
+      "run_name": "2026-12-01-fabdd86-direct-kit",
+      "label": "step_ar (token_type_nope, query tokens, 200k)",
+      "note": "Dropping sinusoidal PE gives stable 100.0% interp_len EM and halt accuracy from 150k steps onward."
     },
     {
-      "run_name": "2026-12-01-72c6a28-proven-dory",
-      "label": "addressed_ar (nope, 100k)"
+      "run_name": "2026-12-01-fabdd86-ethical-seal",
+      "label": "addressed_ar (nope, 100k)",
+      "note": "Explicit base-B addressing interpolates cleanly to 98.0% final / 99.5% peak interp_len EM (100.0% halt acc, 99.8% oracle step acc)."
     }
   ],
   "conclusion": null

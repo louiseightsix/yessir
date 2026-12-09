@@ -70,6 +70,11 @@
       "note": "Reaches 81.0% ID EM at 200k steps; still climbing and not yet converged to ~100%."
     },
     {
+      "run_name": "2026-12-01-fabdd86-pumped-crab",
+      "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false, 200k)",
+      "note": "Zero-preamble counterpart to deciding-dodo reaches 66.5% ID EM at 200k (100% base 2/4, 55.1% base 8, 21.1% base 10; 37.7h train_elapsed_sec); ran with min_length = 1 so base-dependent clamping applies."
+    },
+    {
       "run_name": "2026-11-18-add1fb0-enough-orca",
       "label": "addressed_ar (include_alphabet=true, L=12..20, 200k)",
       "note": "Length-matched preamble baseline for zero-preamble comparison; reaches >=95% ID EM by 20k steps and 100% final."
