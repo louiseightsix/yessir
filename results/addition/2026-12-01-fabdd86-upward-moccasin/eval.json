@@ -1,0 +1,12 @@
+{
+  "exact_match": 0.955,
+  "step_accuracy": 0.9957004657828735,
+  "ood_base3_exact_match": 0.835,
+  "ood_base3_step_accuracy": 0.9672426205903528,
+  "ood_base12_exact_match": 0.02,
+  "ood_base12_step_accuracy": 0.5813868613138686,
+  "extrap_len_exact_match": 0.005,
+  "extrap_len_step_accuracy": 0.4050190114068441,
+  "permuted_exact_match": 0.95,
+  "permuted_step_accuracy": 0.9947328818660647
+}

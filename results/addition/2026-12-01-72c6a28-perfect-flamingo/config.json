@@ -1,13 +1,13 @@
 {
   "experiment": "addition",
   "variant": "step_ar",
-  "device": "auto",
-  "dtype": "auto",
-  "started_at": "2026-12-01T16:03:48.883055Z",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "started_at": "2026-12-01T16:30:58.255017Z",
   "git_commit_sha": "72c6a28f1129887967916b48c5dd8d47a8dfc89d",
   "git_short_sha": "72c6a28",
   "git_commit_date": "2026-12-01",
-  "git_dirty": true,
+  "git_dirty": false,
   "config": {
     "bases": "2,4,8,10",
     "min_length": 1,
