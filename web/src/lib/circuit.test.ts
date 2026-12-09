@@ -209,6 +209,109 @@ describe("circuit helpers", () => {
     });
     assert.equal(sub.heads[0][0], 0.3);
     assert.equal(sub.scale, "sequential");
+    assert.equal(sub.unavailableReason, null);
+  });
+
+  it("refuses silent fallbacks on missing slices, roles, subspaces, causal data, or size mismatches", () => {
+    const a = makeStubCircuit("run-a", 1.2);
+    const b = makeStubCircuit("run-b", 0.2);
+
+    // Missing (null) DLA slice does not fall back to all_symbol_steps
+    a.dla.metrics.symbol_margin.wrap_around = null;
+    const missingDla = computeGridMatrix(a, {
+      mode: "dla",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "wrap_around",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "symbol",
+      causalMetric: "swap_xk",
+    });
+    assert.ok(missingDla.unavailableReason?.includes("wrap_around"));
+
+    // Missing attention role does not fall back to index 0 ("bos")
+    const missingRole = computeGridMatrix(b, {
+      mode: "role",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "offset",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "symbol",
+      causalMetric: "swap_xk",
+    });
+    assert.ok(missingRole.unavailableReason?.includes("offset"));
+
+    // Missing subspace in B makes Diff (A - B) explicitly unavailable instead of subtracting symbol
+    a.subspace_flow.subspaces = ["symbol", "token_type", "scratch"];
+    const subA = computeGridMatrix(a, {
+      mode: "subspace",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "token_type",
+      causalMetric: "swap_xk",
+    });
+    const subB = computeGridMatrix(b, {
+      mode: "subspace",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "token_type",
+      causalMetric: "swap_xk",
+    });
+    assert.equal(subA.unavailableReason, null);
+    assert.ok(subB.unavailableReason?.includes("token_type"));
+    const subDiff = diffGridMatrices(subA, subB);
+    assert.ok(subDiff.unavailableReason?.includes("Cannot diff"));
+
+    // Missing causal block in B refuses diff instead of treating B as zeros
+    delete b.causal;
+    const cA = computeGridMatrix(a, {
+      mode: "causal",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "symbol",
+      causalMetric: "swap_xk",
+    });
+    const cB = computeGridMatrix(b, {
+      mode: "causal",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "symbol",
+      causalMetric: "swap_xk",
+    });
+    assert.ok(diffGridMatrices(cA, cB).unavailableReason?.includes("causal"));
+
+    // Mismatched (n_layers, n_heads) refuses diff instead of returning A unchanged
+    const small = makeStubCircuit("small", 0.5);
+    small.model.n_layers = 1;
+    small.dla.metrics.symbol_margin.all_symbol_steps!.heads = [[0.5, 0.2]];
+    small.dla.metrics.symbol_margin.all_symbol_steps!.ffns = [0.4];
+    const dlaA = computeGridMatrix(a, {
+      mode: "dla",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "symbol",
+      causalMetric: "swap_xk",
+    });
+    const dlaSmall = computeGridMatrix(small, {
+      mode: "dla",
+      dlaMetric: "symbol_margin",
+      dlaSlice: "all_symbol_steps",
+      roleName: "x_curr",
+      roleSlice: "all_symbol_steps",
+      subspaceName: "symbol",
+      causalMetric: "swap_xk",
+    });
+    assert.ok(diffGridMatrices(dlaA, dlaSmall).unavailableReason?.includes("different architectures"));
   });
 
   it("filters DAG edges by channel and strength threshold", () => {

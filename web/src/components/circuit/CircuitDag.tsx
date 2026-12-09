@@ -42,8 +42,7 @@ export function CircuitDag({
         <h2 className="section-heading">Causal Circuit Discovery &amp; Directed DAG</h2>
         <p className="muted small-text">
           No causal analysis in this <code>circuit.json</code> (schema v{circuit.schema_version}).
-          Re-run <code>python -m experiments.successor.circuit</code> to generate Piece 3 causal
-          data.
+          Re-run <code>python -m experiments.successor.circuit</code> to generate causal data.
         </p>
       </section>
     );

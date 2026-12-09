@@ -471,6 +471,7 @@ def test_cli_round_trip_writes_default_circuit_json(tmp_path: Path) -> None:
         ("ar", EmbeddingMode.NOPE, False, 16),
         ("cls", EmbeddingMode.TOKEN_TYPE_PE, False, 6),  # pool == B (like smart-doe)
         ("cls", EmbeddingMode.TOKEN_TYPE_NOPE, True, 12),
+        ("cls", EmbeddingMode.TOKEN_TYPE_NOPE, True, 6),  # pool == B with offset token
     ],
 )
 def test_counterfactual_pairs_all_interventions(
@@ -479,6 +480,7 @@ def test_counterfactual_pairs_all_interventions(
     include_offset: bool,
     pool_size: int,
 ) -> None:
+    from experiments.successor.circuit import sequence_layout
     from experiments.successor.circuit_causal import (
         INTERVENTION_NAMES,
         build_counterfactual_pairs,
@@ -494,7 +496,7 @@ def test_counterfactual_pairs_all_interventions(
                 symbol_pool=pool,
                 seed=77,
             ),
-            12,
+            24,
         )
     )
     for name in INTERVENTION_NAMES:
@@ -526,6 +528,26 @@ def test_counterfactual_pairs_all_interventions(
             # swap_xk, interior_vs_wrap, corrupt_out_prev edit 1 token;
             # swap_target edits 1 token (external pool) or 2 tokens (in-alphabet swap).
             assert 1 <= len(diffs) <= (2 if name == "swap_target" else 1)
+            if name == "swap_target":
+                base = len(pair.alphabet)
+                x_start, sep_input = sequence_layout(
+                    base, 5, include_offset=include_offset
+                )
+                # All edits must lie strictly inside the alphabet span 1..B (never the offset slot B+2).
+                assert all(1 <= pos <= base for pos in diffs)
+                corrupt_alpha = tuple(pair.corrupt_example.input_ids[1 : base + 1])
+                corrupt_x = tuple(pair.corrupt_example.input_ids[x_start:sep_input])
+                corrupt_prefix = tuple(pair.corrupt_example.input_ids[sep_input + 1 :])
+                offset_val = (
+                    pair.alphabet.index(pair.clean_example.input_ids[base + 2])
+                    if include_offset
+                    else 1
+                )
+                expected_prefix = tuple(
+                    reference_step(corrupt_alpha, corrupt_x, j, offset=offset_val)[0]
+                    for j in range(len(corrupt_prefix))
+                )
+                assert corrupt_prefix == expected_prefix
             if name == "corrupt_out_prev":
                 assert pair.corrupt_target is None
                 assert diffs == [pair.query_pos]
@@ -677,3 +699,178 @@ def test_mean_ablation_and_v2_causal_graph_end_to_end() -> None:
         assert len(graph["nodes"]) >= 6
         for edge in graph["edges"]:
             assert edge["channel"] in ("Q", "K", "V", "direct")
+
+
+def test_bfloat16_cls_showcase_and_no_inplace_model_mutation() -> None:
+    model = _make_tiny_model(
+        "cls", embedding_mode=EmbeddingMode.TOKEN_TYPE_PE, n_layers=2, n_heads=4
+    ).to(dtype=torch.bfloat16)
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=5,
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=tuple(range(12)),
+                seed=41,
+            ),
+            4,
+        )
+    )
+    payload = analyse_model(
+        model,
+        problems,
+        variant="cls",
+        include_offset=False,
+        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
+        run_name="bf16-cls",
+        num_showcase_examples=2,
+        include_causal=True,
+        causal_num_pairs=4,
+        dtype="float32",
+    )
+    assert len(payload["examples"]) == 2
+    assert len(payload["examples"][0]["logit_lens"]) == 5
+    # analyse_model must not mutate the caller's model parameter dtypes.
+    assert all(p.dtype == torch.bfloat16 for p in model.parameters())
+
+
+def test_all_step_halt_accuracy_catches_premature_halt() -> None:
+    from experiments.successor.circuit_causal import (
+        _build_problem_eval_index,
+        _evaluate_logits_on_problems,
+        _reference_outputs,
+    )
+    from yessir.vocab import VOCAB_SIZE
+
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=5,
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=tuple(range(10)),
+                seed=52,
+            ),
+            2,
+        )
+    )
+    outputs_list = [_reference_outputs(p) for p in problems]
+
+    # cls: problem 0 predicts correct final FLAG_FINISHED but prematurely halts at k=1;
+    # problem 1 predicts exact flags at all steps.
+    cls_index = _build_problem_eval_index(
+        problems, outputs_list, variant="cls", include_offset=False, device=torch.device("cpu")
+    )
+    seq_len = 20
+    sym_logits = torch.full((2, seq_len, VOCAB_SIZE), -5.0)
+    flag_logits = torch.full((2, seq_len, VOCAB_SIZE), -5.0)
+    for b_idx, outs in enumerate(outputs_list):
+        sep_input = 5 + 2 + 4
+        for k, sym in enumerate(outs):
+            sym_logits[b_idx, sep_input + k, sym] = 5.0
+            flag_id = (
+                int(SpecialToken.FLAG_FINISHED)
+                if k == 3
+                else int(SpecialToken.FLAG_CONTINUE)
+            )
+            flag_logits[b_idx, sep_input + k, flag_id] = 5.0
+    # Inject premature FLAG_FINISHED on problem 0, step k=1.
+    flag_logits[0, 5 + 2 + 4 + 1, int(SpecialToken.FLAG_FINISHED)] = 10.0
+    cls_metrics = _evaluate_logits_on_problems(
+        (sym_logits, flag_logits), cls_index, variant="cls"
+    )
+    assert cls_metrics["halt_accuracy"] == 0.5
+    assert cls_metrics["exact_match"] == 0.5
+
+    # ar: problem 0 predicts [EOS] at k=L but also prematurely predicts [EOS] at k=1.
+    ar_index = _build_problem_eval_index(
+        problems, outputs_list, variant="ar", include_offset=False, device=torch.device("cpu")
+    )
+    ar_logits = torch.full((2, seq_len, VOCAB_SIZE), -5.0)
+    for b_idx, outs in enumerate(outputs_list):
+        sep_input = 5 + 2 + 4
+        for k, sym in enumerate(outs):
+            ar_logits[b_idx, sep_input + k, sym] = 5.0
+        ar_logits[b_idx, sep_input + 4, int(SpecialToken.EOS)] = 5.0
+    ar_logits[0, 5 + 2 + 4 + 1, int(SpecialToken.EOS)] = 10.0
+    ar_metrics = _evaluate_logits_on_problems(ar_logits, ar_index, variant="ar")
+    assert ar_metrics["halt_accuracy"] == 0.5
+    assert ar_metrics["exact_match"] == 0.5
+
+
+def test_mixed_alphabet_section_mean_ablation_and_zero_offset_showcase() -> None:
+    from experiments.successor.circuit_causal import _compute_section_ablation_means
+
+    model = _make_tiny_model("ar", n_layers=2, n_heads=4, seed=61)
+    # Mix alphabet sizes 5 and 8 in the same batch so raw token indices misalign across problems.
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_sizes=(5, 8),
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=tuple(range(12)),
+                seed=61,
+            ),
+            6,
+        )
+    )
+    payload = analyse_model(
+        model,
+        problems,
+        variant="ar",
+        include_offset=False,
+        embedding_mode=EmbeddingMode.NOPE,
+        run_name="mixed-base",
+        num_showcase_examples=1,
+        include_causal=True,
+        causal_num_pairs=4,
+    )
+    assert payload["causal"]["ablation"]["minimal_circuit"]["total_heads"] == 8
+
+    # Verify section means keep different sections isolated (alphabet != input even at same raw index).
+    fake_heads = torch.zeros((1, 2, 20, 1, 2))
+    # Problem 0 (B=5): pos 1..5 are alphabet (value 10), pos 7..10 are input (value 20).
+    # Problem 1 (B=8): pos 1..8 are alphabet (value 10), pos 10..13 are input (value 20).
+    # Note raw index 7 is input in problem 0 and alphabet in problem 1!
+    p0, p1 = (
+        next(p for p in problems if len(p.alphabet) == 5),
+        next(p for p in problems if len(p.alphabet) == 8),
+    )
+    fake_heads[0, 0, 1:6, 0, 0] = 10.0
+    fake_heads[0, 0, 7:11, 0, 0] = 20.0
+    fake_heads[0, 1, 1:9, 0, 0] = 10.0
+    fake_heads[0, 1, 10:14, 0, 0] = 20.0
+    means = _compute_section_ablation_means(
+        fake_heads, [p0, p1], torch.tensor([16, 19]), include_offset=False
+    )
+    assert float(means[0, 0, 7, 0, 0].item()) == pytest.approx(20.0)
+    assert float(means[0, 1, 7, 0, 0].item()) == pytest.approx(10.0)
+
+    # offset == 0 showcase sets alpha_match_pos to None (matching classify_key_roles).
+    zero_probs = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=5,
+                offsets=(0,),
+                x_length=3,
+                symbol_pool=tuple(range(10)),
+                seed=62,
+            ),
+            2,
+        )
+    )
+    zero_payload = analyse_model(
+        model,
+        zero_probs,
+        variant="ar",
+        include_offset=True,
+        embedding_mode=EmbeddingMode.NOPE,
+        num_showcase_examples=1,
+        include_causal=False,
+    )
+    sym_steps = [s for s in zero_payload["examples"][0]["steps"] if s["kind"] != "halt"]
+    assert len(sym_steps) == 3
+    assert all(s["alpha_match_pos"] is None for s in sym_steps)
+    assert all(s["alpha_target_pos"] is not None for s in sym_steps)

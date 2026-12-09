@@ -147,6 +147,7 @@ export interface CircuitFaithfulnessPoint {
 export interface CircuitAblation {
   leave_one_out_margin_drop: number[][];
   leave_one_out_step_acc: number[][];
+  leave_one_out_halt_acc?: number[][];
   ranked_heads: string[];
   baseline: {
     step_accuracy: number;
@@ -379,6 +380,8 @@ export interface GridMatrix {
   total: number | null;
   count: number | string | null;
   scale: "diverging" | "sequential";
+  /** Non-null when the requested metric, slice, role, subspace, or diff cannot be computed. */
+  unavailableReason: string | null;
 }
 
 export function computeGridMatrix(circuit: CircuitData, opts: GridQueryOptions): GridMatrix {
@@ -390,11 +393,14 @@ export function computeGridMatrix(circuit: CircuitData, opts: GridQueryOptions):
   let total: number | null = null;
   let count: number | null = null;
   let scale: "diverging" | "sequential" = "diverging";
+  let unavailableReason: string | null = null;
 
   if (opts.mode === "dla") {
-    const metricObj = circuit.dla.metrics[opts.dlaMetric] ?? {};
-    const slice = metricObj[opts.dlaSlice] ?? Object.values(metricObj).find((s) => s !== null) ?? null;
-    if (slice) {
+    const metricObj = circuit.dla.metrics[opts.dlaMetric];
+    const slice = metricObj?.[opts.dlaSlice] ?? null;
+    if (!slice) {
+      unavailableReason = `Run "${circuit.run_name}" has no DLA data for "${opts.dlaMetric} / ${opts.dlaSlice}".`;
+    } else {
       emb = slice.emb;
       total = slice.total;
       count = slice.count;
@@ -405,10 +411,13 @@ export function computeGridMatrix(circuit: CircuitData, opts: GridQueryOptions):
     }
     scale = "diverging";
   } else if (opts.mode === "role") {
-    const roles = circuit.head_roles.roles;
-    const rIdx = Math.max(0, roles.indexOf(opts.roleName));
+    const rIdx = circuit.head_roles.roles.indexOf(opts.roleName);
     const slice = circuit.head_roles.slices[opts.roleSlice] ?? null;
-    if (slice) {
+    if (rIdx < 0) {
+      unavailableReason = `Run "${circuit.run_name}" does not have attention role "${opts.roleName}".`;
+    } else if (!slice) {
+      unavailableReason = `Run "${circuit.run_name}" has no role slice "${opts.roleSlice}".`;
+    } else {
       count = slice.count;
       for (let l = 0; l < L; l++) {
         for (let h = 0; h < H; h++) heads[l][h] = slice.mean[l][h][rIdx] ?? 0;
@@ -416,54 +425,68 @@ export function computeGridMatrix(circuit: CircuitData, opts: GridQueryOptions):
     }
     scale = "sequential";
   } else if (opts.mode === "subspace") {
-    const sub = circuit.subspace_flow.subspaces.includes(opts.subspaceName)
-      ? opts.subspaceName
-      : circuit.subspace_flow.subspaces[0];
-    const act = circuit.subspace_flow.activations;
-    count = act.query_steps;
-    for (let l = 0; l < L; l++) {
-      ffns[l] = act.ffn_write[l][sub] ?? 0;
-      for (let h = 0; h < H; h++) {
-        heads[l][h] = act.head_write[l][h][sub] ?? 0;
+    if (!circuit.subspace_flow.subspaces.includes(opts.subspaceName)) {
+      unavailableReason = `Run "${circuit.run_name}" does not have subspace "${opts.subspaceName}".`;
+    } else {
+      const act = circuit.subspace_flow.activations;
+      count = act.query_steps;
+      for (let l = 0; l < L; l++) {
+        ffns[l] = act.ffn_write[l][opts.subspaceName] ?? 0;
+        for (let h = 0; h < H; h++) {
+          heads[l][h] = act.head_write[l][h][opts.subspaceName] ?? 0;
+        }
       }
     }
     scale = "sequential";
   } else {
     const causal = circuit.causal;
-    if (causal) {
-      if (opts.causalMetric === "loo_margin_drop") {
-        count = circuit.analysis.num_problems;
-        for (let l = 0; l < L; l++) {
-          for (let h = 0; h < H; h++) {
-            heads[l][h] = causal.ablation.leave_one_out_margin_drop[l][h];
-          }
+    if (!causal) {
+      unavailableReason = `Run "${circuit.run_name}" does not include causal analysis data.`;
+    } else if (opts.causalMetric === "loo_margin_drop") {
+      count = circuit.analysis.num_problems;
+      for (let l = 0; l < L; l++) {
+        for (let h = 0; h < H; h++) {
+          heads[l][h] = causal.ablation.leave_one_out_margin_drop[l][h];
         }
+      }
+    } else {
+      const res = causal.interventions[opts.causalMetric] ?? null;
+      if (!res) {
+        unavailableReason = `Run "${circuit.run_name}" has no causal intervention data for "${opts.causalMetric}".`;
       } else {
-        const res = causal.interventions[opts.causalMetric] ?? null;
-        if (res) {
-          count = res.num_pairs;
-          const hMat = res.invariant && res.heads_raw_delta ? res.heads_raw_delta : res.heads;
-          const fVec = res.invariant && res.ffns_raw_delta ? res.ffns_raw_delta : res.ffns;
-          for (let l = 0; l < L; l++) {
-            ffns[l] = fVec[l];
-            for (let h = 0; h < H; h++) heads[l][h] = hMat[l][h];
-          }
+        count = res.num_pairs;
+        const hMat = res.invariant && res.heads_raw_delta ? res.heads_raw_delta : res.heads;
+        const fVec = res.invariant && res.ffns_raw_delta ? res.ffns_raw_delta : res.ffns;
+        for (let l = 0; l < L; l++) {
+          ffns[l] = fVec[l];
+          for (let h = 0; h < H; h++) heads[l][h] = hMat[l][h];
         }
       }
     }
     scale = "diverging";
   }
 
-  return { heads, ffns, emb, total, count, scale };
+  return { heads, ffns, emb, total, count, scale, unavailableReason };
 }
 
-/** Elementwise difference `A - B` when both circuits share `(n_layers, n_heads)`; otherwise returns `A`. */
+/** Elementwise difference `A - B` when both matrices are available and share `(n_layers, n_heads)`. */
 export function diffGridMatrices(a: GridMatrix, b: GridMatrix): GridMatrix {
-  if (
-    a.heads.length !== b.heads.length ||
-    (a.heads[0]?.length ?? 0) !== (b.heads[0]?.length ?? 0)
-  ) {
-    return a;
+  if (a.unavailableReason) {
+    return { ...a, scale: "diverging", unavailableReason: `Cannot diff: ${a.unavailableReason}` };
+  }
+  if (b.unavailableReason) {
+    return { ...a, scale: "diverging", unavailableReason: `Cannot diff: ${b.unavailableReason}` };
+  }
+  const layersA = a.heads.length;
+  const headsA = a.heads[0]?.length ?? 0;
+  const layersB = b.heads.length;
+  const headsB = b.heads[0]?.length ?? 0;
+  if (layersA !== layersB || headsA !== headsB) {
+    return {
+      ...a,
+      scale: "diverging",
+      unavailableReason: `Cannot diff runs with different architectures (${layersA}L × ${headsA}H vs ${layersB}L × ${headsB}H).`,
+    };
   }
   return {
     heads: a.heads.map((row, l) => row.map((v, h) => v - b.heads[l][h])),
@@ -472,6 +495,7 @@ export function diffGridMatrices(a: GridMatrix, b: GridMatrix): GridMatrix {
     total: a.total !== null && b.total !== null ? a.total - b.total : null,
     count: `${a.count ?? 0} vs ${b.count ?? 0}`,
     scale: "diverging",
+    unavailableReason: null,
   };
 }
 

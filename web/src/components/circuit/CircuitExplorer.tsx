@@ -16,11 +16,15 @@ type ExplorerTab = "all" | "overview" | "dag" | "attention" | "lens" | "subspace
 type RunView = "a" | "b" | "diff";
 
 interface Props {
-  circuit: CircuitData;
+  runName: string;
+  circuitUrl: string;
   comparableRuns: ComparableRunOption[];
 }
 
-export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
+export default function CircuitExplorer({ runName, circuitUrl, comparableRuns }: Props) {
+  const [circuit, setCircuit] = useState<CircuitData | null>(null);
+  const [primaryError, setPrimaryError] = useState<string | null>(null);
+
   const [tab, setTab] = useState<ExplorerTab>("all");
   const [selectedLayer, setSelectedLayer] = useState(0);
   const [selectedHead, setSelectedHead] = useState(0);
@@ -47,6 +51,29 @@ export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
 
   const hideTooltip = useCallback(() => setTooltip(null), []);
 
+  // Load Run A on demand from its static JSON endpoint so HTML pages stay small.
+  useEffect(() => {
+    let cancelled = false;
+    setCircuit(null);
+    setPrimaryError(null);
+    fetch(circuitUrl)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<CircuitData>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setCircuit(data);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setPrimaryError(err instanceof Error ? err.message : "Failed to load circuit.json");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [circuitUrl]);
+
   // Support `?compare=<runName>` deep-linking on initial mount.
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -59,12 +86,20 @@ export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
   useEffect(() => {
     if (!compareName) {
       setRunView("a");
+      setCompareLoading(false);
       setCompareError(null);
       return;
     }
-    if (compareCache[compareName]) return;
+    if (compareCache[compareName]) {
+      setCompareLoading(false);
+      setCompareError(null);
+      return;
+    }
     const option = comparableRuns.find((r) => r.name === compareName);
-    if (!option) return;
+    if (!option) {
+      setCompareLoading(false);
+      return;
+    }
 
     let cancelled = false;
     setCompareLoading(true);
@@ -86,14 +121,35 @@ export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
       });
     return () => {
       cancelled = true;
+      setCompareLoading(false);
     };
   }, [compareName, compareCache, comparableRuns]);
+
+  if (primaryError) {
+    return (
+      <section className="panel circuit-panel" aria-label="Circuit loading error">
+        <div className="circuit-notice" role="alert">
+          <strong>Failed to load circuit data for {runName}.</strong> {primaryError}
+        </div>
+      </section>
+    );
+  }
+
+  if (!circuit) {
+    return (
+      <section className="panel circuit-panel" aria-label="Loading circuit data">
+        <p className="muted small-text mono">Loading circuit data from {circuitUrl}…</p>
+      </section>
+    );
+  }
 
   const compareCircuit = compareName ? (compareCache[compareName] ?? null) : null;
   const activeCircuit = runView === "b" && compareCircuit ? compareCircuit : circuit;
 
   const m = activeCircuit.model;
   const a = activeCircuit.analysis;
+  const safeLayer = Math.max(0, Math.min(selectedLayer, m.n_layers - 1));
+  const safeHead = Math.max(0, Math.min(selectedHead, m.n_heads - 1));
   const emTone =
     a.teacher_forced_exact_match >= 0.95
       ? "is-ok"
@@ -243,8 +299,8 @@ export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
           circuit={activeCircuit}
           compareCircuit={compareCircuit}
           isDiff={runView === "diff"}
-          selectedLayer={selectedLayer}
-          selectedHead={selectedHead}
+          selectedLayer={safeLayer}
+          selectedHead={safeHead}
           onSelectHead={handleSelectHead}
         />
       )}
@@ -252,8 +308,8 @@ export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
       {(tab === "all" || tab === "dag") && (
         <CircuitDag
           circuit={activeCircuit}
-          selectedLayer={selectedLayer}
-          selectedHead={selectedHead}
+          selectedLayer={safeLayer}
+          selectedHead={safeHead}
           onSelectHead={handleSelectHead}
           onTooltip={showTooltip}
           onHideTooltip={hideTooltip}
@@ -263,8 +319,8 @@ export default function CircuitExplorer({ circuit, comparableRuns }: Props) {
       {(tab === "all" || tab === "attention") && (
         <AttentionMatrix
           circuit={activeCircuit}
-          selectedLayer={selectedLayer}
-          selectedHead={selectedHead}
+          selectedLayer={safeLayer}
+          selectedHead={safeHead}
           exampleIdx={safeExampleIdx}
           stepIdx={safeStepIdx}
           onSelectHead={handleSelectHead}

@@ -1,12 +1,12 @@
-"""Activation tracing, Level 1–2 circuit analysis, and `circuit.json` CLI for saved `successor` checkpoints.
+"""Activation tracing, Level 1–3 circuit analysis, and `circuit.json` CLI for saved `successor` checkpoints.
 
-Traces a trained `successor` `Transformer` in read-only mode without altering
-`yessir/model.py` or `yessir/blocks.py`, producing a self-contained `circuit.json`
-artefact with:
+Traces a trained `successor` `Transformer` in read-only mode, producing a
+self-contained `circuit.json` artefact with:
 - Level 1 semantic head-role attention matrices (`head_roles`)
 - Level 2a exact additive Direct Logit Attribution (`dla`)
 - Level 2b orthogonal subspace read/write energy (`subspace_flow`)
 - Level 2c showcase examples with per-sublayer logit lens and attention matrices (`examples`)
+- Level 3 causal patching, mean-ablation pruning, and Q/K/V path-patching DAG (`causal`)
 """
 
 import argparse
@@ -20,7 +20,6 @@ from typing import Any
 
 import torch
 
-from experiments.successor.circuit_causal import analyse_causal_circuit
 from experiments.successor.config import SuccessorClsConfig
 from experiments.successor.evaluate_corruption import load_successor_model_from_run_dir
 from experiments.successor.inputs import (
@@ -40,10 +39,11 @@ from yessir.heads import HeadType, ParallelClassificationHead, SubspaceLMHead
 from yessir.metrics import json_safe
 from yessir.model import Transformer
 from yessir.special_tokens import SpecialToken
-from yessir.training import resolve_dtype
+from yessir.training import autocast_context, resolve_dtype
 from yessir.vocab import MAX_TOKEN_TYPES, VOCAB_SIZE
 
 SCHEMA_VERSION = 2
+NUM_TOKEN_SECTIONS = 8
 
 _SPECIAL_SHORT_LABELS: dict[int, str] = {
     int(SpecialToken.BOS): "[BOS]",
@@ -117,6 +117,105 @@ def get_subspace_slices(embedding: SubspaceEmbedding) -> dict[str, tuple[int, in
     return slices
 
 
+def sequence_layout(
+    base: int, x_len: int, *, include_offset: bool
+) -> tuple[int, int]:
+    """Return `(x_start, sep_input_pos)` for a `successor` prompt with `base` and `x_len`."""
+    x_start = base + 4 if include_offset else base + 2
+    sep_input_pos = x_start + x_len
+    return x_start, sep_input_pos
+
+
+def token_section_ids(
+    base: int, x_len: int, seq_len: int, *, include_offset: bool
+) -> list[int]:
+    """Assign each position in `0 .. seq_len - 1` to its semantic section id in `0 .. NUM_TOKEN_SECTIONS - 1`.
+
+    Sections: 0=bos, 1=alphabet, 2=sep_alpha, 3=offset, 4=sep_offset,
+    5=input, 6=sep_input, 7=output.
+    """
+    x_start, sep_input_pos = sequence_layout(base, x_len, include_offset=include_offset)
+    sections: list[int] = []
+    for pos in range(seq_len):
+        if pos == 0:
+            sections.append(0)
+        elif 1 <= pos <= base:
+            sections.append(1)
+        elif pos == base + 1:
+            sections.append(2)
+        elif include_offset and pos == base + 2:
+            sections.append(3)
+        elif include_offset and pos == base + 3:
+            sections.append(4)
+        elif x_start <= pos < sep_input_pos:
+            sections.append(5)
+        elif pos == sep_input_pos:
+            sections.append(6)
+        else:
+            sections.append(7)
+    return sections
+
+
+def apply_ssmax_q_scale(
+    q: torch.Tensor,
+    attn: Any,
+    *,
+    head_idx: int | None = None,
+) -> torch.Tensor:
+    """Apply optional `ssmax_scale * log(n_visible)` scaling to query tensor `q`.
+
+    Supports both multi-head `(B, H, T, d_head)` (`head_idx=None`) and single-head
+    `(B, T, d_head)` (`head_idx=<int>`). Returns `q` unchanged when `attn` has no
+    `ssmax_scale` parameter.
+    """
+    ssmax_scale = getattr(attn, "ssmax_scale", None)
+    if ssmax_scale is None:
+        return q
+    seq_len = int(q.size(-2))
+    log_n = torch.log(
+        torch.arange(1, seq_len + 1, device=q.device, dtype=torch.float32)
+    )
+    if head_idx is None:
+        scale = ssmax_scale.float().view(1, -1, 1, 1) * log_n.view(1, 1, seq_len, 1)
+    else:
+        scale = ssmax_scale.float()[head_idx] * log_n.view(1, seq_len, 1)
+    return (q.float() * scale).to(dtype=q.dtype)
+
+
+def decompose_layer_attention(
+    layer: TransformerBlock,
+    x: torch.Tensor,
+    causal_mask: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Run `layer.attn` on `layer.attn_norm(x)` and return `(attn_weights, head_outputs)`.
+
+    `attn_weights` has shape `(B, H, T, T)` (float32) and `head_outputs` has shape
+    `(B, T, H, d_model)` (float32) such that `head_outputs.sum(dim=2)` matches
+    `layer.attn(layer.attn_norm(x))`.
+    """
+    batch_size, seq_len, d_model = x.shape
+    n_heads = layer.attn._n_heads
+    d_head = layer.attn._d_head
+    scale = 1.0 / math.sqrt(d_head)
+    head_shape = (batch_size, seq_len, n_heads, d_head)
+
+    h_attn = layer.attn_norm(x)
+    q = layer.attn.q_proj(h_attn).view(head_shape).transpose(1, 2)
+    k = layer.attn.k_proj(h_attn).view(head_shape).transpose(1, 2)
+    v = layer.attn.v_proj(h_attn).view(head_shape).transpose(1, 2)
+    q = apply_ssmax_q_scale(q, layer.attn)
+
+    scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * scale
+    scores = scores.masked_fill(causal_mask, float("-inf"))
+    weights = torch.softmax(scores, dim=-1)  # (B, H, T, T) float32
+    ctx = torch.matmul(weights, v.float())  # (B, H, T, d_head) float32
+
+    # Decompose out_proj(concat(ctx_h)) into exact per-head additive contributions.
+    w_out = layer.attn.out_proj.weight.float().view(d_model, n_heads, d_head)
+    head_out = torch.einsum("bhtd,mhd->bthm", ctx, w_out)  # (B, T, H, d_model)
+    return weights, head_out
+
+
 @torch.no_grad()
 def trace_forward(
     model: Transformer,
@@ -125,13 +224,7 @@ def trace_forward(
     position_ids: torch.Tensor | None = None,
 ) -> ForwardTrace:
     """Run a read-only traced forward pass recording attention weights, per-head outputs, FFNs, and residual states."""
-    batch_size, seq_len = input_ids.shape
-    first_block = model.layers[0]
-    assert isinstance(first_block, TransformerBlock)
-    n_heads = first_block.attn._n_heads
-    d_head = first_block.attn._d_head
-    d_model = model.d_model
-    scale = 1.0 / math.sqrt(d_head)
+    _, seq_len = input_ids.shape
 
     x = model.embedding(
         input_ids,
@@ -148,22 +241,9 @@ def trace_forward(
     ffn_outputs_list: list[torch.Tensor] = []
     residual_states_list: list[torch.Tensor] = [x.float()]
 
-    head_shape = (batch_size, seq_len, n_heads, d_head)
     for layer in model.layers:
         assert isinstance(layer, TransformerBlock)
-        h_attn = layer.attn_norm(x)
-        q = layer.attn.q_proj(h_attn).view(head_shape).transpose(1, 2)
-        k = layer.attn.k_proj(h_attn).view(head_shape).transpose(1, 2)
-        v = layer.attn.v_proj(h_attn).view(head_shape).transpose(1, 2)
-
-        scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * scale
-        scores = scores.masked_fill(causal_mask, float("-inf"))
-        weights = torch.softmax(scores, dim=-1)  # (B, H, T, T) float32
-        ctx = torch.matmul(weights, v.float())  # (B, H, T, d_head) float32
-
-        # Decompose out_proj(concat(ctx_h)) into exact per-head additive contributions.
-        w_out = layer.attn.out_proj.weight.float().view(d_model, n_heads, d_head)
-        head_out = torch.einsum("bhtd,mhd->bthm", ctx, w_out)  # (B, T, H, d_model)
+        weights, head_out = decompose_layer_attention(layer, x, causal_mask)
         attn_out = head_out.sum(dim=2).to(dtype=x.dtype)
 
         x = x + attn_out
@@ -280,8 +360,9 @@ def classify_key_roles(
     if not (0 <= step_k <= x_len):
         raise ValueError(f"step_k ({step_k}) must lie in 0..{x_len}")
 
-    x_start = base + 4 if include_offset else base + 2
-    sep_input_pos = x_start + x_len
+    x_start, sep_input_pos = sequence_layout(
+        base, x_len, include_offset=include_offset
+    )
     query_pos = sep_input_pos + step_k
 
     alpha_match_pos: int | None = None
@@ -330,7 +411,27 @@ def classify_key_roles(
     return roles
 
 
-def _build_teacher_forced_example(
+def build_forced_example(
+    alphabet: Sequence[int],
+    x: Sequence[int],
+    output: Sequence[int],
+    *,
+    variant: str,
+    offset: int,
+    include_offset: bool,
+    embedding_mode: EmbeddingMode,
+) -> Example:
+    """Build a single teacher-forced `Example` for `ar` or `cls`."""
+    return build_example(
+        alphabet,
+        x,
+        output=output,
+        offset=offset if include_offset else None,
+        embedding_mode=EmbeddingMode.NOPE if variant == "ar" else embedding_mode,
+    )
+
+
+def build_teacher_forced_example(
     problem: SuccessorProblem,
     *,
     variant: str,
@@ -345,12 +446,14 @@ def _build_teacher_forced_example(
     # `ar` needs o_0..o_{L-1} in the input so the final position predicts [EOS];
     # `cls` needs o_0..o_{L-2} so query positions P-1..P+L-2 predict steps 0..L-1.
     input_outputs = outputs if variant == "ar" else outputs[:-1]
-    ex = build_example(
+    ex = build_forced_example(
         problem.alphabet,
         problem.x,
-        output=input_outputs,
-        offset=problem.offset if include_offset else None,
-        embedding_mode=EmbeddingMode.NOPE if variant == "ar" else embedding_mode,
+        input_outputs,
+        variant=variant,
+        offset=problem.offset,
+        include_offset=include_offset,
+        embedding_mode=embedding_mode,
     )
     return ex, outputs
 
@@ -574,7 +677,7 @@ def _build_showcase_example(
     device: torch.device,
 ) -> dict[str, Any]:
     """Trace a single showcase problem and build its token metadata, logit lens, and attention payload."""
-    example, outputs = _build_teacher_forced_example(
+    example, outputs = build_teacher_forced_example(
         problem,
         variant=variant,
         include_offset=include_offset,
@@ -590,8 +693,9 @@ def _build_showcase_example(
 
     base = len(problem.alphabet)
     x_len = len(problem.x)
-    x_start = base + 4 if include_offset else base + 2
-    sep_input_pos = x_start + x_len
+    x_start, sep_input_pos = sequence_layout(
+        base, x_len, include_offset=include_offset
+    )
     seq_len = len(example.input_ids)
     rank_by_sym = {sym: idx for idx, sym in enumerate(problem.alphabet)}
 
@@ -674,7 +778,7 @@ def _build_showcase_example(
                 "x_pos": x_start + k,
                 "x_id": int(problem.x[k]),
                 "x_label": format_circuit_token(int(problem.x[k])),
-                "alpha_match_pos": 1 + rank,
+                "alpha_match_pos": (1 + rank) if target_rank != rank else None,
                 "alpha_target_pos": 1 + target_rank,
                 "target_id": target_id,
                 "target_label": format_circuit_token(target_id),
@@ -734,16 +838,18 @@ def _build_showcase_example(
     query_positions = [step["query_pos"] for step in steps_meta]
     query_idx = torch.tensor(query_positions, dtype=torch.long, device=device)
 
+    model_dtype = next(model.parameters()).dtype
     logit_lens: list[dict[str, Any]] = []
     for stage_idx, stage_name in enumerate(stage_names):
         res_q = trace.residual_states[stage_idx, 0, query_idx, :]  # (S, d_model)
+        res_in = res_q.unsqueeze(0).to(dtype=model_dtype)
         # Apply model.head directly (using the stage's own RMSNorm) for standard logit lens.
         if isinstance(model.head, SubspaceLMHead):
-            stage_sym_logits = model.head(res_q.unsqueeze(0)).squeeze(0).float()
+            stage_sym_logits = model.head(res_in).squeeze(0).float()
             stage_flag_probs = None
         else:
             assert isinstance(model.head, ParallelClassificationHead)
-            head_outs = model.head(res_q.unsqueeze(0), lengths=None)
+            head_outs = model.head(res_in, lengths=None)
             stage_sym_logits = head_outs[0].squeeze(0).float()
             stage_flag_probs = torch.softmax(head_outs[1].squeeze(0).float(), dim=-1)
 
@@ -834,8 +940,6 @@ def analyse_model(
     device = model.device
     resolved_dtype = resolve_dtype(device, dtype)
     model.eval()
-    if resolved_dtype != next(model.parameters()).dtype:
-        model = model.to(dtype=resolved_dtype)
 
     n_layers = len(model.layers)
     first_block = model.layers[0]
@@ -902,7 +1006,7 @@ def analyse_model(
         chunk_examples: list[Example] = []
         chunk_outputs: list[tuple[int, ...]] = []
         for problem in chunk_problems:
-            ex, outs = _build_teacher_forced_example(
+            ex, outs = build_teacher_forced_example(
                 problem,
                 variant=variant,
                 include_offset=include_offset,
@@ -912,12 +1016,13 @@ def analyse_model(
             chunk_outputs.append(outs)
 
         batch = collate(chunk_examples).to(device)
-        trace = trace_forward(
-            model,
-            batch.input_ids,
-            token_type_ids=batch.token_type_ids,
-            position_ids=batch.position_ids,
-        )
+        with autocast_context(device, resolved_dtype):
+            trace = trace_forward(
+                model,
+                batch.input_ids,
+                token_type_ids=batch.token_type_ids,
+                position_ids=batch.position_ids,
+            )
 
         # Precompute component projections on CPU/device only at supervised positions.
         if variant == "ar":
@@ -934,8 +1039,9 @@ def analyse_model(
         ):
             base = len(problem.alphabet)
             x_len = len(problem.x)
-            x_start = base + 4 if include_offset else base + 2
-            sep_input_pos = x_start + x_len
+            _, sep_input_pos = sequence_layout(
+                base, x_len, include_offset=include_offset
+            )
             rank_by_sym = {sym: idx for idx, sym in enumerate(problem.alphabet)}
             alpha_tensor = torch.tensor(
                 problem.alphabet, dtype=torch.long, device=device
@@ -996,6 +1102,7 @@ def analyse_model(
 
             prob_errors = 0
             prob_wraps = 0
+            prob_halt_ok = True
 
             for k in range(n_query_steps):
                 query_pos = sep_input_pos + k
@@ -1084,6 +1191,8 @@ def analyse_model(
 
                     # Halt margin on continue / halt steps.
                     if variant == "ar":
+                        if pred_id == eos_id:
+                            prob_halt_ok = False
                         top_sym = int(
                             problem.alphabet[
                                 int(final_row[alpha_tensor].argmax().item())
@@ -1106,12 +1215,9 @@ def analyse_model(
                         pred_flag = int(
                             final_flag_logits[b_idx, query_pos].argmax().item()
                         )
-                        if k == x_len - 1:
-                            total_halt_steps += 1
-                            if pred_flag == target_flag:
-                                correct_halt_steps += 1
                         if pred_flag != target_flag:
                             prob_errors += 1
+                            prob_halt_ok = False
 
                         emb_h = float(
                             (emb_flag[k, fin_id] - emb_flag[k, cont_id]).item()
@@ -1127,11 +1233,9 @@ def analyse_model(
                     role_slices["halt"].add(role_weights)
                     final_row = final_sym_logits[b_idx, query_pos]
                     pred_id = int(final_row.argmax().item())
-                    total_halt_steps += 1
-                    if pred_id == eos_id:
-                        correct_halt_steps += 1
-                    else:
+                    if pred_id != eos_id:
                         prob_errors += 1
+                        prob_halt_ok = False
 
                     top_sym = int(
                         problem.alphabet[int(final_row[alpha_tensor].argmax().item())]
@@ -1141,6 +1245,9 @@ def analyse_model(
                     ffns_h = ffns_sym[:, k, eos_id] - ffns_sym[:, k, top_sym]
                     dla_halt_margin["halt"].add(emb_h, heads_h, ffns_h)
 
+            total_halt_steps += 1
+            if prob_halt_ok:
+                correct_halt_steps += 1
             is_exact = prob_errors == 0
             if is_exact:
                 exact_match_count += 1
@@ -1191,18 +1298,19 @@ def analyse_model(
         problem_error_counts,
         num_examples=num_showcase_examples,
     )
-    showcase_examples = [
-        _build_showcase_example(
-            model,
-            problems[idx],
-            idx,
-            variant=variant,
-            include_offset=include_offset,
-            embedding_mode=embedding_mode,
-            device=device,
-        )
-        for idx in showcase_indices
-    ]
+    with autocast_context(device, resolved_dtype):
+        showcase_examples = [
+            _build_showcase_example(
+                model,
+                problems[idx],
+                idx,
+                variant=variant,
+                include_offset=include_offset,
+                embedding_mode=embedding_mode,
+                device=device,
+            )
+            for idx in showcase_indices
+        ]
 
     head_type = (
         HeadType.SUBSPACE_LM.value
@@ -1277,20 +1385,23 @@ def analyse_model(
         "examples": showcase_examples,
     }
     if include_causal:
-        payload["causal"] = analyse_causal_circuit(
-            model,
-            problems,
-            variant=variant,
-            include_offset=include_offset,
-            embedding_mode=embedding_mode,
-            head_roles_data=head_roles_payload,
-            dla_data=dla_payload,
-            symbol_pool=symbol_pool,
-            num_pairs=causal_num_pairs,
-            max_active_heads=causal_max_active_heads,
-            edge_threshold=causal_edge_threshold,
-            seed=seed,
-        )
+        from experiments.successor.circuit_causal import analyse_causal_circuit
+
+        with autocast_context(device, resolved_dtype):
+            payload["causal"] = analyse_causal_circuit(
+                model,
+                problems,
+                variant=variant,
+                include_offset=include_offset,
+                embedding_mode=embedding_mode,
+                head_roles_data=head_roles_payload,
+                dla_data=dla_payload,
+                symbol_pool=symbol_pool,
+                num_pairs=causal_num_pairs,
+                max_active_heads=causal_max_active_heads,
+                edge_threshold=causal_edge_threshold,
+                seed=seed,
+            )
     return payload
 
 
@@ -1404,7 +1515,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--causal",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="Run Piece 3 causal patching, ablation pruning, and Q/K/V path-patching DAG (default: True)",
+        help="Run causal patching, ablation pruning, and Q/K/V path-patching DAG (default: True)",
     )
     parser.add_argument(
         "--causal-pairs",

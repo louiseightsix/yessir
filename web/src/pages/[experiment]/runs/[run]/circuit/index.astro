@@ -4,7 +4,7 @@ import { RunName, RunStatusBadge } from "../../../../../components/badges";
 import CircuitExplorer from "../../../../../components/circuit/CircuitExplorer";
 import Shell from "../../../../../layouts/Shell.astro";
 import type { ComparableRunOption } from "../../../../../lib/circuit";
-import { getExperiment, getSiteData, loadRunCircuit } from "../../../../../lib/data";
+import { getExperiment, getSiteData } from "../../../../../lib/data";
 import { splitRunName } from "../../../../../lib/format";
 
 export function getStaticPaths() {
@@ -20,9 +20,7 @@ const exp = getExperiment(experiment);
 const run = exp.runsByName.get(runName);
 if (!run) throw new Error(`unknown run: ${runName}`);
 
-const circuit = loadRunCircuit(experiment, run.name);
-if (!circuit) throw new Error(`missing or invalid circuit.json for run: ${run.name}`);
-
+const circuitUrl = `/${experiment}/runs/${run.name}/circuit.json`;
 const shortName = splitRunName(run.name).short;
 const comparableRuns: ComparableRunOption[] = exp.runs
   .filter((r) => r.hasCircuit && r.name !== run.name)
@@ -59,7 +57,12 @@ const comparableRuns: ComparableRunOption[] = exp.runs
     </div>
   </header>
 
-  <CircuitExplorer client:load circuit={circuit} comparableRuns={comparableRuns} />
+  <CircuitExplorer
+    client:load
+    runName={run.name}
+    circuitUrl={circuitUrl}
+    comparableRuns={comparableRuns}
+  />
 </Shell>
 
 <style>

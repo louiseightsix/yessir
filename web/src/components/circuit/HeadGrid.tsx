@@ -45,16 +45,35 @@ export function HeadGrid({
 
   const dlaMetrics = Object.keys(circuit.dla.metrics);
   const resolvedDlaMetric = dlaMetrics.includes(dlaMetric) ? dlaMetric : (dlaMetrics[0] ?? "symbol_margin");
-  const dlaSlices = Object.keys(circuit.dla.metrics[resolvedDlaMetric] ?? {});
+  const dlaSlices = Object.entries(circuit.dla.metrics[resolvedDlaMetric] ?? {})
+    .filter(([, slice]) => slice !== null)
+    .map(([key]) => key);
   const resolvedDlaSlice = dlaSlices.includes(dlaSlice) ? dlaSlice : (dlaSlices[0] ?? "all_symbol_steps");
 
   const roles = circuit.head_roles.roles;
   const resolvedRole = roles.includes(roleName) ? roleName : (roles[0] ?? "bos");
-  const roleSlices = Object.keys(circuit.head_roles.slices);
+  const roleSlices = Object.entries(circuit.head_roles.slices)
+    .filter(([, slice]) => slice !== null)
+    .map(([key]) => key);
   const resolvedRoleSlice = roleSlices.includes(roleSlice) ? roleSlice : (roleSlices[0] ?? "all_symbol_steps");
 
   const subspaces = circuit.subspace_flow.subspaces;
   const resolvedSubspace = subspaces.includes(subspaceName) ? subspaceName : (subspaces[0] ?? "symbol");
+
+  const causalOptions: Array<{ value: string; label: string }> = [
+    { value: "swap_xk", label: "patch: swap_xk (norm recovery)" },
+    { value: "swap_target", label: "patch: swap_target (norm recovery)" },
+    { value: "interior_vs_wrap", label: "patch: interior_vs_wrap (norm recovery)" },
+    { value: "corrupt_out_prev", label: "patch: corrupt_out_prev (delta/recovery)" },
+    { value: "loo_margin_drop", label: "ablation: LOO margin drop" },
+  ].filter(
+    (opt) =>
+      opt.value === "loo_margin_drop" ||
+      Boolean(circuit.causal?.interventions[opt.value]),
+  );
+  const resolvedCausalMetric = causalOptions.some((o) => o.value === causalMetric)
+    ? causalMetric
+    : (causalOptions[0]?.value ?? "loo_margin_drop");
 
   const opts = {
     mode: effectiveMode,
@@ -63,7 +82,7 @@ export function HeadGrid({
     roleName: resolvedRole,
     roleSlice: resolvedRoleSlice,
     subspaceName: resolvedSubspace,
-    causalMetric,
+    causalMetric: resolvedCausalMetric,
   };
 
   let grid = computeGridMatrix(circuit, opts);
@@ -185,114 +204,122 @@ export function HeadGrid({
         {effectiveMode === "causal" && (
           <select
             aria-label="Causal metric"
-            value={causalMetric}
+            value={resolvedCausalMetric}
             onChange={(e) => setCausalMetric(e.target.value)}
           >
-            <option value="swap_xk">patch: swap_xk (norm recovery)</option>
-            <option value="swap_target">patch: swap_target (norm recovery)</option>
-            <option value="interior_vs_wrap">patch: interior_vs_wrap (norm recovery)</option>
-            <option value="corrupt_out_prev">patch: corrupt_out_prev (delta/recovery)</option>
-            <option value="loo_margin_drop">ablation: LOO margin drop</option>
+            {causalOptions.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
           </select>
         )}
       </div>
 
       <div className="head-grid-layout">
         <div>
-          <div className="head-grid-scroll">
-            <table className="head-grid">
-              <thead>
-                <tr>
-                  <th />
-                  {Array.from({ length: H }, (_, h) => (
-                    <th key={h}>H{h}</th>
-                  ))}
-                  <th>FFN</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Array.from({ length: L }, (_, l) => {
-                  const fv = grid.ffns[l];
-                  const fcol =
-                    fv !== null
-                      ? grid.scale === "diverging"
-                        ? divergingColour(fv, maxAbs)
-                        : sequentialColour(fv, 1.0, "purple")
-                      : null;
-                  return (
-                    <tr key={l}>
-                      <th>L{l}</th>
-                      {Array.from({ length: H }, (_, h) => {
-                        const v = grid.heads[l][h];
-                        const col =
-                          grid.scale === "diverging"
-                            ? divergingColour(v, maxAbs)
-                            : sequentialColour(
-                                v,
-                                1.0,
-                                effectiveMode === "subspace" ? "purple" : "blue",
-                              );
-                        const isSel = l === selectedLayer && h === selectedHead;
-                        const tag = dominantRoleTag(circuit, l, h);
-                        const valStr =
-                          effectiveMode === "subspace" && !showingDiff
-                            ? `${Math.round(v * 100)}%`
-                            : fmtNum(v, 2);
-                        return (
-                          <td
-                            key={h}
-                            className={`head-cell${isSel ? " is-selected" : ""}`}
-                            style={{ background: col.bg, color: col.fg }}
-                            onClick={() => onSelectHead(l, h)}
-                          >
-                            <span className="head-cell-val">{valStr}</span>
-                            <span className="head-cell-tag">{tag || "\u00a0"}</span>
-                          </td>
-                        );
-                      })}
-                      {fv !== null && fcol ? (
-                        <td
-                          className="head-cell is-ffn"
-                          style={{ background: fcol.bg, color: fcol.fg }}
-                        >
-                          <span className="head-cell-val">
-                            {effectiveMode === "subspace" && !showingDiff
-                              ? `${Math.round(fv * 100)}%`
-                              : fmtNum(fv, 2)}
-                          </span>
-                          <span className="head-cell-tag">FFN</span>
-                        </td>
-                      ) : (
-                        <td
-                          className="head-cell is-ffn"
-                          style={{ background: "var(--c-field)", color: "var(--c-disabled)" }}
-                        >
-                          <span className="head-cell-val">—</span>
-                        </td>
-                      )}
+          {grid.unavailableReason ? (
+            <div className="circuit-notice" role="status">
+              <strong>Unavailable in this view.</strong> {grid.unavailableReason}
+            </div>
+          ) : (
+            <>
+              <div className="head-grid-scroll">
+                <table className="head-grid">
+                  <thead>
+                    <tr>
+                      <th />
+                      {Array.from({ length: H }, (_, h) => (
+                        <th key={h}>H{h}</th>
+                      ))}
+                      <th>FFN</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {Array.from({ length: L }, (_, l) => {
+                      const fv = grid.ffns[l];
+                      const fcol =
+                        fv !== null
+                          ? grid.scale === "diverging"
+                            ? divergingColour(fv, maxAbs)
+                            : sequentialColour(fv, 1.0, "purple")
+                          : null;
+                      return (
+                        <tr key={l}>
+                          <th>L{l}</th>
+                          {Array.from({ length: H }, (_, h) => {
+                            const v = grid.heads[l][h];
+                            const col =
+                              grid.scale === "diverging"
+                                ? divergingColour(v, maxAbs)
+                                : sequentialColour(
+                                    v,
+                                    1.0,
+                                    effectiveMode === "subspace" ? "purple" : "blue",
+                                  );
+                            const isSel = l === selectedLayer && h === selectedHead;
+                            const tag = dominantRoleTag(circuit, l, h);
+                            const valStr =
+                              effectiveMode === "subspace" && !showingDiff
+                                ? `${Math.round(v * 100)}%`
+                                : fmtNum(v, 2);
+                            return (
+                              <td
+                                key={h}
+                                className={`head-cell${isSel ? " is-selected" : ""}`}
+                                style={{ background: col.bg, color: col.fg }}
+                                onClick={() => onSelectHead(l, h)}
+                              >
+                                <span className="head-cell-val">{valStr}</span>
+                                <span className="head-cell-tag">{tag || "\u00a0"}</span>
+                              </td>
+                            );
+                          })}
+                          {fv !== null && fcol ? (
+                            <td
+                              className="head-cell is-ffn"
+                              style={{ background: fcol.bg, color: fcol.fg }}
+                            >
+                              <span className="head-cell-val">
+                                {effectiveMode === "subspace" && !showingDiff
+                                  ? `${Math.round(fv * 100)}%`
+                                  : fmtNum(fv, 2)}
+                              </span>
+                              <span className="head-cell-tag">FFN</span>
+                            </td>
+                          ) : (
+                            <td
+                              className="head-cell is-ffn"
+                              style={{ background: "var(--c-field)", color: "var(--c-disabled)" }}
+                            >
+                              <span className="head-cell-val">—</span>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
 
-          <div className="head-grid-footer">
-            {grid.emb !== null && (
-              <span>
-                emb DLA: <strong>{fmtNum(grid.emb, 3)}</strong>
-              </span>
-            )}
-            {grid.total !== null && (
-              <span>
-                exact total margin: <strong>{fmtNum(grid.total, 3)}</strong>
-              </span>
-            )}
-            <span>
-              samples: <strong>{grid.count ?? 0}</strong>
-            </span>
-            <span>click any head cell to inspect</span>
-          </div>
+              <div className="head-grid-footer">
+                {grid.emb !== null && (
+                  <span>
+                    emb DLA: <strong>{fmtNum(grid.emb, 3)}</strong>
+                  </span>
+                )}
+                {grid.total !== null && (
+                  <span>
+                    exact total margin: <strong>{fmtNum(grid.total, 3)}</strong>
+                  </span>
+                )}
+                <span>
+                  samples: <strong>{grid.count ?? 0}</strong>
+                </span>
+                <span>click any head cell to inspect</span>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="head-profile">

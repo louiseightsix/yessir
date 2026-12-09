@@ -124,6 +124,16 @@
   gap: 10px;
 }
 
+.circuit-notice {
+  padding: 12px 14px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--c-dup-border);
+  background: var(--c-draft-bg);
+  color: var(--c-draft-fg);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
 /* ---- Head Grid & Profile ------------------------------------------------ */
 
 .head-grid-layout {

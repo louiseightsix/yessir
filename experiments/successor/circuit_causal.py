@@ -1,10 +1,9 @@
 """Causal circuit discovery (counterfactual activation patching, mean-ablation pruning, and Q/K/V path patching) for `successor`.
 
-Provides read-only causal interventions over an already-loaded `Transformer` without
-modifying `yessir/model.py` or `yessir/blocks.py`:
+Provides read-only causal interventions over a loaded `Transformer`:
 1. Counterfactual pair generators (`swap_xk`, `swap_target`, `interior_vs_wrap`, `corrupt_out_prev`).
 2. Single-component activation patching (every `(layer, head)` and `(layer, ffn)`).
-3. Leave-one-out mean ablation and minimal-circuit faithfulness sweep.
+3. Leave-one-out semantic-section mean ablation and minimal-circuit faithfulness sweep.
 4. Pairwise Wang et al. path patching (`(L1, H1) -> (L2, H2)` via `Q`, `K`, `V`, plus direct `-> logits`)
    over the causally active head subset, producing a directed circuit graph.
 """
@@ -17,11 +16,20 @@ from typing import Any
 
 import torch
 
+from experiments.successor.circuit import (
+    NUM_TOKEN_SECTIONS,
+    apply_ssmax_q_scale,
+    build_forced_example,
+    build_teacher_forced_example,
+    decompose_layer_attention,
+    sequence_layout,
+    token_section_ids,
+    trace_forward,
+)
 from experiments.successor.inputs import (
     EmbeddingMode,
     OutputCorruptionType,
     SuccessorProblem,
-    build_example,
     corrupt_output_token,
 )
 from experiments.successor.reference import reference_step
@@ -32,6 +40,7 @@ from yessir.example import Example
 from yessir.heads import SubspaceLMHead
 from yessir.model import Transformer
 from yessir.special_tokens import SpecialToken
+from yessir.vocab import VOCAB_SIZE
 
 INTERVENTION_NAMES = (
     "swap_xk",
@@ -56,25 +65,6 @@ class CounterfactualPair:
     alphabet: tuple[int, ...]
 
 
-def _build_forced_example(
-    alphabet: Sequence[int],
-    x: Sequence[int],
-    output: Sequence[int],
-    *,
-    variant: str,
-    offset: int,
-    include_offset: bool,
-    embedding_mode: EmbeddingMode,
-) -> Example:
-    return build_example(
-        alphabet,
-        x,
-        output=output,
-        offset=offset if include_offset else None,
-        embedding_mode=EmbeddingMode.NOPE if variant == "ar" else embedding_mode,
-    )
-
-
 def _reference_outputs(problem: SuccessorProblem) -> tuple[int, ...]:
     return tuple(
         reference_step(problem.alphabet, problem.x, k, offset=problem.offset)[0]
@@ -83,7 +73,8 @@ def _reference_outputs(problem: SuccessorProblem) -> tuple[int, ...]:
 
 
 def _prompt_prefix_len(base: int, x_len: int, *, include_offset: bool) -> int:
-    return base + x_len + (5 if include_offset else 3)
+    _, sep_input_pos = sequence_layout(base, x_len, include_offset=include_offset)
+    return sep_input_pos + 1
 
 
 def build_counterfactual_pairs(
@@ -161,7 +152,7 @@ def build_counterfactual_pairs(
 
             pairs.append(
                 CounterfactualPair(
-                    clean_example=_build_forced_example(
+                    clean_example=build_forced_example(
                         prob.alphabet,
                         clean_x,
                         shared_prefix_out,
@@ -170,7 +161,7 @@ def build_counterfactual_pairs(
                         include_offset=include_offset,
                         embedding_mode=embedding_mode,
                     ),
-                    corrupt_example=_build_forced_example(
+                    corrupt_example=build_forced_example(
                         prob.alphabet,
                         corrupt_x,
                         shared_prefix_out,
@@ -189,18 +180,23 @@ def build_counterfactual_pairs(
         elif intervention == "swap_target":
             if base < 3:
                 continue
-            # Pick a step k where changing alphabet[target_rank] does not invalidate x or o_{<k}.
+            # Pick a step k where editing alphabet[target_rank] preserves:
+            # 1. the prompt offset token alphabet[offset] when include_offset=True,
+            # 2. x_k's rank and every earlier teacher-forced output o_{<k}.
             alphabet_set = set(prob.alphabet)
             external_pool = [sym for sym in pool if sym not in alphabet_set]
             chosen: tuple[int, int, int, tuple[int, ...], tuple[int, ...]] | None = None
             preferred_ks = [(prob_idx + shift) % x_len for shift in range(x_len)]
+
+            # Pass 1: strongest isolation — target (and any swap partner u) absent from all of x and o_{<k}.
             for k in preferred_ks:
                 rank = prob.alphabet.index(prob.x[k])
                 target_rank = (rank + offset) % base
                 if target_rank == rank:
                     continue
+                if include_offset and target_rank == offset:
+                    continue
                 target_sym = prob.alphabet[target_rank]
-                # Ensure target_sym is not referenced in x or in o_{<k} (or x_{<k}'s target).
                 prefix_out = clean_outputs[:k]
                 if target_sym in prob.x or target_sym in prefix_out:
                     continue
@@ -216,19 +212,15 @@ def build_counterfactual_pairs(
                         prefix_out,
                     )
                     break
-                # When symbol_pool == alphabet (e.g. pool=10, B=10), swap with an unused alphabet slot.
                 swap_candidates = [
                     u
                     for u in range(base)
                     if u != rank
                     and u != target_rank
+                    and (not include_offset or u != offset)
                     and prob.alphabet[u] not in prob.x
                     and prob.alphabet[u] not in prefix_out
                 ]
-                if not swap_candidates:
-                    swap_candidates = [
-                        u for u in range(base) if u != rank and u != target_rank
-                    ]
                 if swap_candidates:
                     u = rng.choice(swap_candidates)
                     corrupt_alpha = list(prob.alphabet)
@@ -244,16 +236,29 @@ def build_counterfactual_pairs(
                         prefix_out,
                     )
                     break
+
             if chosen is None:
-                # Fallback for small alphabets where every target symbol also appears in x:
-                # swap alphabet[target_rank] with another slot u != rank, target_rank so set(alphabet) stays valid.
+                # Pass 2: prefix-safe in-alphabet swap — neither target_sym nor alphabet[u]
+                # appears in x_{<k} or o_{<k}, so set(alphabet) and o_{<k} remain exact.
                 for k in preferred_ks:
                     rank = prob.alphabet.index(prob.x[k])
                     target_rank = (rank + offset) % base
                     if target_rank == rank:
                         continue
+                    if include_offset and target_rank == offset:
+                        continue
+                    target_sym = prob.alphabet[target_rank]
+                    prefix_out = clean_outputs[:k]
+                    locked_syms = set(prob.x[:k]) | set(prefix_out)
+                    if target_sym in locked_syms:
+                        continue
                     swap_candidates = [
-                        u for u in range(base) if u != rank and u != target_rank
+                        u
+                        for u in range(base)
+                        if u != rank
+                        and u != target_rank
+                        and (not include_offset or u != offset)
+                        and prob.alphabet[u] not in locked_syms
                     ]
                     if swap_candidates:
                         u = rng.choice(swap_candidates)
@@ -264,18 +269,23 @@ def build_counterfactual_pairs(
                         )
                         chosen = (
                             k,
-                            prob.alphabet[target_rank],
+                            target_sym,
                             corrupt_alpha[target_rank],
                             tuple(corrupt_alpha),
-                            clean_outputs[:k],
+                            prefix_out,
                         )
                         break
+
             if chosen is None:
                 continue
             chosen_k, clean_target, corrupt_target, corrupt_alpha, prefix_out = chosen
+            assert tuple(
+                reference_step(corrupt_alpha, prob.x, j, offset=offset)[0]
+                for j in range(chosen_k)
+            ) == prefix_out
             pairs.append(
                 CounterfactualPair(
-                    clean_example=_build_forced_example(
+                    clean_example=build_forced_example(
                         prob.alphabet,
                         prob.x,
                         prefix_out,
@@ -284,7 +294,7 @@ def build_counterfactual_pairs(
                         include_offset=include_offset,
                         embedding_mode=embedding_mode,
                     ),
-                    corrupt_example=_build_forced_example(
+                    corrupt_example=build_forced_example(
                         corrupt_alpha,
                         prob.x,
                         prefix_out,
@@ -325,7 +335,7 @@ def build_counterfactual_pairs(
 
             pairs.append(
                 CounterfactualPair(
-                    clean_example=_build_forced_example(
+                    clean_example=build_forced_example(
                         prob.alphabet,
                         clean_x,
                         shared_prefix_out,
@@ -334,7 +344,7 @@ def build_counterfactual_pairs(
                         include_offset=include_offset,
                         embedding_mode=embedding_mode,
                     ),
-                    corrupt_example=_build_forced_example(
+                    corrupt_example=build_forced_example(
                         prob.alphabet,
                         corrupt_x,
                         shared_prefix_out,
@@ -366,7 +376,7 @@ def build_counterfactual_pairs(
             )
             pairs.append(
                 CounterfactualPair(
-                    clean_example=_build_forced_example(
+                    clean_example=build_forced_example(
                         prob.alphabet,
                         prob.x,
                         prefix_out,
@@ -375,7 +385,7 @@ def build_counterfactual_pairs(
                         include_offset=include_offset,
                         embedding_mode=embedding_mode,
                     ),
-                    corrupt_example=_build_forced_example(
+                    corrupt_example=build_forced_example(
                         prob.alphabet,
                         prob.x,
                         corrupt_prefix,
@@ -402,24 +412,69 @@ def _extract_symbol_logits(
     return logits[0].float()
 
 
+@dataclass(frozen=True)
+class _PairEvalIndex:
+    """Precomputed device index tensors for fast vectorised counterfactual pair scoring."""
+
+    b_idx: torch.Tensor  # (P,)
+    q_pos: torch.Tensor  # (P,)
+    clean_target: torch.Tensor  # (P,)
+    corrupt_target: torch.Tensor | None  # (P,) when all pairs have a corrupt_target
+    other_mask: torch.Tensor | None  # (P, VOCAB_SIZE) bool when corrupt_target is None
+
+
+def _build_pair_eval_index(
+    pairs: Sequence[CounterfactualPair],
+    device: torch.device,
+) -> _PairEvalIndex:
+    n_pairs = len(pairs)
+    b_idx = torch.arange(n_pairs, dtype=torch.long, device=device)
+    q_pos = torch.tensor([p.query_pos for p in pairs], dtype=torch.long, device=device)
+    clean_target = torch.tensor(
+        [p.clean_target for p in pairs], dtype=torch.long, device=device
+    )
+    if all(p.corrupt_target is not None for p in pairs):
+        corrupt_target = torch.tensor(
+            [int(p.corrupt_target) for p in pairs if p.corrupt_target is not None],
+            dtype=torch.long,
+            device=device,
+        )
+        return _PairEvalIndex(
+            b_idx=b_idx,
+            q_pos=q_pos,
+            clean_target=clean_target,
+            corrupt_target=corrupt_target,
+            other_mask=None,
+        )
+
+    other_mask = torch.zeros((n_pairs, VOCAB_SIZE), dtype=torch.bool)
+    for i, pair in enumerate(pairs):
+        for sym in pair.alphabet:
+            if sym != pair.clean_target:
+                other_mask[i, sym] = True
+    return _PairEvalIndex(
+        b_idx=b_idx,
+        q_pos=q_pos,
+        clean_target=clean_target,
+        corrupt_target=None,
+        other_mask=other_mask.to(device),
+    )
+
+
 def _score_pairs_metric(
     sym_logits: torch.Tensor,
-    pairs: Sequence[CounterfactualPair],
+    eval_index: _PairEvalIndex,
 ) -> float:
     """Mean logit-difference (or clean-vs-runner-up margin when `corrupt_target is None`)."""
-    total = 0.0
-    for b_idx, pair in enumerate(pairs):
-        row = sym_logits[b_idx, pair.query_pos]
-        if pair.corrupt_target is not None:
-            total += float((row[pair.clean_target] - row[pair.corrupt_target]).item())
-        else:
-            other = torch.tensor(
-                [s for s in pair.alphabet if s != pair.clean_target],
-                dtype=torch.long,
-                device=row.device,
-            )
-            total += float((row[pair.clean_target] - row[other].max()).item())
-    return total / len(pairs)
+    rows = sym_logits[eval_index.b_idx, eval_index.q_pos]  # (P, VOCAB_SIZE)
+    clean_vals = rows.gather(1, eval_index.clean_target.unsqueeze(1)).squeeze(1)
+    if eval_index.corrupt_target is not None:
+        corrupt_vals = rows.gather(1, eval_index.corrupt_target.unsqueeze(1)).squeeze(1)
+        return float((clean_vals - corrupt_vals).mean().item())
+    assert eval_index.other_mask is not None
+    other_rows = rows.masked_fill(~eval_index.other_mask, float("-inf"))
+    runner_up_vals = other_rows.max(dim=1).values
+    return float((clean_vals - runner_up_vals).mean().item())
 
 
 @torch.no_grad()
@@ -460,9 +515,7 @@ def _trace_batch_components(
     torch.Tensor,  # residual_states: (2*L + 1, B, T, d_model)
     torch.Tensor | tuple[torch.Tensor, ...],  # logits
 ]:
-    """Run a traced forward pass (imported lazily to avoid circular imports)."""
-    from experiments.successor.circuit import trace_forward
-
+    """Run a traced forward pass returning component outputs and logits."""
     trace = trace_forward(
         model,
         batch.input_ids,
@@ -490,6 +543,7 @@ def run_activation_patching(
 
     clean_batch = collate([p.clean_example for p in pairs]).to(device)
     corrupt_batch = collate([p.corrupt_example for p in pairs]).to(device)
+    pair_index = _build_pair_eval_index(pairs, device)
 
     clean_heads, clean_ffns, _, clean_logits = _trace_batch_components(
         model, clean_batch
@@ -498,8 +552,10 @@ def run_activation_patching(
         model, corrupt_batch
     )
 
-    clean_metric = _score_pairs_metric(_extract_symbol_logits(clean_logits), pairs)
-    corrupt_metric = _score_pairs_metric(_extract_symbol_logits(corrupt_logits), pairs)
+    clean_metric = _score_pairs_metric(_extract_symbol_logits(clean_logits), pair_index)
+    corrupt_metric = _score_pairs_metric(
+        _extract_symbol_logits(corrupt_logits), pair_index
+    )
     effect_delta = clean_metric - corrupt_metric
     is_invariant = abs(effect_delta) < _INVARIANT_DELTA_THRESHOLD
 
@@ -529,7 +585,7 @@ def run_activation_patching(
                 model, patched_x, start_layer=l_idx, run_start_ffn=True
             )
             patched_metric = _score_pairs_metric(
-                _extract_symbol_logits(patched_logits), pairs
+                _extract_symbol_logits(patched_logits), pair_index
             )
             raw_shift = patched_metric - corrupt_metric
             norm_recovery = 0.0 if is_invariant else (raw_shift / effect_delta)
@@ -547,7 +603,7 @@ def run_activation_patching(
             model, patched_x_ffn, start_layer=l_idx + 1, run_start_ffn=False
         )
         patched_metric_ffn = _score_pairs_metric(
-            _extract_symbol_logits(patched_logits_ffn), pairs
+            _extract_symbol_logits(patched_logits_ffn), pair_index
         )
         raw_ffn = patched_metric_ffn - corrupt_metric
         norm_ffn = 0.0 if is_invariant else (raw_ffn / effect_delta)
@@ -567,15 +623,127 @@ def run_activation_patching(
     }
 
 
-def _evaluate_logits_on_problems(
-    logits: torch.Tensor | tuple[torch.Tensor, ...],
+@dataclass(frozen=True)
+class _ProblemEvalIndex:
+    """Precomputed device index tensors for vectorised teacher-forced evaluation across ablations."""
+
+    num_problems: int
+    total_steps: int
+    total_wraps: int
+    sym_b: torch.Tensor  # (N_steps,)
+    sym_q: torch.Tensor  # (N_steps,)
+    sym_target: torch.Tensor  # (N_steps,)
+    sym_is_wrap: torch.Tensor  # (N_steps,) bool
+    sym_other_mask: torch.Tensor  # (N_steps, VOCAB_SIZE) bool
+    sym_alpha_mask: torch.Tensor  # (N_steps, VOCAB_SIZE) bool
+    sym_prob_idx: torch.Tensor  # (N_steps,)
+    flag_target: torch.Tensor | None  # (N_steps,) for cls
+    flag_is_final: torch.Tensor | None  # (N_steps,) bool for cls
+    eos_b: torch.Tensor | None  # (P,) for ar
+    eos_q: torch.Tensor | None  # (P,) for ar
+    eos_alpha_mask: torch.Tensor | None  # (P, VOCAB_SIZE) bool for ar
+
+
+def _build_problem_eval_index(
     problems: Sequence[SuccessorProblem],
     outputs_list: Sequence[tuple[int, ...]],
     *,
     variant: str,
     include_offset: bool,
+    device: torch.device,
+) -> _ProblemEvalIndex:
+    fin_id = int(SpecialToken.FLAG_FINISHED)
+    cont_id = int(SpecialToken.FLAG_CONTINUE)
+
+    sym_b: list[int] = []
+    sym_q: list[int] = []
+    sym_target: list[int] = []
+    sym_is_wrap: list[bool] = []
+    sym_prob_idx: list[int] = []
+    flag_target: list[int] = []
+    flag_is_final: list[bool] = []
+    eos_b: list[int] = []
+    eos_q: list[int] = []
+
+    step_alphabets: list[tuple[int, ...]] = []
+    for b_idx, (prob, outs) in enumerate(zip(problems, outputs_list, strict=True)):
+        base = len(prob.alphabet)
+        x_len = len(prob.x)
+        _, sep_input = sequence_layout(base, x_len, include_offset=include_offset)
+        rank_by_sym = {sym: idx for idx, sym in enumerate(prob.alphabet)}
+        for k in range(x_len):
+            sym_b.append(b_idx)
+            sym_q.append(sep_input + k)
+            sym_target.append(int(outs[k]))
+            sym_is_wrap.append(rank_by_sym[prob.x[k]] + prob.offset >= base)
+            sym_prob_idx.append(b_idx)
+            step_alphabets.append(prob.alphabet)
+            if variant == "cls":
+                is_fin = k == x_len - 1
+                flag_is_final.append(is_fin)
+                flag_target.append(fin_id if is_fin else cont_id)
+        if variant == "ar":
+            eos_b.append(b_idx)
+            eos_q.append(sep_input + x_len)
+
+    n_steps = len(sym_b)
+    sym_alpha_mask = torch.zeros((n_steps, VOCAB_SIZE), dtype=torch.bool)
+    sym_other_mask = torch.zeros((n_steps, VOCAB_SIZE), dtype=torch.bool)
+    for i, (alpha, tgt) in enumerate(zip(step_alphabets, sym_target, strict=True)):
+        for sym in alpha:
+            sym_alpha_mask[i, sym] = True
+            if sym != tgt:
+                sym_other_mask[i, sym] = True
+
+    eos_alpha_mask: torch.Tensor | None = None
+    if variant == "ar":
+        eos_alpha_mask = torch.zeros((len(problems), VOCAB_SIZE), dtype=torch.bool)
+        for b_idx, prob in enumerate(problems):
+            for sym in prob.alphabet:
+                eos_alpha_mask[b_idx, sym] = True
+
+    return _ProblemEvalIndex(
+        num_problems=len(problems),
+        total_steps=n_steps,
+        total_wraps=sum(sym_is_wrap),
+        sym_b=torch.tensor(sym_b, dtype=torch.long, device=device),
+        sym_q=torch.tensor(sym_q, dtype=torch.long, device=device),
+        sym_target=torch.tensor(sym_target, dtype=torch.long, device=device),
+        sym_is_wrap=torch.tensor(sym_is_wrap, dtype=torch.bool, device=device),
+        sym_other_mask=sym_other_mask.to(device),
+        sym_alpha_mask=sym_alpha_mask.to(device),
+        sym_prob_idx=torch.tensor(sym_prob_idx, dtype=torch.long, device=device),
+        flag_target=(
+            torch.tensor(flag_target, dtype=torch.long, device=device)
+            if variant == "cls"
+            else None
+        ),
+        flag_is_final=(
+            torch.tensor(flag_is_final, dtype=torch.bool, device=device)
+            if variant == "cls"
+            else None
+        ),
+        eos_b=(
+            torch.tensor(eos_b, dtype=torch.long, device=device)
+            if variant == "ar"
+            else None
+        ),
+        eos_q=(
+            torch.tensor(eos_q, dtype=torch.long, device=device)
+            if variant == "ar"
+            else None
+        ),
+        eos_alpha_mask=eos_alpha_mask.to(device) if eos_alpha_mask is not None else None,
+    )
+
+
+def _evaluate_logits_on_problems(
+    logits: torch.Tensor | tuple[torch.Tensor, ...],
+    eval_index: _ProblemEvalIndex,
+    *,
+    variant: str,
 ) -> dict[str, float | None]:
-    """Compute teacher-forced step, wrap, halt accuracy, exact match, and mean symbol margin."""
+    """Vectorised teacher-forced step, wrap, all-step halt accuracy, exact match, and margins."""
     eos_id = int(SpecialToken.EOS)
     fin_id = int(SpecialToken.FLAG_FINISHED)
     cont_id = int(SpecialToken.FLAG_CONTINUE)
@@ -589,76 +757,139 @@ def _evaluate_logits_on_problems(
         sym_logits = logits[0].float()
         flag_logits = logits[1].float()
 
-    total_steps = 0
-    ok_steps = 0
-    total_wraps = 0
-    ok_wraps = 0
-    total_halts = 0
-    ok_halts = 0
-    exact_ok = 0
-    margin_sum = 0.0
+    device = sym_logits.device
+    num_problems = eval_index.num_problems
+    sym_rows = sym_logits[eval_index.sym_b, eval_index.sym_q]  # (N_steps, VOCAB_SIZE)
+    sym_preds = sym_rows.argmax(dim=-1)
+    sym_ok = sym_preds == eval_index.sym_target
 
-    for b_idx, (prob, outs) in enumerate(zip(problems, outputs_list, strict=True)):
-        base = len(prob.alphabet)
-        x_len = len(prob.x)
-        sep_input = _prompt_prefix_len(base, x_len, include_offset=include_offset) - 1
-        rank_by_sym = {sym: idx for idx, sym in enumerate(prob.alphabet)}
-        prob_ok = True
+    target_vals = sym_rows.gather(1, eval_index.sym_target.unsqueeze(1)).squeeze(1)
+    other_max = (
+        sym_rows.masked_fill(~eval_index.sym_other_mask, float("-inf")).max(dim=1).values
+    )
+    mean_sym_margin = float((target_vals - other_max).mean().item())
 
-        for k in range(x_len):
-            q_pos = sep_input + k
-            target = outs[k]
-            row = sym_logits[b_idx, q_pos]
-            pred = int(row.argmax().item())
-            other = torch.tensor(
-                [s for s in prob.alphabet if s != target],
-                dtype=torch.long,
-                device=row.device,
-            )
-            margin_sum += float((row[target] - row[other].max()).item())
+    # Track per-problem exactness and all-step halt accuracy without premature halts.
+    prob_sym_bad = torch.zeros(num_problems, dtype=torch.bool, device=device)
+    prob_sym_bad.scatter_reduce_(
+        0, eval_index.sym_prob_idx, ~sym_ok, reduce="amax", include_self=True
+    )
 
-            is_wrap = rank_by_sym[prob.x[k]] + prob.offset >= base
-            total_steps += 1
-            if is_wrap:
-                total_wraps += 1
-            if pred == target:
-                ok_steps += 1
-                if is_wrap:
-                    ok_wraps += 1
-            else:
-                prob_ok = False
+    if variant == "cls":
+        assert (
+            flag_logits is not None
+            and eval_index.flag_target is not None
+            and eval_index.flag_is_final is not None
+        )
+        flag_rows = flag_logits[eval_index.sym_b, eval_index.sym_q]  # (N_steps, VOCAB_SIZE)
+        flag_preds = flag_rows.argmax(dim=-1)
+        flag_bad = flag_preds != eval_index.flag_target
 
-            if flag_logits is not None:
-                tgt_flag = fin_id if k == x_len - 1 else cont_id
-                pred_flag = int(flag_logits[b_idx, q_pos].argmax().item())
-                if k == x_len - 1:
-                    total_halts += 1
-                    if pred_flag == tgt_flag:
-                        ok_halts += 1
-                if pred_flag != tgt_flag:
-                    prob_ok = False
+        prob_halt_bad = torch.zeros(num_problems, dtype=torch.bool, device=device)
+        prob_halt_bad.scatter_reduce_(
+            0, eval_index.sym_prob_idx, flag_bad, reduce="amax", include_self=True
+        )
+        # Signed halt margin: positive when predicting FIN on final step or CONT on earlier steps.
+        fin_minus_cont = flag_rows[:, fin_id] - flag_rows[:, cont_id]
+        signed_halt_margin = torch.where(
+            eval_index.flag_is_final, fin_minus_cont, -fin_minus_cont
+        )
+        mean_halt_margin = float(signed_halt_margin.mean().item())
+    else:
+        assert (
+            eval_index.eos_b is not None
+            and eval_index.eos_q is not None
+            and eval_index.eos_alpha_mask is not None
+        )
+        premature_eos = sym_preds == eos_id
+        prob_halt_bad = torch.zeros(num_problems, dtype=torch.bool, device=device)
+        prob_halt_bad.scatter_reduce_(
+            0, eval_index.sym_prob_idx, premature_eos, reduce="amax", include_self=True
+        )
+        eos_rows = sym_logits[eval_index.eos_b, eval_index.eos_q]  # (P, VOCAB_SIZE)
+        eos_preds = eos_rows.argmax(dim=-1)
+        prob_halt_bad = prob_halt_bad | (eos_preds != eos_id)
 
-        if variant == "ar":
-            q_pos = sep_input + x_len
-            pred = int(sym_logits[b_idx, q_pos].argmax().item())
-            total_halts += 1
-            if pred == eos_id:
-                ok_halts += 1
-            else:
-                prob_ok = False
+        # Signed halt margin across continue steps (top_alpha - eos) and final halt step (eos - top_alpha).
+        cont_top_alpha = (
+            sym_rows.masked_fill(~eval_index.sym_alpha_mask, float("-inf"))
+            .max(dim=1)
+            .values
+        )
+        cont_margin = cont_top_alpha - sym_rows[:, eos_id]
+        eos_top_alpha = (
+            eos_rows.masked_fill(~eval_index.eos_alpha_mask, float("-inf"))
+            .max(dim=1)
+            .values
+        )
+        halt_margin = eos_rows[:, eos_id] - eos_top_alpha
+        mean_halt_margin = float(
+            torch.cat([cont_margin, halt_margin], dim=0).mean().item()
+        )
 
-        if prob_ok:
-            exact_ok += 1
+    ok_steps = int(sym_ok.sum().item())
+    ok_wraps = int((sym_ok & eval_index.sym_is_wrap).sum().item())
+    ok_halts = int((~prob_halt_bad).sum().item())
+    exact_ok = int((~(prob_sym_bad | prob_halt_bad)).sum().item())
 
     return {
-        "step_accuracy": round(ok_steps / max(1, total_steps), 6),
+        "step_accuracy": round(ok_steps / max(1, eval_index.total_steps), 6),
         "wrap_accuracy": (
-            round(ok_wraps / total_wraps, 6) if total_wraps > 0 else None
+            round(ok_wraps / eval_index.total_wraps, 6)
+            if eval_index.total_wraps > 0
+            else None
         ),
-        "halt_accuracy": round(ok_halts / max(1, total_halts), 6),
-        "exact_match": round(exact_ok / max(1, len(problems)), 6),
-        "mean_symbol_margin": round(margin_sum / max(1, total_steps), 6),
+        "halt_accuracy": round(ok_halts / max(1, num_problems), 6),
+        "exact_match": round(exact_ok / max(1, num_problems), 6),
+        "mean_symbol_margin": round(mean_sym_margin, 6),
+        "mean_halt_margin": round(mean_halt_margin, 6),
     }
+
+
+def _compute_section_ablation_means(
+    head_outputs: torch.Tensor,  # (L, B, T, H, d_model)
+    problems: Sequence[SuccessorProblem],
+    lengths: torch.Tensor,  # (B,)
+    *,
+    include_offset: bool,
+) -> torch.Tensor:
+    """Compute per-section semantic mean head outputs and broadcast them back to `(L, B, T, H, d_model)`.
+
+    Averaging by token section (`bos`, `alphabet`, `sep_alpha`, `offset`, `sep_offset`,
+    `input`, `sep_input`, `output`) avoids mixing incompatible token types across
+    variable-layout batches and avoids leaking fixed sequence indices into halt steps.
+    """
+    n_layers, batch_size, seq_len, n_heads, d_model = head_outputs.shape
+    device = head_outputs.device
+
+    sec_ids = torch.full((batch_size, seq_len), -1, dtype=torch.long)
+    for b_idx, prob in enumerate(problems):
+        length = int(lengths[b_idx].item())
+        secs = token_section_ids(
+            len(prob.alphabet),
+            len(prob.x),
+            length,
+            include_offset=include_offset,
+        )
+        sec_ids[b_idx, :length] = torch.tensor(secs, dtype=torch.long)
+    sec_ids = sec_ids.to(device)
+
+    section_means = torch.zeros(
+        (n_layers, NUM_TOKEN_SECTIONS, n_heads, d_model),
+        dtype=head_outputs.dtype,
+        device=device,
+    )
+    for sec in range(NUM_TOKEN_SECTIONS):
+        mask = sec_ids == sec  # (B, T)
+        count = int(mask.sum().item())
+        if count > 0:
+            section_means[:, sec, :, :] = head_outputs[:, mask, :, :].mean(dim=1)
+
+    valid_mask = sec_ids >= 0
+    clamped = sec_ids.clamp(min=0)
+    # Gather (L, B, T, H, d_model) from section_means (L, S, H, d_model).
+    gathered = section_means[:, clamped, :, :]
+    return gathered * valid_mask[None, :, :, None, None].to(dtype=head_outputs.dtype)
 
 
 @torch.no_grad()
@@ -668,14 +899,15 @@ def _forward_with_mean_ablation(
     keep_mask: torch.Tensor,
     mean_head_outputs: torch.Tensor,
 ) -> torch.Tensor | tuple[torch.Tensor, ...]:
-    """Run forward pass replacing every head with `keep_mask[l, h] == False` by `mean_head_outputs[l, :, h, :]`."""
-    batch_size, seq_len = batch.input_ids.shape
+    """Run forward pass replacing every head with `keep_mask[l, h] == False` by its ablation mean.
+
+    `mean_head_outputs` may have shape `(L, B, T, H, d_model)` (per-example semantic
+    section means) or `(L, T, H, d_model)` (shared per-position means).
+    """
+    _, seq_len = batch.input_ids.shape
     first_block = model.layers[0]
     assert isinstance(first_block, TransformerBlock)
     n_heads = first_block.attn._n_heads
-    d_head = first_block.attn._d_head
-    d_model = model.d_model
-    scale = 1.0 / math.sqrt(d_head)
 
     x = model.embedding(
         batch.input_ids,
@@ -686,7 +918,6 @@ def _forward_with_mean_ablation(
         torch.ones((seq_len, seq_len), dtype=torch.bool, device=x.device),
         diagonal=1,
     )
-    head_shape = (batch_size, seq_len, n_heads, d_head)
 
     for l_idx, layer in enumerate(model.layers):
         assert isinstance(layer, TransformerBlock)
@@ -695,21 +926,12 @@ def _forward_with_mean_ablation(
             x = layer(x)
             continue
 
-        h_attn = layer.attn_norm(x)
-        q = layer.attn.q_proj(h_attn).view(head_shape).transpose(1, 2)
-        k = layer.attn.k_proj(h_attn).view(head_shape).transpose(1, 2)
-        v = layer.attn.v_proj(h_attn).view(head_shape).transpose(1, 2)
+        _, head_out = decompose_layer_attention(layer, x, causal_mask)
 
-        scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * scale
-        scores = scores.masked_fill(causal_mask, float("-inf"))
-        weights = torch.softmax(scores, dim=-1)
-        ctx = torch.matmul(weights, v.float())
-
-        w_out = layer.attn.out_proj.weight.float().view(d_model, n_heads, d_head)
-        head_out = torch.einsum("bhtd,mhd->bthm", ctx, w_out)  # (B, T, H, d_model)
-
-        # Replace ablated heads with their dataset per-position mean output.
-        mean_l = mean_head_outputs[l_idx].unsqueeze(0).expand_as(head_out)
+        # Replace ablated heads with their semantic-section mean output.
+        mean_l = mean_head_outputs[l_idx]
+        if mean_l.ndim == 3:
+            mean_l = mean_l.unsqueeze(0).expand_as(head_out)
         mask_view = keep_layer.view(1, 1, n_heads, 1)
         mixed_out = torch.where(mask_view, head_out, mean_l)
         x = x + mixed_out.sum(dim=2).to(dtype=x.dtype)
@@ -731,32 +953,35 @@ def run_minimal_circuit_pruning(
     patch_results: dict[str, dict[str, Any] | None],
     device: torch.device,
 ) -> dict[str, Any]:
-    """Run leave-one-out mean ablation and evaluate a minimal-circuit faithfulness curve."""
-    outputs_list = [_reference_outputs(p) for p in problems]
-    examples = [
-        _build_forced_example(
-            p.alphabet,
-            p.x,
-            outs if variant == "ar" else outs[:-1],
+    """Run leave-one-out semantic-section mean ablation and evaluate a minimal-circuit faithfulness curve."""
+    examples: list[Example] = []
+    outputs_list: list[tuple[int, ...]] = []
+    for prob in problems:
+        ex, outs = build_teacher_forced_example(
+            prob,
             variant=variant,
-            offset=p.offset,
             include_offset=include_offset,
             embedding_mode=embedding_mode,
         )
-        for p, outs in zip(problems, outputs_list, strict=True)
-    ]
+        examples.append(ex)
+        outputs_list.append(outs)
+
     batch = collate(examples).to(device)
-    head_outputs, _, residual_states, baseline_logits = _trace_batch_components(
-        model, batch
-    )
-    baseline = _evaluate_logits_on_problems(
-        baseline_logits,
+    eval_index = _build_problem_eval_index(
         problems,
         outputs_list,
         variant=variant,
         include_offset=include_offset,
+        device=device,
+    )
+    head_outputs, _, residual_states, baseline_logits = _trace_batch_components(
+        model, batch
+    )
+    baseline = _evaluate_logits_on_problems(
+        baseline_logits, eval_index, variant=variant
     )
     baseline_margin = float(baseline["mean_symbol_margin"] or 0.0)
+    baseline_halt_margin = float(baseline["mean_halt_margin"] or 0.0)
 
     n_layers = len(model.layers)
     first_block = model.layers[0]
@@ -765,25 +990,26 @@ def run_minimal_circuit_pruning(
     total_heads = n_layers * n_heads
     model_dtype = next(model.parameters()).dtype
 
-    # Per-position mean head output across valid (unpadded) positions, falling back to global mean.
-    lengths = batch.lengths.to(device=device)
-    seq_len = int(batch.input_ids.size(1))
-    valid_pos = torch.arange(seq_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
-    valid_f = valid_pos.float()  # (B, T)
-    pos_counts = valid_f.sum(dim=0).clamp(min=1.0)  # (T,)
-    mean_head_outputs = (head_outputs * valid_f[None, :, :, None, None]).sum(
-        dim=1
-    ) / pos_counts[None, :, None, None]  # (L, T, H, d_model)
+    ablation_means = _compute_section_ablation_means(
+        head_outputs,
+        problems,
+        batch.lengths,
+        include_offset=include_offset,
+    )  # (L, B, T, H, d_model)
 
     # Leave-one-out mean ablation for each head (fast via suffix forward from layer l).
     loo_margin_drop: list[list[float]] = []
     loo_step_acc: list[list[float]] = []
+    loo_halt_acc: list[list[float]] = []
+    loo_halt_margin_drop: list[list[float]] = []
     for l_idx in range(n_layers):
         post_attn = residual_states[2 * l_idx + 1]
         row_drop: list[float] = []
         row_acc: list[float] = []
+        row_halt_acc: list[float] = []
+        row_halt_drop: list[float] = []
         for h_idx in range(n_heads):
-            mean_h = mean_head_outputs[l_idx, :, h_idx, :].unsqueeze(0)
+            mean_h = ablation_means[l_idx, :, :, h_idx, :]
             ablated_x = (post_attn - head_outputs[l_idx, :, :, h_idx, :] + mean_h).to(
                 dtype=model_dtype
             )
@@ -791,22 +1017,27 @@ def run_minimal_circuit_pruning(
                 model, ablated_x, start_layer=l_idx, run_start_ffn=True
             )
             metrics = _evaluate_logits_on_problems(
-                ablated_logits,
-                problems,
-                outputs_list,
-                variant=variant,
-                include_offset=include_offset,
+                ablated_logits, eval_index, variant=variant
             )
             drop = baseline_margin - float(metrics["mean_symbol_margin"] or 0.0)
+            halt_drop = baseline_halt_margin - float(metrics["mean_halt_margin"] or 0.0)
             row_drop.append(round(drop, 6))
             row_acc.append(float(metrics["step_accuracy"] or 0.0))
+            row_halt_acc.append(float(metrics["halt_accuracy"] or 0.0))
+            row_halt_drop.append(round(halt_drop, 6))
         loo_margin_drop.append(row_drop)
         loo_step_acc.append(row_acc)
+        loo_halt_acc.append(row_halt_acc)
+        loo_halt_margin_drop.append(row_halt_drop)
 
-    # Rank heads by combined causal patching recovery + leave-one-out margin drop.
+    # Rank heads by causal patching recovery + leave-one-out symbol and halt drops.
     max_drop = max(
         1e-6,
         max(abs(v) for row in loo_margin_drop for v in row),
+    )
+    max_halt_drop = max(
+        0.0,
+        max(max(0.0, v) for row in loo_halt_margin_drop for v in row),
     )
     scored: list[tuple[float, int, int]] = []
     for l_idx in range(n_layers):
@@ -823,7 +1054,22 @@ def run_minimal_circuit_pruning(
                 0.0,
                 float(baseline["step_accuracy"] or 0.0) - loo_step_acc[l_idx][h_idx],
             )
-            combined = patch_score + 0.5 * drop_norm + 2.0 * acc_drop
+            halt_acc_drop = max(
+                0.0,
+                float(baseline["halt_accuracy"] or 0.0) - loo_halt_acc[l_idx][h_idx],
+            )
+            halt_drop_norm = (
+                max(0.0, loo_halt_margin_drop[l_idx][h_idx]) / max_halt_drop
+                if max_halt_drop > 1e-3
+                else 0.0
+            )
+            combined = (
+                patch_score
+                + 0.5 * drop_norm
+                + 2.0 * acc_drop
+                + 0.5 * halt_drop_norm
+                + 2.0 * halt_acc_drop
+            )
             scored.append((combined, l_idx, h_idx))
     scored.sort(key=lambda item: (-item[0], item[1], item[2]))
     ranked_heads = [f"L{l}H{h}" for _, l, h in scored]
@@ -855,15 +1101,9 @@ def run_minimal_circuit_pruning(
         for l_i, h_i in ranked_coords[:k]:
             keep_mask[l_i, h_i] = True
         ablated_logits = _forward_with_mean_ablation(
-            model, batch, keep_mask, mean_head_outputs
+            model, batch, keep_mask, ablation_means
         )
-        m = _evaluate_logits_on_problems(
-            ablated_logits,
-            problems,
-            outputs_list,
-            variant=variant,
-            include_offset=include_offset,
-        )
+        m = _evaluate_logits_on_problems(ablated_logits, eval_index, variant=variant)
         curve.append(
             {
                 "num_kept_heads": k,
@@ -898,6 +1138,7 @@ def run_minimal_circuit_pruning(
     return {
         "leave_one_out_margin_drop": loo_margin_drop,
         "leave_one_out_step_acc": loo_step_acc,
+        "leave_one_out_halt_acc": loo_halt_acc,
         "ranked_heads": ranked_heads,
         "baseline": {
             "step_accuracy": baseline["step_accuracy"],
@@ -1015,6 +1256,7 @@ def run_path_patching_graph(
 
     clean_batch = collate([p.clean_example for p in pairs]).to(device)
     corrupt_batch = collate([p.corrupt_example for p in pairs]).to(device)
+    pair_index = _build_pair_eval_index(pairs, device)
     batch_size, seq_len = clean_batch.input_ids.shape
     causal_mask = torch.triu(
         torch.ones((seq_len, seq_len), dtype=torch.bool, device=device),
@@ -1026,8 +1268,10 @@ def run_path_patching_graph(
     )
     corrupt_heads, _, _, corrupt_logits = _trace_batch_components(model, corrupt_batch)
 
-    clean_metric = _score_pairs_metric(_extract_symbol_logits(clean_logits), pairs)
-    corrupt_metric = _score_pairs_metric(_extract_symbol_logits(corrupt_logits), pairs)
+    clean_metric = _score_pairs_metric(_extract_symbol_logits(clean_logits), pair_index)
+    corrupt_metric = _score_pairs_metric(
+        _extract_symbol_logits(corrupt_logits), pair_index
+    )
     denom = clean_metric - corrupt_metric
     if abs(denom) < _INVARIANT_DELTA_THRESHOLD:
         return {
@@ -1047,9 +1291,9 @@ def run_path_patching_graph(
         layer = model.layers[l_idx]
         assert isinstance(layer, TransformerBlock)
         h_clean = layer.attn_norm(clean_res[2 * l_idx].to(dtype=model_dtype))
-        clean_q.append(
-            layer.attn.q_proj(h_clean).view(head_shape).transpose(1, 2).float()
-        )
+        q_l = layer.attn.q_proj(h_clean).view(head_shape).transpose(1, 2)
+        q_l = apply_ssmax_q_scale(q_l, layer.attn)
+        clean_q.append(q_l.float())
         clean_k.append(
             layer.attn.k_proj(h_clean).view(head_shape).transpose(1, 2).float()
         )
@@ -1077,7 +1321,7 @@ def run_path_patching_graph(
             else model.head(x_direct, lengths=None)
         )
         direct_metric = _score_pairs_metric(
-            _extract_symbol_logits(direct_logits), pairs
+            _extract_symbol_logits(direct_logits), pair_index
         )
         direct_strength = (clean_metric - direct_metric) / denom
         if abs(direct_strength) >= edge_threshold:
@@ -1137,7 +1381,11 @@ def run_path_patching_graph(
             k_clean = clean_k[l2][:, h2, :, :]
             v_clean = clean_v[l2][:, h2, :, :]
 
-            q_send = torch.matmul(h_sender, w_q_h2.transpose(0, 1)).float()
+            q_send = apply_ssmax_q_scale(
+                torch.matmul(h_sender, w_q_h2.transpose(0, 1)),
+                layer_l2.attn,
+                head_idx=h2,
+            ).float()
             k_send = torch.matmul(h_sender, w_k_h2.transpose(0, 1)).float()
             v_send = torch.matmul(h_sender, w_v_h2.transpose(0, 1)).float()
 
@@ -1161,7 +1409,7 @@ def run_path_patching_graph(
                     model, x_post_l2, start_layer=l2, run_start_ffn=True
                 )
                 patched_metric = _score_pairs_metric(
-                    _extract_symbol_logits(patched_logits), pairs
+                    _extract_symbol_logits(patched_logits), pair_index
                 )
                 strength = (clean_metric - patched_metric) / denom
                 if abs(strength) >= edge_threshold:
@@ -1199,7 +1447,7 @@ def analyse_causal_circuit(
     edge_threshold: float = 0.03,
     seed: int | str = 0,
 ) -> dict[str, Any]:
-    """Run all Piece 3 causal analyses (patching, minimal-circuit pruning, path-patching DAG)."""
+    """Run causal analyses (activation patching, mean-ablation pruning, and path-patching DAG)."""
     device = model.device
     model.eval()
 
