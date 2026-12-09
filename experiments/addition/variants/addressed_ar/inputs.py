@@ -23,12 +23,15 @@ def build_addressed_ar_trace_tokens(
     *,
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
+    use_value_token: bool = False,
 ) -> tuple[Token, ...]:
     """Build the ground-truth addressed trace tokens across `k = 0 .. K` (excluding trailing `[EOS]`)."""
     alphabet_tokens = tuple(alphabet)
     order = StepOrder(step_order)
     q_0, q_1, _ = step_query_tokens(order)
     idx_tok = int(AdditionToken.IDX)
+    val_tok = int(AdditionToken.VAL)
+    trace_uses_val = use_value_token and not use_query_tokens
     trace: list[Token] = []
 
     for k, step in enumerate(steps):
@@ -38,6 +41,8 @@ def build_addressed_ar_trace_tokens(
         trace.extend(addr_k)
         if use_query_tokens:
             trace.extend((int(q_0), t_0, int(q_1), t_1))
+        elif trace_uses_val:
+            trace.extend((val_tok, t_0, t_1))
         else:
             trace.extend((t_0, t_1))
 
@@ -51,11 +56,17 @@ def build_addressed_ar_example(
     trace: TokenSequence = (),
     *,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
     validate: bool = True,
 ) -> Example:
     """Build a pure-LM (`input_ids`-only) `addressed_ar` `Example` appending `trace` tokens to the addressed prefix."""
     input_ids, _, _ = build_addressed_prefix_tokens(
-        alphabet, a, b, include_alphabet=include_alphabet, validate=validate
+        alphabet,
+        a,
+        b,
+        include_alphabet=include_alphabet,
+        use_value_token=use_value_token,
+        validate=validate,
     )
     input_ids.extend(int(raw_tok) for raw_tok in trace)
     return Example(input_ids=tuple(input_ids))
@@ -70,6 +81,7 @@ def build_addressed_ar_labelled_example(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
     validate: bool = True,
 ) -> LabelledExample:
     """Build the full-trace teacher-forced `LabelledExample` for `(alphabet, a, b)` (`spec/variants/addressed_ar.md` §3).
@@ -85,6 +97,7 @@ def build_addressed_ar_labelled_example(
         alphabet,
         step_order=order,
         use_query_tokens=use_query_tokens,
+        use_value_token=use_value_token,
     )
     example = build_addressed_ar_example(
         alphabet,
@@ -92,6 +105,7 @@ def build_addressed_ar_labelled_example(
         b,
         trace,
         include_alphabet=include_alphabet,
+        use_value_token=use_value_token,
         validate=validate,
     )
     prefix_len = len(example) - len(trace)

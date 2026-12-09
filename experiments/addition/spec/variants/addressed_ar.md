@@ -36,6 +36,9 @@ For any non-negative column index `j >= 0` and ordered alphabet `alphabet = [s_0
 3. **`include_alphabet: bool`** (`True` default):
    - `True`: includes the explicit `s_0 ... s_{B-1} [SEP]` alphabet section after `[BOS]`.
    - `False` *(zero-preamble mode)*: omits `s_0 ... s_{B-1} [SEP]` from the prompt and clamps each sampled problem's minimum operand length to `eff_min = max(min_length, B)` so every symbol `s_0, ..., s_{B-1}` appears in ascending order as the single-digit column addresses `addr(0) .. addr(B - 1)` of the operands (for length-matched comparisons against `include_alphabet=True`, set `min_length >= max_base` and `max_length > max_base`).
+4. **`use_value_token: bool`** (`False` default):
+   - `False`: operand entries are `[IDX] addr(j) a_j` / `[IDX] addr(j) b_j`, and trace entries without query tokens are `[IDX] addr(k) o_k c_{k+1}` (or `c_{k+1} o_k`).
+   - `True`: inserts `[VAL]` (`AdditionToken.VAL = 0xFC`) immediately after `addr(j)` in operand entries (`[IDX] addr(j) [VAL] a_j`, `[IDX] addr(j) [VAL] b_j`) so each value digit is unambiguously separated from variable-width addresses under causal masking. In the trace, `[VAL]` is inserted when `use_query_tokens=False` (`[IDX] addr(k) [VAL] o_k c_{k+1}` or `[IDX] addr(k) [VAL] c_{k+1} o_k`); when `use_query_tokens=True`, `[S]` / `[C]` already close `addr(k)` so no redundant `[VAL]` is inserted in the trace.
 
 After column `K`, the trace terminates with `[EOS]`.
 

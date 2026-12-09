@@ -40,6 +40,7 @@ class AdditionToken(IntEnum):
     QUERY_CARRY = 0xF9  # [C]: queries or marks the outgoing carry c_{k+1}
     QUERY_FLAG = 0xFA  # [F]: queries the halting flag flag_k
     IDX = 0xFB  # [IDX]: opens a base-B column-addressed entry [IDX] addr(j) ...
+    VAL = 0xFC  # [VAL]: closes a base-B address before its value token(s)
 
 
 ADDITION_TOKEN_LABELS: dict[int, str] = {
@@ -47,6 +48,7 @@ ADDITION_TOKEN_LABELS: dict[int, str] = {
     int(AdditionToken.QUERY_CARRY): "[C]",
     int(AdditionToken.QUERY_FLAG): "[F]",
     int(AdditionToken.IDX): "[IDX]",
+    int(AdditionToken.VAL): "[VAL]",
 }
 
 _HEX_SYMBOLS: tuple[int, ...] = tuple(SymbolSet.HEX)
@@ -295,12 +297,13 @@ def build_addressed_prefix_tokens(
     b: TokenSequence,
     *,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
     validate: bool = True,
 ) -> tuple[list[int], list[TokenTypeId], list[int]]:
     """Build mutable `(input_ids, token_type_ids, position_ids)` lists for the addressed problem prefix.
 
     Shared by `addressed_step_ar` and `addressed_ar`:
-    `[BOS] (alphabet [SEP])? [IDX] addr(0) a_0 ... [SEP] [IDX] addr(0) b_0 ... [SEP]`.
+    `[BOS] (alphabet [SEP])? [IDX] addr(0) ([VAL])? a_0 ... [SEP] [IDX] addr(0) ([VAL])? b_0 ... [SEP]`.
     """
     if validate:
         alphabet_tokens, a_tokens, b_tokens = validate_problem(
@@ -324,6 +327,10 @@ def build_addressed_prefix_tokens(
 
     for j, sym in enumerate(a_tokens):
         append_index_header(input_ids, token_type_ids, position_ids, j, alphabet_tokens)
+        if use_value_token:
+            input_ids.append(int(AdditionToken.VAL))
+            token_type_ids.append(TokenType.SPECIAL)
+            position_ids.append(j)
         input_ids.append(sym)
         token_type_ids.append(TokenType.OPERAND_A)
         position_ids.append(j)
@@ -334,6 +341,10 @@ def build_addressed_prefix_tokens(
 
     for j, sym in enumerate(b_tokens):
         append_index_header(input_ids, token_type_ids, position_ids, j, alphabet_tokens)
+        if use_value_token:
+            input_ids.append(int(AdditionToken.VAL))
+            token_type_ids.append(TokenType.SPECIAL)
+            position_ids.append(j)
         input_ids.append(sym)
         token_type_ids.append(TokenType.OPERAND_B)
         position_ids.append(j)
@@ -351,11 +362,16 @@ def build_addressed_prefix_example(
     b: TokenSequence,
     *,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
     embedding_mode: EmbeddingMode = EmbeddingMode.TOKEN_TYPE_PE,
 ) -> Example:
     """Build the shared addressed prefix `Example` for `addressed_step_ar` and `addressed_ar`."""
     input_ids, token_type_ids, position_ids = build_addressed_prefix_tokens(
-        alphabet, a, b, include_alphabet=include_alphabet
+        alphabet,
+        a,
+        b,
+        include_alphabet=include_alphabet,
+        use_value_token=use_value_token,
     )
     return make_example(input_ids, token_type_ids, position_ids, embedding_mode)
 

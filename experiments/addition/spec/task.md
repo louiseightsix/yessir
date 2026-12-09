@@ -106,11 +106,11 @@ Each position has a token in `input_ids`, and (depending on `EmbeddingMode`) opt
 
 In the prefix, digit `a_k` in `TokenType.OPERAND_A` and digit `b_k` in `TokenType.OPERAND_B` both sit at `position_id = k` (`0`-indexed from least-significant to most-significant column).
 
-Across all six variants, `experiments/addition/inputs.py` defines seven section types (`TokenType` in `vocab.TOKEN_TYPE_RANGE`, `0..6`) and four experiment-specific special tokens (`AdditionToken` in `vocab.EXPERIMENT_SPECIAL_RANGE`, `0xF8`–`0xFB`, alongside the shared `SpecialToken`s `[SEP] = 0xF0`, `[PAD] = 0xF1`, `[BOS] = 0xF2`, `[EOS] = 0xF3`, `[FLAG_CONTINUE] = 0xF5`, `[FLAG_FINISHED] = 0xF6`):
+Across all six variants, `experiments/addition/inputs.py` defines seven section types (`TokenType` in `vocab.TOKEN_TYPE_RANGE`, `0..6`) and five experiment-specific special tokens (`AdditionToken` in `vocab.EXPERIMENT_SPECIAL_RANGE`, `0xF8`–`0xFC`, alongside the shared `SpecialToken`s `[SEP] = 0xF0`, `[PAD] = 0xF1`, `[BOS] = 0xF2`, `[EOS] = 0xF3`, `[FLAG_CONTINUE] = 0xF5`, `[FLAG_FINISHED] = 0xF6`):
 
 | `TokenType` | Value | Role | `position_id` at column `k` |
 | :--- | :--- | :--- | :--- |
-| `TokenType.SPECIAL` | `0` | Delimiters (`[BOS]`, `[SEP]`, `[EOS]`, `[IDX]`) and query tokens (`[S]`, `[C]`, `[F]`) | `0` in prefix; `k` for column-`k` markers/queries |
+| `TokenType.SPECIAL` | `0` | Delimiters (`[BOS]`, `[SEP]`, `[EOS]`, `[IDX]`, `[VAL]`) and query tokens (`[S]`, `[C]`, `[F]`) | `0` in prefix; `k` for column-`k` markers/queries |
 | `TokenType.ALPHABET` | `1` | Alphabet symbols `s_0, ..., s_{B-1}` | `0, 1, ..., B - 1` |
 | `TokenType.OPERAND_A` | `2` | Operand `a` digits `a_0, ..., a_{L_a-1}` | `0, 1, ..., L_a - 1` |
 | `TokenType.OPERAND_B` | `3` | Operand `b` digits `b_0, ..., b_{L_b-1}` | `0, 1, ..., L_b - 1` |
@@ -124,6 +124,7 @@ Across all six variants, `experiments/addition/inputs.py` defines seven section 
 | `AdditionToken.QUERY_CARRY` | `0xF9` | `[C]` | Queries or marks the outgoing carry `c_{k+1}` |
 | `AdditionToken.QUERY_FLAG` | `0xFA` | `[F]` | Queries the halting flag `flag_k` |
 | `AdditionToken.IDX` | `0xFB` | `[IDX]` | Opens a base-`B` column-addressed entry `[IDX] addr(j) ...` |
+| `AdditionToken.VAL` | `0xFC` | `[VAL]` | Optional delimiter closing a base-`B` address before its value token(s) |
 
 How the step state or trace after the third `[SEP]` is laid out in each variant is specified in [`variants/cls.md`](variants/cls.md), [`variants/step_fork.md`](variants/step_fork.md), [`variants/step_ar.md`](variants/step_ar.md), [`variants/ar.md`](variants/ar.md), [`variants/addressed_step_ar.md`](variants/addressed_step_ar.md), and [`variants/addressed_ar.md`](variants/addressed_ar.md).
 

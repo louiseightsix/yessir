@@ -752,6 +752,7 @@ class AdditionAddressedArConfig(AdditionArConfig):
     """Configuration schema for the pure-LM full-trace `addressed_ar` variant of `addition` (`input_ids` only)."""
 
     include_alphabet: bool = True
+    use_value_token: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()

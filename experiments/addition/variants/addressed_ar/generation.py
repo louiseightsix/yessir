@@ -37,6 +37,7 @@ def parse_addressed_ar_trace(
     *,
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
+    use_value_token: bool = False,
 ) -> tuple[list[AddressedTraceStep], bool]:
     """Parse an emitted `addressed_ar` token stream (`[IDX] addr(k) ... [EOS]`) into column predictions.
 
@@ -47,8 +48,10 @@ def parse_addressed_ar_trace(
     order = StepOrder(step_order)
     q_0, q_1, _ = step_query_tokens(order)
     idx_tok = int(AdditionToken.IDX)
+    val_tok = int(AdditionToken.VAL)
     eos = int(SpecialToken.EOS)
-    body_len = 4 if use_query_tokens else 2
+    trace_uses_val = use_value_token and not use_query_tokens
+    body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
 
     tokens = [int(t) for t in emitted]
     if not tokens or tokens[-1] != eos or eos in tokens[:-1]:
@@ -78,6 +81,10 @@ def parse_addressed_ar_trace(
             pred_q0, pred_t0, pred_q1, pred_t1 = body
             if pred_q0 != int(q_0) or pred_q1 != int(q_1):
                 return parsed, False
+        elif trace_uses_val:
+            pred_val, pred_t0, pred_t1 = body
+            if pred_val != val_tok:
+                return parsed, False
         else:
             pred_t0, pred_t1 = body
         if (
@@ -104,6 +111,7 @@ def rollout_addressed_ar(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
     dtype: str | torch.dtype | None = None,
 ) -> list[Token]:
     """Run free-running greedy `addressed_ar` generation on `(alphabet, a, b)` until `[EOS]` or length cap.
@@ -119,7 +127,8 @@ def rollout_addressed_ar(
         alphabet, a, b, include_alphabet=include_alphabet
     )
     _ = StepOrder(step_order)
-    body_len = 4 if use_query_tokens else 2
+    trace_uses_val = use_value_token and not use_query_tokens
+    body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
     max_columns = max(len(a_tokens), len(b_tokens)) + 1
     max_tokens = (
         sum(
@@ -143,6 +152,7 @@ def rollout_addressed_ar(
                 b_tokens,
                 trace,
                 include_alphabet=include_alphabet,
+                use_value_token=use_value_token,
             )
             batch = collate([example]).to(device)
             logits = model(batch.input_ids, batch.lengths)

@@ -44,6 +44,7 @@ def _rollout_addressed_ar_chunk(
     max_tokens_chunk: Sequence[int],
     *,
     include_alphabet: bool,
+    use_value_token: bool = False,
     device: torch.device,
 ) -> list[list[int]]:
     """Run batched pure-LM (`input_ids`-only) greedy rollout on `problems_chunk` using `KVCache`."""
@@ -61,6 +62,7 @@ def _rollout_addressed_ar_chunk(
                 prob.b,
                 (),
                 include_alphabet=include_alphabet,
+                use_value_token=use_value_token,
             )
             for prob in problems_chunk
         ]
@@ -112,6 +114,7 @@ def _rollout_addressed_ar_chunk(
                 problems_chunk[b_idx].b,
                 emitted[b_idx],
                 include_alphabet=include_alphabet,
+                use_value_token=use_value_token,
             )
             for b_idx in active
         ]
@@ -137,11 +140,14 @@ def _parse_addressed_ar_rollout(
     num_steps: int,
     step_order: StepOrder,
     use_query_tokens: bool,
+    use_value_token: bool = False,
 ) -> tuple[StepPrediction, ...]:
     """Segment emitted `addressed_ar` tokens on `[IDX]` into `StepPrediction`s."""
     idx_tok = int(AdditionToken.IDX)
+    val_tok = int(AdditionToken.VAL)
     eos = int(SpecialToken.EOS)
-    body_len = 4 if use_query_tokens else 2
+    trace_uses_val = use_value_token and not use_query_tokens
+    body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
     q_0, q_1, _ = step_query_tokens(step_order)
 
     ended_with_eos = bool(emitted and emitted[-1] == eos)
@@ -222,10 +228,27 @@ def _parse_addressed_ar_rollout(
             and first_query_idx is not None
             and (len(seg_tokens) - first_query_idx) < body_len
         )
+        first_val_idx = (
+            next(
+                (i for i, tok in enumerate(seg_tokens) if i >= 1 and tok == val_tok),
+                None,
+            )
+            if trace_uses_val
+            else None
+        )
+        truncated_val_body_eos = (
+            trace_uses_val
+            and is_last_seg
+            and ended_with_eos
+            and starts_with_idx
+            and first_val_idx is not None
+            and (len(seg_tokens) - first_val_idx) < body_len
+        )
         has_full_entry = (
             len(seg_tokens) >= 1 + body_len
             and not valid_header_premature_eos
             and not truncated_query_body_eos
+            and not truncated_val_body_eos
         )
         if k < last_k:
             halt_ok = (
@@ -255,6 +278,9 @@ def _parse_addressed_ar_rollout(
             if use_query_tokens:
                 pred_q0, pred_t0, pred_q1, pred_t1 = body
                 queries_ok = (pred_q0 == int(q_0)) and (pred_q1 == int(q_1))
+            elif trace_uses_val:
+                pred_val, pred_t0, pred_t1 = body
+                queries_ok = pred_val == val_tok
             else:
                 pred_t0, pred_t1 = body
                 queries_ok = True
@@ -273,10 +299,21 @@ def _parse_addressed_ar_rollout(
             address_ok = True
             canonical_address_ok = False
             rem = seg_tokens[len(expected_addr) :]
-            if not use_query_tokens:
+            if not use_query_tokens and not trace_uses_val:
                 pred_t0 = rem[0] if len(rem) >= 1 else eos
                 syntax_ok = True
                 pred_o, pred_c = unpack_step_order(pred_t0, eos, step_order)
+            elif trace_uses_val:
+                if len(rem) == 1 and rem[0] == val_tok:
+                    syntax_ok = True
+                    pred_o, pred_c = unpack_step_order(eos, eos, step_order)
+                elif len(rem) == 2 and rem[0] == val_tok:
+                    syntax_ok = True
+                    pred_o, pred_c = unpack_step_order(rem[1], eos, step_order)
+                else:
+                    syntax_ok = False
+                    pred_t0 = rem[1] if len(rem) >= 2 else eos
+                    pred_o, pred_c = unpack_step_order(pred_t0, eos, step_order)
             elif len(rem) == 1 and rem[0] == int(q_0):
                 syntax_ok = True
                 pred_o, pred_c = unpack_step_order(eos, eos, step_order)
@@ -316,12 +353,15 @@ def _compute_addressed_ar_oracle_counts(
     step_order: StepOrder,
     use_query_tokens: bool,
     include_alphabet: bool,
+    use_value_token: bool = False,
     device: torch.device,
 ) -> list[int]:
     """Return per-problem teacher-forced column match counts across all `K + 1` columns."""
     idx_tok = int(AdditionToken.IDX)
+    val_tok = int(AdditionToken.VAL)
     q_0, q_1, _ = step_query_tokens(step_order)
-    body_len = 4 if use_query_tokens else 2
+    trace_uses_val = use_value_token and not use_query_tokens
+    body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
 
     examples: list[Example] = []
     num_targets_list: list[int] = []
@@ -331,6 +371,7 @@ def _compute_addressed_ar_oracle_counts(
             prob.alphabet,
             step_order=step_order,
             use_query_tokens=use_query_tokens,
+            use_value_token=use_value_token,
         )
         examples.append(
             build_addressed_ar_example(
@@ -339,6 +380,7 @@ def _compute_addressed_ar_oracle_counts(
                 prob.b,
                 trace,
                 include_alphabet=include_alphabet,
+                use_value_token=use_value_token,
             )
         )
         num_targets_list.append(len(trace) + 1)
@@ -384,6 +426,9 @@ def _compute_addressed_ar_oracle_counts(
                             and (pred_q0 == int(q_0))
                             and (pred_q1 == int(q_1))
                         )
+                    elif trace_uses_val:
+                        pred_val, pred_t0, pred_t1 = body
+                        syntax_ok = header_ok and (pred_val == val_tok)
                     else:
                         pred_t0, pred_t1 = body
                         syntax_ok = header_ok
@@ -409,6 +454,7 @@ def evaluate_addressed_ar(
     step_order: StepOrder = StepOrder.SUM_FIRST,
     use_query_tokens: bool = False,
     include_alphabet: bool = True,
+    use_value_token: bool = False,
     per_base_metrics: dict[int, EvalMetrics] | None = None,
     dtype: str | torch.dtype | None = None,
 ) -> EvalMetrics:
@@ -426,7 +472,8 @@ def evaluate_addressed_ar(
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     order = StepOrder(step_order)
-    body_len = 4 if use_query_tokens else 2
+    trace_uses_val = use_value_token and not use_query_tokens
+    body_len = 4 if use_query_tokens else (3 if trace_uses_val else 2)
 
     device = model.device
     amp_ctx = autocast_context(device, dtype)
@@ -457,6 +504,7 @@ def evaluate_addressed_ar(
                 prob.b,
                 (),
                 include_alphabet=include_alphabet,
+                use_value_token=use_value_token,
             )
         )
         for prob in problem_list
@@ -483,6 +531,7 @@ def evaluate_addressed_ar(
                         problem_list[sub:sub_end],
                         max_tokens_all[sub:sub_end],
                         include_alphabet=include_alphabet,
+                        use_value_token=use_value_token,
                         device=device,
                     )
                 )
@@ -495,6 +544,7 @@ def evaluate_addressed_ar(
             step_order=order,
             use_query_tokens=use_query_tokens,
             include_alphabet=include_alphabet,
+            use_value_token=use_value_token,
             device=device,
         )
 
@@ -510,6 +560,7 @@ def evaluate_addressed_ar(
                 num_steps=len(steps),
                 step_order=order,
                 use_query_tokens=use_query_tokens,
+                use_value_token=use_value_token,
             ),
         )
         for prob, steps, emitted in zip(

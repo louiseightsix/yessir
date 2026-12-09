@@ -44,6 +44,7 @@ class AdditionAddressedArDataset:
         step_order: StepOrder = StepOrder.SUM_FIRST,
         use_query_tokens: bool = False,
         include_alphabet: bool = True,
+        use_value_token: bool = False,
         seed: int = 42,
     ) -> None:
         bases_tuple, symbol_pool = validate_sampling_params(
@@ -68,6 +69,7 @@ class AdditionAddressedArDataset:
         self._step_order = StepOrder(step_order)
         self._use_query_tokens = use_query_tokens
         self._include_alphabet = include_alphabet
+        self._use_value_token = use_value_token
         self._seed = seed
 
     def __iter__(self) -> Iterator[LabelledExample]:
@@ -92,6 +94,7 @@ class AdditionAddressedArDataset:
                 step_order=self._step_order,
                 use_query_tokens=self._use_query_tokens,
                 include_alphabet=self._include_alphabet,
+                use_value_token=self._use_value_token,
                 validate=False,
             )
 
@@ -117,6 +120,12 @@ def _add_cli_args(parser: argparse.ArgumentParser) -> None:
         default=True,
         help="Include explicit alphabet preamble after [BOS] (default: True; pass --no-include-alphabet for zero-preamble mode)",
     )
+    parser.add_argument(
+        "--use-value-token",
+        action="store_true",
+        default=False,
+        help="Insert explicit [VAL] delimiter between each base-B address and its value token(s) (default: False)",
+    )
 
 
 def _build_from_args(args: argparse.Namespace) -> AdditionAddressedArDataset:
@@ -134,6 +143,7 @@ def _build_from_args(args: argparse.Namespace) -> AdditionAddressedArDataset:
         step_order=args.step_order,
         use_query_tokens=args.use_query_tokens,
         include_alphabet=args.include_alphabet,
+        use_value_token=args.use_value_token,
         seed=args.seed,
     )
 

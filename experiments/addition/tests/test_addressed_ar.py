@@ -1533,3 +1533,267 @@ def test_partially_trained_addressed_ar_transformer_exact_match_matches_rollout(
             if is_match:
                 rollout_matches += 1
     assert rollout_matches / len(problems) == pytest.approx(metrics.exact_match)
+
+
+def test_addressed_ar_use_value_token_layouts_rollout_and_eval(tmp_path: Path):
+    """Verify `use_value_token=True` (`[VAL]`) across prefix, trace, CLI, rollout, and evaluation."""
+    from experiments.addition.config import AdditionAddressedArConfig
+
+    assert AdditionAddressedArConfig().use_value_token is False
+    assert AdditionAddressedArConfig(use_value_token=True).use_value_token is True
+
+    alphabet = b"0123456789"
+    a = b"789"
+    b = b"52"
+    bos = int(SpecialToken.BOS)
+    sep = int(SpecialToken.SEP)
+    eos = int(SpecialToken.EOS)
+    idx = int(AdditionToken.IDX)
+    val = int(AdditionToken.VAL)
+    q_s = int(AdditionToken.QUERY_SUM)
+    q_c = int(AdditionToken.QUERY_CARRY)
+
+    expected_prefix = (
+        bos,
+        *alphabet,
+        sep,
+        idx,
+        ord("0"),
+        val,
+        ord("7"),
+        idx,
+        ord("1"),
+        val,
+        ord("8"),
+        idx,
+        ord("2"),
+        val,
+        ord("9"),
+        sep,
+        idx,
+        ord("0"),
+        val,
+        ord("5"),
+        idx,
+        ord("1"),
+        val,
+        ord("2"),
+        sep,
+    )
+    p_len = len(expected_prefix)
+
+    # 1. `use_query_tokens=False` inserts `[VAL]` in both operands and trace.
+    sf_val = build_addressed_ar_labelled_example(
+        alphabet,
+        a,
+        b,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    expected_sf_trace = (
+        idx,
+        ord("0"),
+        val,
+        ord("2"),
+        ord("1"),
+        idx,
+        ord("1"),
+        val,
+        ord("1"),
+        ord("1"),
+        idx,
+        ord("2"),
+        val,
+        ord("0"),
+        ord("1"),
+        idx,
+        ord("3"),
+        val,
+        ord("1"),
+        ord("0"),
+    )
+    assert sf_val.example.input_ids == (*expected_prefix, *expected_sf_trace)
+    assert sf_val.labels == (IGNORE_INDEX,) * (p_len - 1) + (*expected_sf_trace, eos)
+
+    # 2. `use_query_tokens=True` inserts `[VAL]` in operands, keeping `[S]`/`[C]` in trace (no redundant `[VAL]`).
+    sf_q_val = build_addressed_ar_labelled_example(
+        alphabet,
+        a,
+        b,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=True,
+        use_value_token=True,
+    )
+    expected_sf_q_trace = (
+        idx,
+        ord("0"),
+        q_s,
+        ord("2"),
+        q_c,
+        ord("1"),
+        idx,
+        ord("1"),
+        q_s,
+        ord("1"),
+        q_c,
+        ord("1"),
+        idx,
+        ord("2"),
+        q_s,
+        ord("0"),
+        q_c,
+        ord("1"),
+        idx,
+        ord("3"),
+        q_s,
+        ord("1"),
+        q_c,
+        ord("0"),
+    )
+    assert sf_q_val.example.input_ids == (*expected_prefix, *expected_sf_q_trace)
+    assert sf_q_val.labels == (IGNORE_INDEX,) * (p_len - 1) + (
+        *expected_sf_q_trace,
+        eos,
+    )
+
+    # 3. `rollout_addressed_ar` + `parse_addressed_ar_trace` with `use_value_token=True`.
+    steps = reference_add(alphabet, a, b)
+    scripted = [*expected_sf_trace, eos]
+    model = _ScriptedRolloutAddressedArModel(scripted)
+    emitted = rollout_addressed_ar(
+        model,  # ty: ignore[invalid-argument-type]
+        alphabet,
+        a,
+        b,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert emitted == scripted
+    assert model.seen_examples[0].input_ids == expected_prefix
+    parsed, ok = parse_addressed_ar_trace(
+        emitted,
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert ok is True
+    assert len(parsed) == len(steps)
+
+    # Missing or misplaced `[VAL]` parses as malformed.
+    bad_no_val = [idx, ord("0"), ord("2"), ord("1"), eos]
+    assert parse_addressed_ar_trace(bad_no_val, use_value_token=True)[1] is False
+    bad_wrong_delim = [idx, ord("0"), q_s, ord("2"), ord("1"), eos]
+    assert parse_addressed_ar_trace(bad_wrong_delim, use_value_token=True)[1] is False
+
+    # 4. Evaluation parser + oracle counts under `use_value_token=True` (exact, bad `[VAL]`, premature EOS).
+    prob = AdditionProblem(alphabet=tuple(alphabet), a=tuple(a), b=tuple(b))
+    from experiments.addition.variants.addressed_ar.evaluation import (
+        _parse_addressed_ar_rollout,
+    )
+
+    good_preds = _parse_addressed_ar_rollout(
+        scripted,
+        prob.alphabet,
+        num_steps=len(steps),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert all(p.syntax_ok and p.address_ok and p.halt_ok for p in good_preds)
+
+    # Wrong delimiter in place of `[VAL]` marks `address_ok=True`, `syntax_ok=False`.
+    corrupted_val = list(scripted)
+    corrupted_val[2] = q_s
+    bad_preds = _parse_addressed_ar_rollout(
+        corrupted_val,
+        prob.alphabet,
+        num_steps=len(steps),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert bad_preds[0].address_ok is True
+    assert bad_preds[0].syntax_ok is False
+
+    # Premature `[EOS]` immediately after `[VAL]` -> `address_ok=True`, `syntax_ok=True`, `pred_o=EOS`.
+    premature_after_val = [idx, ord("0"), val, eos]
+    prem_preds = _parse_addressed_ar_rollout(
+        premature_after_val,
+        prob.alphabet,
+        num_steps=len(steps),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert prem_preds[0].address_ok is True
+    assert prem_preds[0].syntax_ok is True
+    assert prem_preds[0].sum_digit == eos
+
+    # Premature `[EOS]` immediately before `[VAL]` -> `address_ok=True`, `syntax_ok=False`.
+    premature_before_val = [idx, ord("0"), eos]
+    prem_before = _parse_addressed_ar_rollout(
+        premature_before_val,
+        prob.alphabet,
+        num_steps=len(steps),
+        step_order=StepOrder.SUM_FIRST,
+        use_query_tokens=False,
+        use_value_token=True,
+    )
+    assert prem_before[0].address_ok is True
+    assert prem_before[0].syntax_ok is False
+
+    # 5. KV-cached `Transformer` batch-size invariance with `use_value_token=True` (both query modes).
+    seed_everything(13)
+    tiny = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=1,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=0,
+    )
+    probs = list(
+        itertools.islice(
+            iter_problems(bases=(2, 4), min_length=2, max_length=4, seed=9), 4
+        )
+    )
+    for use_q in (False, True):
+        m1 = evaluate_addressed_ar(
+            tiny,
+            probs,
+            num_problems=4,
+            batch_size=1,
+            use_query_tokens=use_q,
+            use_value_token=True,
+        )
+        m4 = evaluate_addressed_ar(
+            tiny,
+            probs,
+            num_problems=4,
+            batch_size=4,
+            use_query_tokens=use_q,
+            use_value_token=True,
+        )
+        assert m1 == m4
+
+    # 6. Dataset CLI `--use-value-token` round-trip.
+    dump_path = tmp_path / "val_dump.jsonl"
+    addressed_ar_dataset_main(
+        [
+            "--bases",
+            "4",
+            "--min-length",
+            "2",
+            "--max-length",
+            "3",
+            "--use-value-token",
+            "--num-examples",
+            "2",
+            "--out",
+            str(dump_path),
+        ]
+    )
+    assert len(dump_path.read_text().splitlines()) == 2
