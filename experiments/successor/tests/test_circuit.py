@@ -465,80 +465,6 @@ def test_cli_round_trip_writes_default_circuit_json(tmp_path: Path) -> None:
         assert payload["schema_version"] == SCHEMA_VERSION
 
 
-def test_render_circuit_single_and_compare(tmp_path: Path) -> None:
-    from experiments.successor.render_circuit import main as render_main
-
-    model_a = _make_tiny_model("ar", seed=1)
-    model_b = _make_tiny_model(
-        "cls", embedding_mode=EmbeddingMode.TOKEN_TYPE_PE, seed=2
-    )
-    problems = list(
-        itertools.islice(
-            iter_problems(
-                alphabet_size=4,
-                offsets=(1,),
-                x_length=3,
-                symbol_pool=tuple(range(10)),
-                seed=55,
-            ),
-            4,
-        )
-    )
-    payload_a = analyse_model(
-        model_a,
-        problems,
-        variant="ar",
-        include_offset=False,
-        embedding_mode=EmbeddingMode.NOPE,
-        run_name="run-a</script>",
-        num_showcase_examples=2,
-    )
-    payload_b = analyse_model(
-        model_b,
-        problems,
-        variant="cls",
-        include_offset=False,
-        embedding_mode=EmbeddingMode.TOKEN_TYPE_PE,
-        run_name="run-b",
-        num_showcase_examples=2,
-    )
-    path_a = tmp_path / "a.json"
-    path_b = tmp_path / "b.json"
-    path_a.write_text(json.dumps(payload_a), encoding="utf-8")
-    path_b.write_text(json.dumps(payload_b), encoding="utf-8")
-
-    single_html = tmp_path / "single.html"
-    render_main([str(path_a), "--out", str(single_html)])
-    single_text = single_html.read_text(encoding="utf-8")
-    assert single_text.startswith("<!doctype html>")
-    assert "run-a<\\/script>" in single_text
-    assert "</script>\n</body>" in single_text
-
-    diff_html = tmp_path / "diff.html"
-    render_main([str(path_a), str(path_b), "--out", str(diff_html)])
-    diff_text = diff_html.read_text(encoding="utf-8")
-    assert "run-b" in diff_text
-    assert "Diff (A − B)" in diff_text
-
-    import re
-    import shutil
-    import subprocess
-
-    node = shutil.which("node")
-    if node is not None:
-        for html_text in (single_text, diff_text):
-            match = re.search(r"<script>(.*)</script>", html_text, re.DOTALL)
-            assert match is not None
-            proc = subprocess.run(
-                [node, "--check"],
-                input=match.group(1),
-                text=True,
-                capture_output=True,
-                check=False,
-            )
-            assert proc.returncode == 0, f"JS syntax error: {proc.stderr}"
-
-
 @pytest.mark.parametrize(
     ("variant", "embedding_mode", "include_offset", "pool_size"),
     [
@@ -671,9 +597,8 @@ def test_activation_patching_suffix_matches_full_recomputation() -> None:
     assert all_clean_l0.shape == clean_trace.residual_states[1].shape
 
 
-def test_mean_ablation_and_v2_causal_graph_end_to_end(tmp_path: Path) -> None:
+def test_mean_ablation_and_v2_causal_graph_end_to_end() -> None:
     from experiments.successor.circuit_causal import _forward_with_mean_ablation
-    from experiments.successor.render_circuit import build_circuit_html
 
     for variant, mode in (
         ("ar", EmbeddingMode.NOPE),
@@ -752,8 +677,3 @@ def test_mean_ablation_and_v2_causal_graph_end_to_end(tmp_path: Path) -> None:
         assert len(graph["nodes"]) >= 6
         for edge in graph["edges"]:
             assert edge["channel"] in ("Q", "K", "V", "direct")
-
-        html_doc = build_circuit_html(payload)
-        assert "Causal Circuit Discovery" in html_doc
-        out_html = tmp_path / f"v2-{variant}.html"
-        out_html.write_text(html_doc, encoding="utf-8")

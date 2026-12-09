@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { ExperimentSchema, VariantSchema } from "../components/ConfigBuilder";
+import type { CircuitData } from "./circuit";
 
 // Astro runs with web/ as the working directory; the repo root is one up.
 export const repoRoot = resolve(process.cwd(), "..");
@@ -109,6 +110,8 @@ export interface RunData {
   totalSteps: number | null;
   /** When the run started (ms since epoch), to order runs from the same day: see `runStartMs`. */
   startedAtMs: number;
+  /** True when `results/<experiment>/<run>/circuit.json` exists (checked without parsing it). */
+  hasCircuit: boolean;
 }
 
 export interface StudyData {
@@ -259,7 +262,13 @@ export function loadRun(
           ? config.steps
           : null,
     startedAtMs: runStartMs(meta, resolve(runDir, "config.json")),
+    hasCircuit: existsSync(resolve(runDir, "circuit.json")),
   };
+}
+
+/** Load `results/<experiment>/<runName>/circuit.json` on demand (null if absent or invalid). */
+export function loadRunCircuit(experiment: string, runName: string): CircuitData | null {
+  return readJsonIfExists<CircuitData>(resolve(resultsDir, experiment, runName, "circuit.json"));
 }
 
 /**

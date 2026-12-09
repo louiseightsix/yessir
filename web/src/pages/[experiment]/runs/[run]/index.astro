@@ -110,6 +110,13 @@ const configCount = Object.keys(run.config).length;
       </div>
     </div>
     <div class="run-actions">
+      {
+        run.hasCircuit && (
+          <a class="button-secondary" href={`/${experiment}/runs/${run.name}/circuit/`}>
+            Inspect circuit
+          </a>
+        )
+      }
       <button type="button" class="button-secondary" id="copy-run-path" data-path={runPath}>
         Copy run path
       </button>

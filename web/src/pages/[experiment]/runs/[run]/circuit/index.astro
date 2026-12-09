@@ -1,0 +1,108 @@
+---
+// Circuit inspector: dedicated sub-page for runs that have a `circuit.json` artefact.
+import { RunName, RunStatusBadge } from "../../../../../components/badges";
+import CircuitExplorer from "../../../../../components/circuit/CircuitExplorer";
+import Shell from "../../../../../layouts/Shell.astro";
+import type { ComparableRunOption } from "../../../../../lib/circuit";
+import { getExperiment, getSiteData, loadRunCircuit } from "../../../../../lib/data";
+import { splitRunName } from "../../../../../lib/format";
+
+export function getStaticPaths() {
+  return getSiteData().experiments.flatMap((e) =>
+    e.runs
+      .filter((r) => r.hasCircuit)
+      .map((r) => ({ params: { experiment: e.name, run: r.name } })),
+  );
+}
+
+const { experiment, run: runName } = Astro.params;
+const exp = getExperiment(experiment);
+const run = exp.runsByName.get(runName);
+if (!run) throw new Error(`unknown run: ${runName}`);
+
+const circuit = loadRunCircuit(experiment, run.name);
+if (!circuit) throw new Error(`missing or invalid circuit.json for run: ${run.name}`);
+
+const shortName = splitRunName(run.name).short;
+const comparableRuns: ComparableRunOption[] = exp.runs
+  .filter((r) => r.hasCircuit && r.name !== run.name)
+  .map((r) => ({
+    name: r.name,
+    short: splitRunName(r.name).short,
+    variant: r.variant,
+    jsonUrl: `/${experiment}/runs/${r.name}/circuit.json`,
+  }));
+---
+
+<Shell title={`${shortName} · circuit`} experiment={experiment} section="runs">
+  <nav class="breadcrumb" aria-label="Breadcrumb">
+    <a href={`/${experiment}/runs/`}>Runs</a>
+    <span aria-hidden="true">/</span>
+    <a href={`/${experiment}/runs/${run.name}/`} class="mono">{shortName}</a>
+    <span aria-hidden="true">/</span>
+    <span>Circuit</span>
+  </nav>
+
+  <header class="circuit-page-header">
+    <div class="circuit-page-main">
+      <h1 class="circuit-page-title"><RunName name={run.name} /></h1>
+      <div class="circuit-page-meta">
+        <RunStatusBadge status={run.status} />
+        <span class="muted">artefact</span>
+        <code class="meta-code">circuit.json</code>
+      </div>
+    </div>
+    <div class="circuit-page-actions">
+      <a class="button-secondary" href={`/${experiment}/runs/${run.name}/`}>
+        ← Back to run
+      </a>
+    </div>
+  </header>
+
+  <CircuitExplorer client:load circuit={circuit} comparableRuns={comparableRuns} />
+</Shell>
+
+<style>
+  .circuit-page-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .circuit-page-main {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .circuit-page-title {
+    font: 500 22px var(--font-mono);
+    letter-spacing: -0.02em;
+    word-break: break-all;
+  }
+  .circuit-page-title :global(.run-name) {
+    font-size: inherit;
+  }
+  .circuit-page-title :global(.run-name-short) {
+    font-weight: 700;
+  }
+  .circuit-page-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: var(--fs-table);
+  }
+  .meta-code {
+    font: 500 var(--fs-small) var(--font-mono);
+    padding: 1px 6px;
+    border: 1px solid var(--c-border-strong);
+    border-radius: var(--r-chip);
+  }
+  .circuit-page-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+</style>
