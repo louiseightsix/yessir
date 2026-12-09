@@ -20,6 +20,7 @@ from typing import Any
 
 import torch
 
+from experiments.successor.circuit_causal import analyse_causal_circuit
 from experiments.successor.config import SuccessorClsConfig
 from experiments.successor.evaluate_corruption import load_successor_model_from_run_dir
 from experiments.successor.inputs import (
@@ -30,6 +31,7 @@ from experiments.successor.inputs import (
     iter_problems,
 )
 from experiments.successor.reference import reference_step
+from yessir.alphabet import SymbolSet
 from yessir.batch import collate
 from yessir.blocks import TransformerBlock
 from yessir.embedding import SubspaceEmbedding
@@ -41,7 +43,7 @@ from yessir.special_tokens import SpecialToken
 from yessir.training import resolve_dtype
 from yessir.vocab import MAX_TOKEN_TYPES, VOCAB_SIZE
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SPECIAL_SHORT_LABELS: dict[int, str] = {
     int(SpecialToken.BOS): "[BOS]",
@@ -815,8 +817,13 @@ def analyse_model(
     batch_size: int = 64,
     num_showcase_examples: int = 3,
     dtype: str | torch.dtype | None = "float32",
+    include_causal: bool = True,
+    symbol_pool: Sequence[int] = SymbolSet.ALL,
+    causal_num_pairs: int = 24,
+    causal_max_active_heads: int = 12,
+    causal_edge_threshold: float = 0.03,
 ) -> dict[str, Any]:
-    """Run full Level 1–2 circuit analysis on `model` over `problems` and return a `circuit.json` dict."""
+    """Run full Level 1–3 circuit analysis on `model` over `problems` and return a `circuit.json` dict."""
     if variant not in ("ar", "cls"):
         raise ValueError(f"variant must be 'ar' or 'cls', got {variant!r}")
     if not problems:
@@ -1203,7 +1210,25 @@ def analyse_model(
         else HeadType.PARALLEL_CLASSIFICATION.value
     )
 
-    return {
+    head_roles_payload = {
+        "roles": list(roles),
+        "slices": {name: acc.to_dict() for name, acc in role_slices.items()},
+    }
+    dla_payload = {
+        "metrics": {
+            "symbol_margin": {
+                name: acc.to_dict() for name, acc in dla_symbol_margin.items()
+            },
+            "symbol_vs_alphabet_mean": {
+                name: acc.to_dict() for name, acc in dla_symbol_vs_mean.items()
+            },
+            "halt_margin": {
+                name: acc.to_dict() for name, acc in dla_halt_margin.items()
+            },
+        }
+    }
+
+    payload: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "experiment": "successor",
         "variant": variant,
@@ -1236,23 +1261,8 @@ def analyse_model(
                 correct_halt_steps / max(1, total_halt_steps), 6
             ),
         },
-        "head_roles": {
-            "roles": list(roles),
-            "slices": {name: acc.to_dict() for name, acc in role_slices.items()},
-        },
-        "dla": {
-            "metrics": {
-                "symbol_margin": {
-                    name: acc.to_dict() for name, acc in dla_symbol_margin.items()
-                },
-                "symbol_vs_alphabet_mean": {
-                    name: acc.to_dict() for name, acc in dla_symbol_vs_mean.items()
-                },
-                "halt_margin": {
-                    name: acc.to_dict() for name, acc in dla_halt_margin.items()
-                },
-            }
-        },
+        "head_roles": head_roles_payload,
+        "dla": dla_payload,
         "subspace_flow": {
             "subspaces": list(subspace_names),
             "weights": compute_static_subspace_weights(model, subspaces),
@@ -1266,6 +1276,22 @@ def analyse_model(
         },
         "examples": showcase_examples,
     }
+    if include_causal:
+        payload["causal"] = analyse_causal_circuit(
+            model,
+            problems,
+            variant=variant,
+            include_offset=include_offset,
+            embedding_mode=embedding_mode,
+            head_roles_data=head_roles_payload,
+            dla_data=dla_payload,
+            symbol_pool=symbol_pool,
+            num_pairs=causal_num_pairs,
+            max_active_heads=causal_max_active_heads,
+            edge_threshold=causal_edge_threshold,
+            seed=seed,
+        )
+    return payload
 
 
 def analyse_run_dir(
@@ -1277,6 +1303,10 @@ def analyse_run_dir(
     seed: int | str | None = None,
     device: str | torch.device | None = None,
     dtype: str | torch.dtype | None = "float32",
+    include_causal: bool = True,
+    causal_num_pairs: int = 24,
+    causal_max_active_heads: int = 12,
+    causal_edge_threshold: float = 0.03,
 ) -> dict[str, Any]:
     """Load a saved `successor` run directory (`config.json` + `model.pt`) and build its `circuit.json` payload."""
     if num_problems < 1:
@@ -1285,13 +1315,14 @@ def analyse_run_dir(
     model, config, variant = load_successor_model_from_run_dir(run_dir, device=device)
     resolved_seed: int | str = config.eval_seed if seed is None else seed
     id_split = config.eval_splits()[0]
+    pool = tuple(config.symbol_pool)
     problems = list(
         itertools.islice(
             iter_problems(
                 alphabet_sizes=id_split.alphabet_sizes,
                 offsets=id_split.offsets,
                 x_length=config.x_length,
-                symbol_pool=tuple(config.symbol_pool),
+                symbol_pool=pool,
                 seed=resolved_seed,
                 resample_alphabet=config.resample_alphabet,
             ),
@@ -1314,6 +1345,11 @@ def analyse_run_dir(
         batch_size=batch_size,
         num_showcase_examples=num_showcase_examples,
         dtype=dtype,
+        include_causal=include_causal,
+        symbol_pool=pool,
+        causal_num_pairs=causal_num_pairs,
+        causal_max_active_heads=causal_max_active_heads,
+        causal_edge_threshold=causal_edge_threshold,
     )
 
 
@@ -1365,6 +1401,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Compute dtype: float32, bfloat16, auto (default: float32)",
     )
     parser.add_argument(
+        "--causal",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Run Piece 3 causal patching, ablation pruning, and Q/K/V path-patching DAG (default: True)",
+    )
+    parser.add_argument(
+        "--causal-pairs",
+        type=int,
+        default=24,
+        help="Number of counterfactual pairs per causal intervention (default: 24)",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
@@ -1384,6 +1432,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         seed=args.seed,
         device=args.device,
         dtype=args.dtype,
+        include_causal=args.causal,
+        causal_num_pairs=args.causal_pairs,
     )
     out_path = args.out if args.out is not None else (args.run_dir / "circuit.json")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1393,10 +1443,19 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     )
     out_path.write_text(rendered, encoding="utf-8")
     size_kb = out_path.stat().st_size / 1024.0
+    causal_suffix = ""
+    if "causal" in payload:
+        mc = payload["causal"]["ablation"]["minimal_circuit"]
+        n_edges = len(payload["causal"]["graph"]["edges"])
+        causal_suffix = (
+            f", min-circuit={mc['num_kept_heads']}/{mc['total_heads']} "
+            f"(step={mc['ablated_step_accuracy']:.1%}, EM={mc['ablated_exact_match']:.1%}), "
+            f"DAG edges={n_edges}"
+        )
     print(
         f"Wrote {out_path} ({size_kb:.1f} KB, "
         f"TF EM={payload['analysis']['teacher_forced_exact_match']:.1%}, "
-        f"TF step={payload['analysis']['teacher_forced_step_accuracy']:.1%})"
+        f"TF step={payload['analysis']['teacher_forced_step_accuracy']:.1%}{causal_suffix})"
     )
     return payload
 

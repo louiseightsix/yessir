@@ -533,12 +533,58 @@ _HTML_TEMPLATE = r"""<!doctype html>
     background: #e5e2da;
   }
   .muted { color: var(--muted); font-size: 12.5px; }
+  .causal-top {
+    display: grid;
+    grid-template-columns: minmax(320px, 1fr) minmax(340px, 1.1fr);
+    gap: 16px;
+    margin-bottom: 16px;
+    align-items: start;
+  }
+  @media (max-width: 960px) {
+    .causal-top { grid-template-columns: 1fr; }
+  }
+  .causal-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+  }
+  table.int-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 11.5px;
+  }
+  table.int-table th, table.int-table td {
+    padding: 5px 6px;
+    text-align: right;
+    border-bottom: 1px solid var(--border);
+  }
+  table.int-table th:first-child, table.int-table td:first-child { text-align: left; }
+  .dag-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fcfbf9;
+    padding: 8px;
+  }
+  .dag-node { cursor: pointer; }
+  .dag-node:hover rect { stroke-width: 2.5; }
+  .slider-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
 </style>
 </head>
 <body>
 <header id="app-header"></header>
 <main>
   <section class="card" id="sec-overview"></section>
+  <section class="card" id="sec-causal"></section>
   <section class="card" id="sec-attn"></section>
   <section class="card" id="sec-lens"></section>
   <section class="card" id="sec-subspace"></section>
@@ -563,20 +609,47 @@ const SECTION_COLOURS = {
   output: "#7c3aed",
 };
 
+const CHANNEL_COLOURS = {
+  Q: "#dc2626",
+  K: "#2563eb",
+  V: "#059669",
+  direct: "#7c3aed",
+};
+
+const ROLE_COLOURS = {
+  x_curr: "#059669",
+  x_prev: "#10b981",
+  x_other: "#6ee7b7",
+  alpha_match: "#0284c7",
+  alpha_target: "#d97706",
+  alpha_other: "#7dd3fc",
+  sep_alpha: "#64748b",
+  sep_offset: "#94a3b8",
+  sep_input: "#475569",
+  offset: "#f59e0b",
+  out_prev: "#7c3aed",
+  out_other: "#a78bfa",
+  bos: "#334155",
+  mixed: "#94a3b8",
+};
+
 const STATE = {
   runView: "a", // "a" | "b" | "diff"
-  gridMode: "dla", // "dla" | "role" | "subspace"
+  gridMode: "dla", // "dla" | "role" | "subspace" | "causal"
   dlaMetric: "symbol_margin",
   dlaSlice: "all_symbol_steps",
   roleName: "x_curr",
   roleSlice: "all_symbol_steps",
   subspaceName: "symbol",
+  causalMetric: "swap_xk", // "swap_xk" | "swap_target" | "interior_vs_wrap" | "corrupt_out_prev" | "loo_margin_drop"
   selectedLayer: 0,
   selectedHead: 0,
   exampleIdx: 0,
   stepIdx: 0,
   lensMode: "p_target", // "p_target" | "p_x_curr" | "p_halt"
   wiringMode: "activations", // "activations" | "q_read" | "k_read" | "v_read" | "o_write"
+  dagMinStrength: 0.05,
+  dagChannels: { Q: true, K: true, V: true, direct: true },
 };
 
 function activeCircuit() {
@@ -778,7 +851,7 @@ function getGridValues(circuit) {
       }
     }
     modeKind = "sequential";
-  } else {
+  } else if (STATE.gridMode === "subspace") {
     const subs = circuit.subspace_flow.subspaces;
     if (!subs.includes(STATE.subspaceName)) STATE.subspaceName = subs[0];
     const act = circuit.subspace_flow.activations;
@@ -790,6 +863,32 @@ function getGridValues(circuit) {
       }
     }
     modeKind = "sequential";
+  } else {
+    // Causal patching or leave-one-out margin drop
+    const causal = circuit.causal;
+    if (causal) {
+      if (STATE.causalMetric === "loo_margin_drop") {
+        count = circuit.analysis.num_problems;
+        for (let l = 0; l < L; l++) {
+          for (let h = 0; h < H; h++) {
+            heads[l][h] = causal.ablation.leave_one_out_margin_drop[l][h];
+          }
+        }
+      } else {
+        const res = causal.interventions[STATE.causalMetric];
+        if (res) {
+          count = res.num_pairs;
+          const useRaw = res.invariant && res.heads_raw_delta;
+          const hMat = useRaw ? res.heads_raw_delta : res.heads;
+          const fVec = useRaw ? res.ffns_raw_delta : res.ffns;
+          for (let l = 0; l < L; l++) {
+            ffns[l] = fVec[l];
+            for (let h = 0; h < H; h++) heads[l][h] = hMat[l][h];
+          }
+        }
+      }
+    }
+    modeKind = "diverging";
   }
   return { heads, ffns, emb, total, count, modeKind };
 }
@@ -838,10 +937,21 @@ function renderOverview() {
       <select id="sel-role-name">${roles.map((r) => `<option value="${r}" ${r === STATE.roleName ? "selected" : ""}>role: ${r}</option>`).join("")}</select>
       <select id="sel-role-slice">${slices.map((s) => `<option value="${s}" ${s === STATE.roleSlice ? "selected" : ""}>slice: ${s}</option>`).join("")}</select>
     `;
-  } else {
+  } else if (STATE.gridMode === "subspace") {
     const subs = c.subspace_flow.subspaces;
     subControls = `
       <select id="sel-sub-name">${subs.map((s) => `<option value="${s}" ${s === STATE.subspaceName ? "selected" : ""}>subspace: ${s}</option>`).join("")}</select>
+    `;
+  } else {
+    const causalOpts = [
+      ["swap_xk", "patch: swap_xk (norm recovery)"],
+      ["swap_target", "patch: swap_target (norm recovery)"],
+      ["interior_vs_wrap", "patch: interior_vs_wrap (norm recovery)"],
+      ["corrupt_out_prev", "patch: corrupt_out_prev (delta/recovery)"],
+      ["loo_margin_drop", "ablation: LOO margin drop"],
+    ];
+    subControls = `
+      <select id="sel-causal-metric">${causalOpts.map(([k, lbl]) => `<option value="${k}" ${k === STATE.causalMetric ? "selected" : ""}>${lbl}</option>`).join("")}</select>
     `;
   }
 
@@ -891,6 +1001,7 @@ function renderOverview() {
   const writeSplit = Object.entries(c.subspace_flow.activations.head_write[sl][sh])
     .map(([k, v]) => `${k}:${Math.round(v * 100)}%`).join(" · ");
 
+  const hasCausal = Boolean(c.causal);
   document.getElementById("sec-overview").innerHTML = `
     <h2>1. Layer × Head Overview ${isDiff ? "(Diff: A − B)" : ""}</h2>
     <div class="controls">
@@ -898,6 +1009,7 @@ function renderOverview() {
         <button data-gm="dla" class="${STATE.gridMode === "dla" ? "active" : ""}">Direct Logit Attribution</button>
         <button data-gm="role" class="${STATE.gridMode === "role" ? "active" : ""}">Attention to Role</button>
         <button data-gm="subspace" class="${STATE.gridMode === "subspace" ? "active" : ""}">Subspace Write %</button>
+        ${hasCausal ? `<button data-gm="causal" class="${STATE.gridMode === "causal" ? "active" : ""}">Causal Patching</button>` : ""}
       </div>
       ${subControls}
     </div>
@@ -945,14 +1057,264 @@ function renderOverview() {
   if (selRoleSlice) selRoleSlice.addEventListener("change", (e) => { STATE.roleSlice = e.target.value; renderOverview(); });
   const selSubName = document.getElementById("sel-sub-name");
   if (selSubName) selSubName.addEventListener("change", (e) => { STATE.subspaceName = e.target.value; renderOverview(); });
+  const selCausalMetric = document.getElementById("sel-causal-metric");
+  if (selCausalMetric) selCausalMetric.addEventListener("change", (e) => { STATE.causalMetric = e.target.value; renderOverview(); });
 
   document.querySelectorAll("table.head-grid td.cell[data-l]").forEach((td) => {
     td.addEventListener("click", () => {
       STATE.selectedLayer = Number(td.dataset.l);
       STATE.selectedHead = Number(td.dataset.h);
       renderOverview();
+      renderCausal();
       renderAttention();
     });
+  });
+}
+
+function renderCausal() {
+  const el = document.getElementById("sec-causal");
+  const c = activeCircuit();
+  if (!c.causal) {
+    el.innerHTML = `<h2>2. Causal Circuit Discovery &amp; Directed DAG</h2><p class="muted">No causal analysis recorded in this circuit.json (re-run without <code>--no-causal</code>).</p>`;
+    return;
+  }
+
+  const causal = c.causal;
+  const ab = causal.ablation;
+  const mc = ab.minimal_circuit;
+  const base = ab.baseline;
+  const graph = causal.graph;
+  const selectedId = `L${STATE.selectedLayer}H${STATE.selectedHead}`;
+
+  // 1. Intervention summary table
+  const intRows = Object.entries(causal.interventions).map(([name, res]) => {
+    if (!res) return `<tr><td>${name}</td><td colspan="4" class="muted">not applicable</td></tr>`;
+    const badge = res.invariant
+      ? `<span class="badge">invariant</span>`
+      : `<span class="badge ok">causal</span>`;
+    return `<tr>
+      <td>${name}</td>
+      <td>${fmtNum(res.clean_metric, 2)}</td>
+      <td>${fmtNum(res.corrupt_metric, 2)}</td>
+      <td><strong>${fmtNum(res.effect_delta, 2)}</strong></td>
+      <td>${badge}</td>
+    </tr>`;
+  }).join("");
+
+  // 2. Inline SVG Faithfulness Curve (# kept heads vs step_acc & EM)
+  const curve = ab.faithfulness_curve || [];
+  const cw = 420, ch = 160, cpL = 42, cpR = 16, cpT = 14, cpB = 28;
+  const plotW = cw - cpL - cpR;
+  const plotH = ch - cpT - cpB;
+  const maxK = mc.total_heads || 48;
+  const cx = (k) => cpL + (k / maxK) * plotW;
+  const cy = (v) => cpT + (1 - Math.max(0, Math.min(1, v ?? 0))) * plotH;
+  const stepPts = curve.map((pt) => `${cx(pt.num_kept_heads).toFixed(1)},${cy(pt.ablated_step_accuracy).toFixed(1)}`).join(" ");
+  const emPts = curve.map((pt) => `${cx(pt.num_kept_heads).toFixed(1)},${cy(pt.ablated_exact_match).toFixed(1)}`).join(" ");
+  const gridY = [0, 0.25, 0.5, 0.75, 1.0].map((v) =>
+    `<line x1="${cpL}" y1="${cy(v)}" x2="${cw - cpR}" y2="${cy(v)}" stroke="#dfdcd3" stroke-width="1" />
+     <text x="${cpL - 6}" y="${cy(v) + 3.5}" font-size="9.5" font-family="monospace" text-anchor="end" fill="#65625a">${Math.round(v * 100)}%</text>`
+  ).join("");
+  const gridX = [0, 8, 16, 24, 32, maxK].filter((v, i, arr) => v <= maxK && arr.indexOf(v) === i).map((k) =>
+    `<text x="${cx(k)}" y="${ch - 8}" font-size="9.5" font-family="monospace" text-anchor="middle" fill="#65625a">${k}</text>`
+  ).join("");
+  const dots = curve.map((pt) => {
+    const isMin = pt.num_kept_heads === mc.num_kept_heads;
+    const tip = `${pt.num_kept_heads}/${pt.total_heads} heads kept\nstep acc: ${fmtPct(pt.ablated_step_accuracy)}\nwrap acc: ${fmtPct(pt.ablated_wrap_accuracy)}\nhalt acc: ${fmtPct(pt.ablated_halt_accuracy)}\nexact match: ${fmtPct(pt.ablated_exact_match)}`;
+    return `<circle class="curve-dot" data-tip="${htmlEscape(tip)}" cx="${cx(pt.num_kept_heads)}" cy="${cy(pt.ablated_step_accuracy)}" r="${isMin ? 5 : 3}" fill="${isMin ? "#15803d" : "#2563eb"}" stroke="#fff" stroke-width="1" />
+            <circle class="curve-dot" data-tip="${htmlEscape(tip)}" cx="${cx(pt.num_kept_heads)}" cy="${cy(pt.ablated_exact_match)}" r="${isMin ? 5 : 3}" fill="${isMin ? "#15803d" : "#7c3aed"}" stroke="#fff" stroke-width="1" />`;
+  }).join("");
+  const curveSvg = `<svg width="${cw}" height="${ch}" style="max-width:100%;height:auto">
+    ${gridY}
+    ${gridX}
+    <line x1="${cx(mc.num_kept_heads)}" y1="${cpT}" x2="${cx(mc.num_kept_heads)}" y2="${ch - cpB}" stroke="#15803d" stroke-dasharray="3,3" stroke-width="1.2" />
+    <polyline fill="none" stroke="#2563eb" stroke-width="2" points="${stepPts}" />
+    <polyline fill="none" stroke="#7c3aed" stroke-width="2" points="${emPts}" />
+    ${dots}
+    <text x="${cpL + plotW / 2}" y="${ch - 0.5}" font-size="9" font-family="monospace" text-anchor="middle" fill="#65625a">kept heads (out of ${maxK})</text>
+  </svg>`;
+
+  // 3. Layered SVG Circuit DAG
+  const nLayers = c.model.n_layers;
+  const nodes = graph.nodes || [];
+  const allEdges = graph.edges || [];
+  const filteredEdges = allEdges.filter((e) =>
+    STATE.dagChannels[e.channel] && Math.abs(e.strength) >= STATE.dagMinStrength
+  );
+
+  // Group nodes by layer; add a rightmost "logits" sink node
+  const byLayer = Array.from({ length: nLayers }, () => []);
+  for (const n of nodes) {
+    if (n.layer >= 0 && n.layer < nLayers) byLayer[n.layer].push(n);
+  }
+  const maxPerCol = Math.max(2, ...byLayer.map((arr) => arr.length));
+  const colStep = 148;
+  const nodeW = 86;
+  const nodeH = 38;
+  const rowStep = 58;
+  const padX = 30;
+  const padY = 42;
+  const dagW = padX * 2 + nLayers * colStep + nodeW + 40;
+  const dagH = Math.max(240, padY * 2 + (maxPerCol - 1) * rowStep + nodeH + 16);
+
+  const posMap = {};
+  for (let l = 0; l < nLayers; l++) {
+    const colNodes = byLayer[l];
+    const colH = (colNodes.length - 1) * rowStep;
+    const startY = (dagH - colH - nodeH) / 2;
+    colNodes.forEach((n, idx) => {
+      posMap[n.id] = {
+        x: padX + l * colStep,
+        y: startY + idx * rowStep,
+        node: n,
+      };
+    });
+  }
+  const logitsX = padX + nLayers * colStep;
+  const logitsY = (dagH - nodeH) / 2;
+  posMap["logits"] = { x: logitsX, y: logitsY, node: { id: "logits", kind: "logits" } };
+
+  let dagParts = [];
+  // Column headers
+  for (let l = 0; l < nLayers; l++) {
+    const cxCol = padX + l * colStep + nodeW / 2;
+    dagParts.push(`<line x1="${cxCol}" y1="22" x2="${cxCol}" y2="${dagH - 12}" stroke="#ece9e1" stroke-width="1" />`);
+    dagParts.push(`<text x="${cxCol}" y="16" font-size="11" font-family="monospace" font-weight="600" text-anchor="middle" fill="#65625a">Layer ${l}</text>`);
+  }
+  dagParts.push(`<text x="${logitsX + nodeW / 2}" y="16" font-size="11" font-family="monospace" font-weight="600" text-anchor="middle" fill="#7c3aed">Logits</text>`);
+
+  // Arrowhead markers per channel
+  const markers = Object.entries(CHANNEL_COLOURS).map(([ch, col]) =>
+    `<marker id="arrow-${ch}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="${col}" /></marker>`
+  ).join("");
+
+  // Draw edges
+  const maxEdge = Math.max(0.1, ...filteredEdges.map((e) => Math.abs(e.strength)));
+  const selectedInDag = Boolean(posMap[selectedId]);
+  for (const e of filteredEdges) {
+    const src = posMap[e.source];
+    const dst = posMap[e.target];
+    if (!src || !dst) continue;
+    const x1 = src.x + nodeW;
+    const y1 = src.y + nodeH / 2;
+    const x2 = dst.x - 2;
+    const y2 = dst.y + nodeH / 2;
+    const dx = Math.max(36, (x2 - x1) * 0.45);
+    const chOffset = e.channel === "Q" ? -8 : (e.channel === "V" ? 8 : 0);
+    const dPath = `M ${x1} ${y1} C ${x1 + dx} ${y1 + chOffset}, ${x2 - dx} ${y2 + chOffset}, ${x2} ${y2}`;
+    const col = CHANNEL_COLOURS[e.channel] || "#64748b";
+    const norm = Math.abs(e.strength) / maxEdge;
+    const sw = (1.2 + norm * 3.8).toFixed(2);
+    const touchesSelected = e.source === selectedId || e.target === selectedId;
+    const opacity = selectedInDag ? (touchesSelected ? 0.95 : 0.22) : (0.35 + norm * 0.6);
+    const dash = e.strength < 0 ? `stroke-dasharray="4,3"` : "";
+    const tip = `${e.source} → ${e.target} (${e.channel})\npath-patch strength: ${fmtNum(e.strength, 4)}`;
+    dagParts.push(`<path class="dag-edge" data-tip="${htmlEscape(tip)}" d="${dPath}" fill="none" stroke="${col}" stroke-width="${sw}" stroke-opacity="${opacity.toFixed(2)}" ${dash} marker-end="url(#arrow-${e.channel})" />`);
+  }
+
+  // Draw head nodes
+  for (const n of nodes) {
+    const p = posMap[n.id];
+    const fillCol = ROLE_COLOURS[n.dominant_role] || "#64748b";
+    const isSel = n.id === selectedId;
+    const strokeCol = isSel ? "#111827" : (n.in_minimal_circuit ? "#1f2937" : "#cbd5e1");
+    const strokeW = isSel ? 3 : (n.in_minimal_circuit ? 1.8 : 1);
+    const tip = `${n.id} (${n.in_minimal_circuit ? "in minimal circuit" : "active neighbour"})\ndominant role: ${n.dominant_role} (${fmtNum(n.dominant_role_weight, 2)})\npatch swap_xk: ${fmtNum(n.patch_swap_xk, 3)}\npatch swap_target: ${fmtNum(n.patch_swap_target, 3)}\npatch interior_vs_wrap: ${fmtNum(n.patch_interior_vs_wrap, 3)}\nDLA int / wrap / halt: ${fmtNum(n.dla_interior, 2)} / ${fmtNum(n.dla_wrap, 2)} / ${fmtNum(n.dla_halt, 2)}\nLOO margin drop: ${fmtNum(n.loo_margin_drop, 2)}`;
+    dagParts.push(`
+      <g class="dag-node" data-l="${n.layer}" data-h="${n.head}" data-tip="${htmlEscape(tip)}">
+        <rect x="${p.x}" y="${p.y}" width="${nodeW}" height="${nodeH}" rx="7" fill="#ffffff" stroke="${strokeCol}" stroke-width="${strokeW}" />
+        <rect x="${p.x}" y="${p.y}" width="6" height="${nodeH}" rx="2" fill="${fillCol}" />
+        <text x="${p.x + 14}" y="${p.y + 16}" font-size="11.5" font-family="monospace" font-weight="700" fill="#1c1b18">${n.id}</text>
+        <text x="${p.x + 14}" y="${p.y + 30}" font-size="9.5" font-family="monospace" fill="#65625a">${n.dominant_role}</text>
+      </g>
+    `);
+  }
+
+  // Draw logits sink node
+  dagParts.push(`
+    <g>
+      <rect x="${logitsX}" y="${logitsY}" width="${nodeW}" height="${nodeH}" rx="7" fill="#f3e8ff" stroke="#7c3aed" stroke-width="2" />
+      <text x="${logitsX + nodeW / 2}" y="${logitsY + 23}" font-size="12" font-family="monospace" font-weight="700" text-anchor="middle" fill="#5b21b6">Logits</text>
+    </g>
+  `);
+
+  const chToggles = ["Q", "K", "V", "direct"].map((ch) =>
+    `<button data-ch="${ch}" class="${STATE.dagChannels[ch] ? "active" : ""}" style="border-bottom:2.5px solid ${CHANNEL_COLOURS[ch]}">${ch}</button>`
+  ).join("");
+
+  el.innerHTML = `
+    <h2>2. Causal Circuit Discovery &amp; Directed Circuit DAG</h2>
+    <div class="causal-top">
+      <div class="causal-box">
+        <h3>Minimal Circuit Faithfulness (mean ablation)</h3>
+        <div class="badges" style="margin-bottom:8px">
+          <span class="badge ok">${mc.num_kept_heads} / ${mc.total_heads} heads kept</span>
+          <span class="badge">step ${fmtPct(mc.ablated_step_accuracy)} (base ${fmtPct(base.step_accuracy)})</span>
+          <span class="badge">EM ${fmtPct(mc.ablated_exact_match)} (base ${fmtPct(base.exact_match)})</span>
+        </div>
+        <div class="legend" style="margin-bottom:6px">
+          <span><i class="swatch" style="background:#2563eb"></i>step acc</span>
+          <span><i class="swatch" style="background:#7c3aed"></i>exact match</span>
+          <span><i class="swatch" style="background:#15803d"></i>selected minimal (${mc.num_kept_heads})</span>
+        </div>
+        ${curveSvg}
+      </div>
+      <div class="causal-box">
+        <h3>Counterfactual Interventions (${causal.num_pairs} pairs max)</h3>
+        <table class="int-table">
+          <thead><tr><th>intervention</th><th>clean</th><th>corrupt</th><th>Δ</th><th>status</th></tr></thead>
+          <tbody>${intRows}</tbody>
+        </table>
+        <div class="muted" style="margin-top:10px;font-family:var(--mono);font-size:11px">
+          Minimal heads: ${mc.kept_heads.join(", ")}
+        </div>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="btn-group" id="dag-ch-toggle">${chToggles}</div>
+      <label class="slider-wrap">
+        min |strength|:
+        <input id="dag-thresh" type="range" min="0.01" max="0.40" step="0.01" value="${STATE.dagMinStrength}" />
+        <strong>${fmtNum(STATE.dagMinStrength, 2)}</strong>
+      </label>
+      <span class="muted">Source: <strong>${graph.source_intervention}</strong> · showing ${filteredEdges.length} / ${allEdges.length} edges across ${nodes.length} active heads · click a node to highlight &amp; inspect</span>
+    </div>
+    <div class="dag-wrap">
+      <svg width="${dagW}" height="${dagH}">
+        <defs>${markers}</defs>
+        ${dagParts.join("")}
+      </svg>
+    </div>
+  `;
+
+  document.querySelectorAll("#dag-ch-toggle button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ch = btn.dataset.ch;
+      STATE.dagChannels[ch] = !STATE.dagChannels[ch];
+      renderCausal();
+    });
+  });
+  const slider = document.getElementById("dag-thresh");
+  if (slider) {
+    slider.addEventListener("input", (e) => {
+      STATE.dagMinStrength = Number(e.target.value);
+      renderCausal();
+    });
+  }
+  document.querySelectorAll("#sec-causal .dag-node").forEach((gEl) => {
+    gEl.addEventListener("click", () => {
+      STATE.selectedLayer = Number(gEl.dataset.l);
+      STATE.selectedHead = Number(gEl.dataset.h);
+      renderOverview();
+      renderCausal();
+      renderAttention();
+    });
+    gEl.addEventListener("mousemove", (evt) => showTooltip(evt, gEl.dataset.tip));
+    gEl.addEventListener("mouseleave", hideTooltip);
+  });
+  document.querySelectorAll("#sec-causal .dag-edge, #sec-causal .curve-dot").forEach((eEl) => {
+    eEl.addEventListener("mousemove", (evt) => showTooltip(evt, eEl.dataset.tip));
+    eEl.addEventListener("mouseleave", hideTooltip);
   });
 }
 
@@ -1050,7 +1412,7 @@ function renderAttention() {
   }
 
   document.getElementById("sec-attn").innerHTML = `
-    <h2>2. Token-to-Token Attention Inspector — L${sl}H${sh}</h2>
+    <h2>3. Token-to-Token Attention Inspector — L${sl}H${sh}</h2>
     <div class="controls">
       <div class="btn-group" id="ex-toggle">${exButtons}</div>
       <select id="sel-head-direct">${headOptions.join("")}</select>
@@ -1081,6 +1443,7 @@ function renderAttention() {
     STATE.selectedLayer = l;
     STATE.selectedHead = h;
     renderOverview();
+    renderCausal();
     renderAttention();
   });
   document.querySelectorAll("#step-pills button").forEach((btn) => {
@@ -1145,7 +1508,7 @@ function renderLogitLens() {
   }).join("");
 
   document.getElementById("sec-lens").innerHTML = `
-    <h2>3. Logit Lens Depth Strip — Example #${ex.problem_index} (${ex.outcome.toUpperCase()})</h2>
+    <h2>4. Logit Lens Depth Strip — Example #${ex.problem_index} (${ex.outcome.toUpperCase()})</h2>
     <div class="controls">
       <div class="btn-group" id="lens-mode-toggle">
         <button data-lm="p_target" class="${STATE.lensMode === "p_target" ? "active" : ""}">Colour by P(target)</button>
@@ -1226,7 +1589,7 @@ function renderSubspaceWiring() {
   ).join("");
 
   document.getElementById("sec-subspace").innerHTML = `
-    <h2>4. Orthogonal Subspace Wiring</h2>
+    <h2>5. Orthogonal Subspace Wiring</h2>
     <div class="controls">
       <div class="btn-group" id="wiring-mode-toggle">
         <button data-wm="activations" class="${STATE.wiringMode === "activations" ? "active" : ""}">Activation Write Energy</button>
@@ -1254,6 +1617,7 @@ function renderSubspaceWiring() {
 function renderAll() {
   renderHeader();
   renderOverview();
+  renderCausal();
   renderAttention();
   renderLogitLens();
   renderSubspaceWiring();

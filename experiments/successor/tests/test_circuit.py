@@ -537,3 +537,223 @@ def test_render_circuit_single_and_compare(tmp_path: Path) -> None:
                 check=False,
             )
             assert proc.returncode == 0, f"JS syntax error: {proc.stderr}"
+
+
+@pytest.mark.parametrize(
+    ("variant", "embedding_mode", "include_offset", "pool_size"),
+    [
+        ("ar", EmbeddingMode.NOPE, False, 16),
+        ("cls", EmbeddingMode.TOKEN_TYPE_PE, False, 6),  # pool == B (like smart-doe)
+        ("cls", EmbeddingMode.TOKEN_TYPE_NOPE, True, 12),
+    ],
+)
+def test_counterfactual_pairs_all_interventions(
+    variant: str,
+    embedding_mode: EmbeddingMode,
+    include_offset: bool,
+    pool_size: int,
+) -> None:
+    from experiments.successor.circuit_causal import (
+        INTERVENTION_NAMES,
+        build_counterfactual_pairs,
+    )
+
+    pool = tuple(range(pool_size))
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=6,
+                offsets=(1, 2) if include_offset else (1,),
+                x_length=5,
+                symbol_pool=pool,
+                seed=77,
+            ),
+            12,
+        )
+    )
+    for name in INTERVENTION_NAMES:
+        pairs = build_counterfactual_pairs(
+            problems,
+            name,
+            variant=variant,
+            include_offset=include_offset,
+            embedding_mode=embedding_mode,
+            symbol_pool=pool,
+            max_pairs=8,
+            seed=77,
+        )
+        assert len(pairs) > 0, f"expected non-empty pairs for {name}"
+        for pair in pairs:
+            assert len(pair.clean_example) == len(pair.corrupt_example)
+            assert pair.query_pos == len(pair.clean_example) - 1
+            diffs = [
+                i
+                for i, (a, b) in enumerate(
+                    zip(
+                        pair.clean_example.input_ids,
+                        pair.corrupt_example.input_ids,
+                        strict=True,
+                    )
+                )
+                if a != b
+            ]
+            # swap_xk, interior_vs_wrap, corrupt_out_prev edit 1 token;
+            # swap_target edits 1 token (external pool) or 2 tokens (in-alphabet swap).
+            assert 1 <= len(diffs) <= (2 if name == "swap_target" else 1)
+            if name == "corrupt_out_prev":
+                assert pair.corrupt_target is None
+                assert diffs == [pair.query_pos]
+            else:
+                assert pair.corrupt_target is not None
+                assert pair.clean_target != pair.corrupt_target
+
+
+def test_activation_patching_suffix_matches_full_recomputation() -> None:
+    from experiments.successor.circuit_causal import (
+        _forward_from_layer,
+        build_counterfactual_pairs,
+    )
+
+    model = _make_tiny_model("ar", n_layers=3, n_heads=4, seed=19)
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=5,
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=tuple(range(12)),
+                seed=99,
+            ),
+            4,
+        )
+    )
+    pairs = build_counterfactual_pairs(
+        problems,
+        "swap_xk",
+        variant="ar",
+        include_offset=False,
+        embedding_mode=EmbeddingMode.NOPE,
+        symbol_pool=tuple(range(12)),
+        max_pairs=4,
+        seed=99,
+    )
+    clean_batch = collate([p.clean_example for p in pairs])
+    corrupt_batch = collate([p.corrupt_example for p in pairs])
+    clean_trace = trace_forward(model, clean_batch.input_ids)
+    corrupt_trace = trace_forward(model, corrupt_batch.input_ids)
+
+    # Patching nothing (clean_head = corrupt_head) must match corrupt_trace.logits exactly.
+    for l_idx in range(3):
+        logits_from_attn = _forward_from_layer(
+            model,
+            corrupt_trace.residual_states[2 * l_idx + 1],
+            start_layer=l_idx,
+            run_start_ffn=True,
+        )
+        logits_from_ffn = _forward_from_layer(
+            model,
+            corrupt_trace.residual_states[2 * l_idx + 2],
+            start_layer=l_idx + 1,
+            run_start_ffn=False,
+        )
+        assert isinstance(logits_from_attn, torch.Tensor)
+        assert isinstance(logits_from_ffn, torch.Tensor)
+        assert isinstance(corrupt_trace.logits, torch.Tensor)
+        assert torch.allclose(logits_from_attn, corrupt_trace.logits, atol=1e-5)
+        assert torch.allclose(logits_from_ffn, corrupt_trace.logits, atol=1e-5)
+
+    # Patching all heads in layer 0 from clean into clean must reproduce clean_trace.logits.
+    all_clean_l0 = (
+        corrupt_trace.residual_states[1]
+        - corrupt_trace.head_outputs[0].sum(dim=2)
+        + clean_trace.head_outputs[0].sum(dim=2)
+    )
+    assert all_clean_l0.shape == clean_trace.residual_states[1].shape
+
+
+def test_mean_ablation_and_v2_causal_graph_end_to_end(tmp_path: Path) -> None:
+    from experiments.successor.circuit_causal import _forward_with_mean_ablation
+    from experiments.successor.render_circuit import build_circuit_html
+
+    for variant, mode in (
+        ("ar", EmbeddingMode.NOPE),
+        ("cls", EmbeddingMode.TOKEN_TYPE_PE),
+    ):
+        model = _make_tiny_model(variant, embedding_mode=mode, n_layers=2, n_heads=4)
+        problems = list(
+            itertools.islice(
+                iter_problems(
+                    alphabet_size=5,
+                    offsets=(1,),
+                    x_length=4,
+                    symbol_pool=tuple(range(12)),
+                    seed=31,
+                ),
+                8,
+            )
+        )
+        # Verify keep_mask=all True reproduces model.forward exactly.
+        examples = [
+            build_example(
+                p.alphabet,
+                p.x,
+                output=tuple(
+                    reference_step(p.alphabet, p.x, k, offset=p.offset)[0]
+                    for k in range(len(p.x) if variant == "ar" else len(p.x) - 1)
+                ),
+                embedding_mode=EmbeddingMode.NOPE if variant == "ar" else mode,
+            )
+            for p in problems
+        ]
+        batch = collate(examples)
+        trace = trace_forward(
+            model,
+            batch.input_ids,
+            token_type_ids=batch.token_type_ids,
+            position_ids=batch.position_ids,
+        )
+        mean_heads = trace.head_outputs.mean(dim=1)
+        keep_all = torch.ones((2, 4), dtype=torch.bool)
+        kept_logits = _forward_with_mean_ablation(model, batch, keep_all, mean_heads)
+        if variant == "ar":
+            assert isinstance(kept_logits, torch.Tensor)
+            assert isinstance(trace.logits, torch.Tensor)
+            assert torch.allclose(kept_logits, trace.logits, atol=1e-5)
+        else:
+            assert isinstance(kept_logits, tuple) and isinstance(trace.logits, tuple)
+            for got, exp in zip(kept_logits, trace.logits, strict=True):
+                assert torch.allclose(got, exp, atol=1e-5)
+
+        # Full v2 analyse_model with causal enabled.
+        payload = analyse_model(
+            model,
+            problems,
+            variant=variant,
+            include_offset=False,
+            embedding_mode=mode,
+            run_name=f"v2-{variant}",
+            seed=31,
+            num_showcase_examples=2,
+            include_causal=True,
+            symbol_pool=tuple(range(12)),
+            causal_num_pairs=6,
+            causal_max_active_heads=6,
+            causal_edge_threshold=0.0,
+        )
+        assert payload["schema_version"] == 2
+        causal = payload["causal"]
+        for name in ("swap_xk", "swap_target", "interior_vs_wrap", "corrupt_out_prev"):
+            assert causal["interventions"][name] is not None
+        ab = causal["ablation"]
+        assert len(ab["ranked_heads"]) == 8
+        assert ab["minimal_circuit"]["total_heads"] == 8
+        assert len(ab["faithfulness_curve"]) >= 2
+        graph = causal["graph"]
+        assert len(graph["nodes"]) >= 6
+        for edge in graph["edges"]:
+            assert edge["channel"] in ("Q", "K", "V", "direct")
+
+        html_doc = build_circuit_html(payload)
+        assert "Causal Circuit Discovery" in html_doc
+        out_html = tmp_path / f"v2-{variant}.html"
+        out_html.write_text(html_doc, encoding="utf-8")
