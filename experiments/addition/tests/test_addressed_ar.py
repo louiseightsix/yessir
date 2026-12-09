@@ -2216,7 +2216,7 @@ def test_addressed_ar_multi_width_offsets_eval_and_run_smoke(tmp_path: Path):
     )
     assert scored.address_accuracy == pytest.approx(2 / 3)
 
-    # 5. End-to-end `run_addition_addressed_ar` + dataset CLI smoke test with all 3 new flags combined.
+    # 5. End-to-end `run_addition_addressed_ar` + dataset CLI smoke test with all 4 new flags combined.
     smoke_out = tmp_path / "addressed_ar_offsets_smoke"
     summary = run_addition_addressed_ar(
         AdditionAddressedArConfig(
@@ -2228,6 +2228,7 @@ def test_addressed_ar_multi_width_offsets_eval_and_run_smoke(tmp_path: Path):
             use_value_token=True,
             permute_operands=True,
             max_address_width=3,
+            use_ssmax=True,
             n_layers=1,
             n_heads=4,
             d_ff=32,

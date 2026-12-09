@@ -237,6 +237,7 @@ def test_transformer_device_property_tracks_module_device():
     assert model.device.type == "meta"
 
 
+@pytest.mark.parametrize("use_ssmax", [False, True])
 @pytest.mark.parametrize(
     ("use_token_type", "d_position"),
     [
@@ -249,6 +250,7 @@ def test_transformer_device_property_tracks_module_device():
 def test_transformer_left_padded_kv_cache_rollout_matches_single_example_uncached(
     use_token_type: bool,
     d_position: int,
+    use_ssmax: bool,
 ):
     torch.manual_seed(11)
     model = Transformer(
@@ -259,6 +261,7 @@ def test_transformer_left_padded_kv_cache_rollout_matches_single_example_uncache
         use_token_type=use_token_type,
         d_position=d_position,
         d_scratch=16,
+        use_ssmax=use_ssmax,
     )
     model.eval()
 

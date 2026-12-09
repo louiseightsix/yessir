@@ -119,6 +119,7 @@ class AdditionConfig(ExperimentConfig):
     n_heads: int = field(default=8, metadata={"domain": "int >= 1 (divides d_model)"})
     d_ff: int = field(default=1376, metadata={"domain": "int >= 1", "step": 32})
     d_scratch: int = field(default=256, metadata={"domain": "int >= 0", "step": 16})
+    use_ssmax: bool = False
 
     # Training & logging
     max_steps: int = field(

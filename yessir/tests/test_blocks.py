@@ -391,3 +391,52 @@ def test_kv_cache_truncate_and_select_rows_match_uncached_transformer():
         uninit.truncate(0)
     with pytest.raises(RuntimeError, match="uncommitted"):
         uninit.select_rows([0])
+
+
+def test_ssmax_exact_formula_gradient_and_no_weight_decay():
+    import math
+
+    from yessir.training import build_optimizer
+
+    torch.manual_seed(0)
+    attn = MultiHeadSelfAttention(d_model=16, n_heads=4, use_ssmax=True)
+    assert attn.ssmax_scale is not None
+    assert attn.ssmax_scale.shape == (4,)
+    assert torch.equal(attn.ssmax_scale.data, torch.ones(4))
+
+    # `ssmax_scale` is 1D, so `build_optimizer` places it in the zero-weight-decay group.
+    opt = build_optimizer(attn, lr=1e-3, weight_decay=0.1)
+    no_decay = next(g for g in opt.param_groups if g["weight_decay"] == 0.0)["params"]
+    assert any(p is attn.ssmax_scale for p in no_decay)
+
+    with torch.no_grad():
+        attn.ssmax_scale.copy_(torch.tensor([0.5, 1.0, 1.5, 2.0]))
+
+    x = torch.randn(2, 5, 16)
+    out = attn(x)
+    assert not torch.isnan(out).any()
+
+    # Compare against explicit manual `s * log(n_visible)` causal softmax attention.
+    q = attn.q_proj(x).view(2, 5, 4, 4).transpose(1, 2)
+    k = attn.k_proj(x).view(2, 5, 4, 4).transpose(1, 2)
+    v = attn.v_proj(x).view(2, 5, 4, 4).transpose(1, 2)
+    scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(4)
+    log_n = torch.log(torch.arange(1, 6, dtype=torch.float32)).view(1, 1, 5, 1)
+    s = attn.ssmax_scale.view(1, 4, 1, 1)
+    scores = scores * (s * log_n)
+    causal_mask = torch.tril(torch.ones(5, 5, dtype=torch.bool))
+    scores = scores.masked_fill(~causal_mask, float("-inf"))
+    weights = torch.softmax(scores, dim=-1)
+    manual = attn.out_proj(
+        torch.matmul(weights, v).transpose(1, 2).contiguous().view(2, 5, 16)
+    )
+    assert torch.allclose(out, manual, atol=1e-5)
+
+    # Gradients flow into `ssmax_scale`.
+    out.pow(2).sum().backward()
+    assert attn.ssmax_scale.grad is not None
+    assert attn.ssmax_scale.grad.abs().sum().item() > 0.0
+
+    # Non-boolean `attn_mask` is rejected explicitly under SSMax.
+    with pytest.raises(ValueError, match="boolean attn_mask"):
+        attn(x, attn_mask=torch.zeros(2, 1, 5, 5))

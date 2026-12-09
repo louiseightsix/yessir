@@ -57,6 +57,7 @@ class Transformer(nn.Module):
         use_token_type: bool = True,
         d_position: int = 32,
         d_scratch: int = 208,
+        use_ssmax: bool = False,
     ) -> None:
         super().__init__()
         head_type = HeadType(head_type)
@@ -82,6 +83,7 @@ class Transformer(nn.Module):
                     d_model=self.d_model,
                     n_heads=n_heads,
                     d_ff=d_ff,
+                    use_ssmax=use_ssmax,
                 )
                 for _ in range(n_layers)
             ]
@@ -116,6 +118,8 @@ class Transformer(nn.Module):
             assert isinstance(layer, TransformerBlock)
             layer.attn.out_proj.weight.mul_(residual_scale)
             layer.ffn.down_proj.weight.mul_(residual_scale)
+            if layer.attn.ssmax_scale is not None:
+                nn.init.ones_(layer.attn.ssmax_scale)
 
     def init_kv_cache(self, max_seq_len: int) -> KVCache:
         """Create an empty `KVCache` sized for `len(self.layers)` blocks up to `max_seq_len` tokens."""

@@ -344,7 +344,7 @@ class MultiHeadSelfAttention(nn.Module):
     or incremental `KVCache`, callers pass `attn_mask` / `kv_cache` instead.
     """
 
-    def __init__(self, d_model: int, n_heads: int) -> None:
+    def __init__(self, d_model: int, n_heads: int, *, use_ssmax: bool = False) -> None:
         super().__init__()
         if d_model <= 0:
             raise ValueError(f"d_model must be > 0, got {d_model}")
@@ -362,6 +362,13 @@ class MultiHeadSelfAttention(nn.Module):
         self.k_proj = nn.Linear(d_model, d_model, bias=False)
         self.v_proj = nn.Linear(d_model, d_model, bias=False)
         self.out_proj = nn.Linear(d_model, d_model, bias=False)
+        self.ssmax_scale: nn.Parameter | None
+        if use_ssmax:
+            # 1D parameter so `build_optimizer` excludes it from weight decay
+            # alongside `RMSNorm.weight`.
+            self.ssmax_scale = nn.Parameter(torch.ones(n_heads))
+        else:
+            self.register_parameter("ssmax_scale", None)
 
     def forward(
         self,
@@ -382,6 +389,26 @@ class MultiHeadSelfAttention(nn.Module):
         if kv_cache is not None:
             k, v = kv_cache.update(layer_idx, k, v)
 
+        if self.ssmax_scale is not None:
+            if attn_mask is not None:
+                if attn_mask.dtype != torch.bool:
+                    raise ValueError(
+                        f"use_ssmax requires a boolean attn_mask, got dtype={attn_mask.dtype}"
+                    )
+                n_visible = attn_mask.sum(dim=-1, keepdim=True)
+            else:
+                start = kv_cache.start_pos if kv_cache is not None else 0
+                n_visible = torch.arange(
+                    start + 1,
+                    start + seq_len + 1,
+                    device=q.device,
+                    dtype=torch.float32,
+                ).view(1, 1, seq_len, 1)
+            scale = self.ssmax_scale.float().view(1, self._n_heads, 1, 1) * torch.log(
+                n_visible.to(torch.float32)
+            )
+            q = q * scale.to(dtype=q.dtype)
+
         use_causal = attn_mask is None and (kv_cache is None or kv_cache.start_pos == 0)
         attn_out = F.scaled_dot_product_attention(
             q, k, v, attn_mask=attn_mask, is_causal=use_causal
@@ -399,10 +426,12 @@ class TransformerBlock(nn.Module):
     unrescaled identity path from `SubspaceEmbedding` through to the output head.
     """
 
-    def __init__(self, d_model: int, n_heads: int, d_ff: int) -> None:
+    def __init__(
+        self, d_model: int, n_heads: int, d_ff: int, *, use_ssmax: bool = False
+    ) -> None:
         super().__init__()
         self.attn_norm = RMSNorm(d_model)
-        self.attn = MultiHeadSelfAttention(d_model, n_heads)
+        self.attn = MultiHeadSelfAttention(d_model, n_heads, use_ssmax=use_ssmax)
         self.ffn_norm = RMSNorm(d_model)
         self.ffn = SwiGLUFeedForward(d_model, d_ff)
 
