@@ -1,0 +1,555 @@
+/* Circuit Explorer styles matching yessir-web design tokens (tokens.css). */
+
+.circuit-explorer {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.circuit-panel {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.circuit-summary-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.circuit-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.circuit-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font: 500 var(--fs-small) var(--font-mono);
+  background: var(--c-field);
+  border: 1px solid var(--c-border-strong);
+  color: var(--c-ink-2);
+}
+
+.circuit-badge.is-ok {
+  background: var(--c-concluded-bg);
+  border-color: var(--c-conclusion-border);
+  color: var(--c-concluded-fg);
+}
+
+.circuit-badge.is-warn {
+  background: var(--c-draft-bg);
+  border-color: var(--c-dup-border);
+  color: var(--c-draft-fg);
+}
+
+.circuit-badge.is-fail {
+  background: var(--c-flawed-badge-bg);
+  border-color: var(--c-flawed-banner-border);
+  color: var(--c-flawed-badge-fg);
+}
+
+.circuit-compare-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.circuit-compare-bar label {
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+}
+
+.circuit-compare-bar select {
+  font: 500 var(--fs-small) var(--font-mono);
+  min-height: 32px;
+}
+
+.subspace-bar-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.subspace-bar {
+  display: flex;
+  height: 20px;
+  min-width: 240px;
+  flex: 1 1 320px;
+  max-width: 560px;
+  border-radius: var(--r-chip);
+  overflow: hidden;
+  border: 1px solid var(--c-border-strong);
+}
+
+.subspace-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font: 500 var(--fs-tiny) var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  padding: 0 6px;
+}
+
+.circuit-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.circuit-controls select {
+  font: 500 var(--fs-small) var(--font-mono);
+  min-height: 32px;
+}
+
+.circuit-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.circuit-notice {
+  padding: 12px 14px;
+  border-radius: var(--r-chip);
+  border: 1px solid var(--c-dup-border);
+  background: var(--c-draft-bg);
+  color: var(--c-draft-fg);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+/* ---- Head Grid & Profile ------------------------------------------------ */
+
+.head-grid-layout {
+  display: grid;
+  grid-template-columns: minmax(460px, 1.35fr) minmax(300px, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+@media (max-width: 1020px) {
+  .head-grid-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.head-grid-scroll {
+  overflow-x: auto;
+}
+
+table.head-grid {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 3px;
+  font: 500 var(--fs-small) var(--font-mono);
+}
+
+table.head-grid th {
+  font-weight: 600;
+  color: var(--c-muted);
+  padding: 4px 2px;
+  text-align: center;
+}
+
+table.head-grid td.head-cell {
+  height: 44px;
+  min-width: 48px;
+  text-align: center;
+  border-radius: var(--r-chip);
+  cursor: pointer;
+  border: 1px solid rgba(24, 24, 27, 0.08);
+  padding: 2px;
+  transition: transform 0.08s ease, box-shadow 0.08s ease;
+}
+
+table.head-grid td.head-cell:hover {
+  transform: scale(1.04);
+  box-shadow: 0 2px 8px rgba(24, 24, 27, 0.14);
+}
+
+table.head-grid td.head-cell.is-selected {
+  outline: 2.5px solid var(--c-ink);
+  outline-offset: 1px;
+}
+
+table.head-grid td.head-cell.is-ffn {
+  cursor: default;
+  border-left: 2px solid var(--c-border-strong);
+}
+
+.head-cell-val {
+  display: block;
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.head-cell-tag {
+  display: block;
+  font-size: 9.5px;
+  opacity: 0.85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.head-grid-footer {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font: 400 var(--fs-small) var(--font-mono);
+  color: var(--c-muted);
+}
+
+.head-grid-footer strong {
+  color: var(--c-ink);
+}
+
+.head-profile {
+  background: var(--c-field);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.head-profile-kv {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
+  font: 500 var(--fs-small) var(--font-mono);
+}
+
+.head-profile-kv > div {
+  background: var(--c-panel);
+  border: 1px solid var(--c-border);
+  border-radius: var(--r-control);
+  padding: 5px 8px;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.role-bar-row {
+  display: grid;
+  grid-template-columns: 94px 1fr 48px;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+  font: 400 11.5px var(--font-mono);
+}
+
+.role-bar-track {
+  height: 10px;
+  background: var(--c-divider);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.role-bar-fill {
+  height: 100%;
+  background: var(--c-accent);
+  border-radius: 3px;
+}
+
+/* ---- Causal DAG & Faithfulness ------------------------------------------ */
+
+.causal-top {
+  display: grid;
+  grid-template-columns: minmax(320px, 1fr) minmax(320px, 1.1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .causal-top {
+    grid-template-columns: 1fr;
+  }
+}
+
+.causal-box {
+  background: var(--c-field);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+table.int-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: 400 var(--fs-small) var(--font-mono);
+}
+
+table.int-table th,
+table.int-table td {
+  padding: 5px 6px;
+  text-align: right;
+  border-bottom: 1px solid var(--c-divider);
+}
+
+table.int-table th:first-child,
+table.int-table td:first-child {
+  text-align: left;
+}
+
+.dag-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  background: var(--c-field);
+  padding: 8px;
+}
+
+.dag-node {
+  cursor: pointer;
+}
+
+.dag-node:hover rect {
+  stroke-width: 2.5;
+}
+
+.dag-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 var(--fs-small) var(--font-mono);
+  color: var(--c-muted);
+}
+
+/* ---- Attention Ribbon & Matrix ------------------------------------------ */
+
+.step-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.step-pill {
+  padding: 4px 9px;
+  border-radius: var(--r-control);
+  border: 1px solid var(--c-border-strong);
+  background: var(--c-field);
+  color: var(--c-ink-2);
+  font: 500 var(--fs-small) var(--font-mono);
+  cursor: pointer;
+}
+
+.step-pill.is-active {
+  background: var(--c-ink);
+  color: #fff;
+  border-color: var(--c-ink);
+}
+
+.step-pill.is-wrap {
+  border-bottom: 2.5px solid #d97706;
+}
+
+.step-pill.is-err {
+  border-color: var(--c-flawed);
+  background: var(--c-flawed-badge-bg);
+  color: var(--c-flawed-badge-fg);
+}
+
+.step-pill.is-err.is-active {
+  background: var(--c-flawed);
+  color: #fff;
+}
+
+.ribbon-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.ribbon {
+  display: inline-flex;
+  gap: 3px;
+  align-items: flex-end;
+  padding: 2px;
+}
+
+.tok-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 40px;
+  padding: 4px 4px 3px;
+  border-radius: var(--r-control);
+  border: 1.5px solid var(--c-border);
+  background: var(--c-panel);
+  font: 500 11px var(--font-mono);
+}
+
+.tok-chip-pos {
+  font-size: 9px;
+  color: var(--c-muted);
+}
+
+.tok-chip-lbl {
+  font-weight: 600;
+  font-size: 11.5px;
+}
+
+.tok-attn-bar {
+  width: 100%;
+  height: 4px;
+  background: var(--c-divider);
+  border-radius: 2px;
+  margin-top: 3px;
+  overflow: hidden;
+}
+
+.tok-attn-fill {
+  height: 100%;
+  background: var(--c-accent);
+}
+
+.tok-attn-num {
+  font-size: 9px;
+  color: var(--c-muted);
+  margin-top: 1px;
+}
+
+.tok-chip.hl-query {
+  background: #ede9fe;
+  border-color: #6250d6;
+}
+
+.tok-chip.hl-x {
+  background: #dcfce7;
+  border-color: #059669;
+}
+
+.tok-chip.hl-match {
+  background: #e0f2fe;
+  border-color: #2a78d6;
+}
+
+.tok-chip.hl-target {
+  background: #fef3c7;
+  border-color: #d97706;
+}
+
+.attn-matrix-scroll {
+  overflow-x: auto;
+}
+
+/* ---- Logit Lens --------------------------------------------------------- */
+
+table.lens-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  font: 500 11.5px var(--font-mono);
+}
+
+table.lens-table th {
+  padding: 5px 6px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--c-muted);
+  background: var(--c-field);
+  border-radius: var(--r-chip);
+}
+
+table.lens-table td.stage-lbl {
+  text-align: right;
+  padding: 3px 8px 3px 4px;
+  color: var(--c-muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+table.lens-table td.lens-cell {
+  text-align: center;
+  padding: 4px 5px;
+  border-radius: var(--r-chip);
+  border: 1px solid rgba(24, 24, 27, 0.06);
+  cursor: default;
+}
+
+/* ---- Subspace Flow ------------------------------------------------------ */
+
+.subspace-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 12px;
+}
+
+.subspace-layer-card {
+  background: var(--c-field);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.stacked-row {
+  display: grid;
+  grid-template-columns: 44px 1fr 56px;
+  align-items: center;
+  gap: 8px;
+  margin: 3px 0;
+  font: 500 11px var(--font-mono);
+}
+
+.stacked-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--c-divider);
+}
+
+/* ---- Legend & Tooltip --------------------------------------------------- */
+
+.circuit-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  font-size: var(--fs-small);
+  color: var(--c-muted);
+  align-items: center;
+}
+
+.circuit-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+
+.circuit-tooltip {
+  position: fixed;
+  pointer-events: none;
+  background: rgba(24, 24, 27, 0.96);
+  color: #f9fafb;
+  padding: 8px 10px;
+  border-radius: 7px;
+  font: 400 11.5px/1.4 var(--font-mono);
+  z-index: 999;
+  max-width: 340px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+  white-space: pre-line;
+}
