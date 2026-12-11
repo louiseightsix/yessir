@@ -85,6 +85,26 @@
       "run_name": "2026-11-18-add1fb0-stunning-platypus",
       "label": "addressed_ar (include_alphabet=false, L=12..20)",
       "note": "Zero-preamble addressed_ar collapses on L = 21..40 (0.0% EM, 3.5% step acc, 5.6% address acc)."
+    },
+    {
+      "run_name": "2026-12-09-14b59b1-light-mouse",
+      "label": "ar (nope, use_ssmax)",
+      "note": "SSMax alone on plain NoPE ar does not unlock length extrapolation (1.0% final / 2.5% peak EM, 20.8% step acc on L = 21..40; 100.0% ID EM)."
+    },
+    {
+      "run_name": "2026-12-09-14b59b1-suitable-chigger",
+      "label": "addressed_ar ([VAL], W=6, ssmax, ordered)",
+      "note": "Without operand permutation, extrap_len stays at 4.0% final / 9.0% peak EM (26.5% step acc) despite 100.0% EM on unseen address width W = 7 (extrap_addr_width) and 36.0% EM on ood_base12."
+    },
+    {
+      "run_name": "2026-12-09-14b59b1-dashing-frog",
+      "label": "addressed_ar ([VAL], permute, W=6, no ssmax)",
+      "note": "Data/representation fixes without SSMax reach 10.5% final / 26.0% peak EM on extrap_len (31.8% step acc, 37.1% address acc) and 94.0% final / 96.0% peak EM on extrap_addr_width (W = 7)."
+    },
+    {
+      "run_name": "2026-12-09-14b59b1-dear-swift",
+      "label": "addressed_ar ([VAL], permute, W=6, ssmax)",
+      "note": "Full stack breaks open length extrapolation: 30.0% final / 43.0% peak (@ 70k) EM on extrap_len (60.2% step acc, 75.0% oracle step acc, 66.7% address acc, 41.0% halt acc; B2=20.8%, B4=37.8%, B8=20.3%, B10=46.5%) and 91.5% final / 95.0% peak EM on extrap_addr_width (W = 7)."
     }
   ],
   "conclusion": null
