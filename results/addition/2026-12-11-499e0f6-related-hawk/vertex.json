@@ -1,0 +1,19 @@
+{
+  "job_name": "projects/295887947850/locations/asia-southeast1/customJobs/1416810617464946688",
+  "job_id": "1416810617464946688",
+  "display_name": "addition-2026-12-11-499e0f6-related-hawk",
+  "project": "north-shore-software-ca",
+  "region": "asia-southeast1",
+  "experiment": "addition",
+  "variant": "addressed_ar",
+  "run_name": "2026-12-11-499e0f6-related-hawk",
+  "git_commit_sha": "499e0f6512b3de430bb7d45000dde873ecae96ce",
+  "repo_url": "https://github.com/louiseightsix/yessir.git",
+  "image_uri": "us-docker.pkg.dev/north-shore-software-ca/yessir-us/runner:latest",
+  "gcs_run_uri": "gs://yessir-results-asia/results/addition/2026-12-11-499e0f6-related-hawk",
+  "machine_type": "a2-highgpu-1g",
+  "accelerator_type": "NVIDIA_TESLA_A100",
+  "accelerator_count": 1,
+  "submitted_at": "2026-12-11T21:24:45.136836Z",
+  "scheduling": "standard"
+}
