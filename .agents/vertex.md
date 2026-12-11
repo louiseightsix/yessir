@@ -2,7 +2,9 @@
 
 ## Finding a region with a free GPU
 
-Quota (`./yessir.sh vertex quota`) only says how many GPUs a region may give us, not whether any are free right now. To find out, run `./yessir.sh vertex probe`: it submits a tiny job (same machine and GPU as a real job, running only `nvidia-smi -L`) to every region with quota, reports each region as `available`, `no GPU`, or `error`, and cancels any probe still waiting after `--wait` minutes (default 20). It writes nothing to the repo. Pass region names to probe only those.
+Quota (`./yessir.sh vertex quota`) only says how many GPUs a region may give us, not whether any are free right now. To find out, run `./yessir.sh vertex probe`: it submits a tiny job (same machine and GPU as a real job, running only `nvidia-smi -L`) to every region with enough quota, reports each region as `available`, `no GPU`, or `error`, and cancels any probe still waiting after `--wait` minutes (default 20). It writes nothing to the repo. Pass region names to probe only those.
+
+Both `probe` and `submit` accept `--gpu <name>` (e.g. `l4`, `t4`, `v100`, `p100`, `p4`, `a100`, `a100_80gb`, `h100_80gb`) to switch both `accelerator_type` and its default compatible `machine_type` in one flag, plus optional `--machine-type`, `--accelerator-type`, and `--accelerator-count` overrides. Without `--gpu`, they use `vertex.toml`.
 
 ## Results buckets
 

@@ -30,6 +30,55 @@ _PLACEHOLDERS = frozenset(
 _SCHEDULING_CHOICES = ("standard", "flex_start")
 
 
+@dataclass(frozen=True)
+class GpuPreset:
+    """Default Vertex AI accelerator, machine type, and quota key for a GPU shorthand."""
+
+    name: str
+    accelerator_type: str
+    machine_type: str
+    quota_key: str
+
+
+# Shorthand names match the GPU labels printed by `vertex quota` (case-insensitively,
+# with hyphens accepted in place of underscores). Each entry pairs a Vertex AI
+# acceleratorType with a compatible 1-GPU machineType.
+GPU_PRESETS: dict[str, GpuPreset] = {
+    preset.name: preset
+    for preset in (
+        GpuPreset("l4", "NVIDIA_L4", "g2-standard-4", "L4"),
+        GpuPreset("t4", "NVIDIA_TESLA_T4", "n1-standard-4", "T4"),
+        GpuPreset("v100", "NVIDIA_TESLA_V100", "n1-standard-4", "V100"),
+        GpuPreset("p100", "NVIDIA_TESLA_P100", "n1-standard-4", "P100"),
+        GpuPreset("p4", "NVIDIA_TESLA_P4", "n1-standard-4", "P4"),
+        GpuPreset("a100", "NVIDIA_TESLA_A100", "a2-highgpu-1g", "A100"),
+        GpuPreset("a100_80gb", "NVIDIA_A100_80GB", "a2-ultragpu-1g", "A100_80GB"),
+        GpuPreset("h100_80gb", "NVIDIA_H100_80GB", "a3-highgpu-1g", "H100_80GB"),
+    )
+}
+
+
+def resolve_gpu_preset(raw: str) -> GpuPreset:
+    """Look up a `GpuPreset` by shorthand name (case-insensitive, `-` or `_`)."""
+    if not isinstance(raw, str):
+        raise TypeError(f"gpu must be a str, got {raw!r}")
+    key = raw.strip().lower().replace("-", "_")
+    preset = GPU_PRESETS.get(key)
+    if preset is None:
+        choices = ", ".join(GPU_PRESETS)
+        raise ValueError(f"Unknown GPU preset {raw!r}; expected one of: {choices}")
+    return preset
+
+
+def quota_gpu_key(accelerator_type: str) -> str:
+    """Map a Vertex AI `acceleratorType` (e.g. `NVIDIA_TESLA_T4`) to its `gpu_quota_by_region` key (`T4`)."""
+    upper = accelerator_type.strip().upper()
+    for preset in GPU_PRESETS.values():
+        if preset.accelerator_type == upper:
+            return preset.quota_key
+    return upper.removeprefix("NVIDIA_TESLA_").removeprefix("NVIDIA_")
+
+
 def _normalise_scheduling(raw: str) -> str:
     """Validate and normalise a scheduling strategy string to `'standard'` or `'flex_start'`."""
     if not isinstance(raw, str):
@@ -94,6 +143,47 @@ def load_vertex_settings(path: Path | None = None) -> VertexSettings:
         missing_list = ", ".join(sorted(missing))
         raise ValueError(f"Missing required keys in {settings_path}: {missing_list}")
     return VertexSettings(**raw)
+
+
+def apply_hardware_overrides(
+    settings: VertexSettings,
+    *,
+    gpu: str | None = None,
+    machine_type: str | None = None,
+    accelerator_type: str | None = None,
+    accelerator_count: int | None = None,
+) -> VertexSettings:
+    """Return `settings` with optional `--gpu` preset and explicit hardware overrides applied."""
+    if gpu is not None and accelerator_type is not None:
+        raise ValueError("Cannot specify both --gpu and --accelerator-type")
+
+    resolved_machine = settings.machine_type
+    resolved_accel = settings.accelerator_type
+    resolved_count = settings.accelerator_count
+
+    if gpu is not None:
+        preset = resolve_gpu_preset(gpu)
+        resolved_machine = preset.machine_type
+        resolved_accel = preset.accelerator_type
+        if resolved_count == 0:
+            resolved_count = 1
+
+    if machine_type is not None:
+        resolved_machine = machine_type
+    if accelerator_type is not None:
+        resolved_accel = accelerator_type
+    if accelerator_count is not None:
+        resolved_count = accelerator_count
+
+    if gpu is not None and resolved_count < 1:
+        raise ValueError("--gpu requires --accelerator-count >= 1")
+
+    return dataclasses.replace(
+        settings,
+        machine_type=resolved_machine,
+        accelerator_type=resolved_accel,
+        accelerator_count=resolved_count,
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -418,6 +508,7 @@ def cmd_submit(
     wrapper = argparse.ArgumentParser(add_help=False)
     wrapper.add_argument("--region", default=None)
     wrapper.add_argument("--bucket", default=None)
+    wrapper.add_argument("--gpu", default=None)
     wrapper.add_argument("--machine-type", default=None)
     wrapper.add_argument("--accelerator-type", default=None)
     wrapper.add_argument("--accelerator-count", type=int, default=None)
@@ -440,26 +531,21 @@ def cmd_submit(
     vertex_args, exp_argv = wrapper.parse_known_args(argv)
     _check_no_disallowed_submit_flags(exp_argv)
 
-    effective_settings = dataclasses.replace(
-        settings,
-        region=vertex_args.region or settings.region,
-        bucket=vertex_args.bucket or settings.bucket,
-        machine_type=vertex_args.machine_type or settings.machine_type,
-        accelerator_type=(
-            vertex_args.accelerator_type
-            if vertex_args.accelerator_type is not None
-            else settings.accelerator_type
+    effective_settings = apply_hardware_overrides(
+        dataclasses.replace(
+            settings,
+            region=vertex_args.region or settings.region,
+            bucket=vertex_args.bucket or settings.bucket,
+            scheduling=(
+                vertex_args.scheduling
+                if vertex_args.scheduling is not None
+                else settings.scheduling
+            ),
         ),
-        accelerator_count=(
-            vertex_args.accelerator_count
-            if vertex_args.accelerator_count is not None
-            else settings.accelerator_count
-        ),
-        scheduling=(
-            vertex_args.scheduling
-            if vertex_args.scheduling is not None
-            else settings.scheduling
-        ),
+        gpu=vertex_args.gpu,
+        machine_type=vertex_args.machine_type,
+        accelerator_type=vertex_args.accelerator_type,
+        accelerator_count=vertex_args.accelerator_count,
     )
 
     info = git_info if git_info is not None else get_git_info(repo_dir)
@@ -581,10 +667,17 @@ def cmd_submit(
         scheduling=effective_settings.scheduling,
     )
     write_vertex_json(out_dir, record)
+    hardware = effective_settings.machine_type
+    if effective_settings.accelerator_count > 0 and effective_settings.accelerator_type:
+        hardware += (
+            f" + {effective_settings.accelerator_count}x "
+            f"{effective_settings.accelerator_type}"
+        )
     print(
         f"Submitted Vertex job {job_id} ({display_name}) in {effective_settings.region} "
         f"[{effective_settings.scheduling}]"
     )
+    print(f"  hardware:  {hardware}")
     print(f"  local dir: {out_dir}")
     print(f"  gcs uri:   {gcs_run_uri}")
     return record
@@ -868,16 +961,23 @@ def cmd_probe(
 
     Returns `{region: outcome}`, with outcomes as in `probe_outcome`.
     """
-    accelerator = f"{settings.accelerator_count}x {settings.accelerator_type}"
-    if regions is None:
-        print(
-            f"Looking up regions with {settings.accelerator_type} quota...", flush=True
+    if settings.accelerator_count < 1 or not settings.accelerator_type.strip():
+        raise ValueError(
+            "probe requires accelerator_count >= 1 and a non-empty accelerator_type"
         )
-        gpu_type = settings.accelerator_type.removeprefix("NVIDIA_")
+    accelerator = f"{settings.accelerator_count}x {settings.accelerator_type}"
+    gpu_key = quota_gpu_key(settings.accelerator_type)
+    if regions is None:
+        print(f"Looking up regions with {accelerator} quota...", flush=True)
         quotas = _fetch_gpu_quota(settings)
-        regions = sorted(r for r, gpus in quotas.items() if gpus.get(gpu_type, 0) != 0)
+        regions = sorted(
+            r
+            for r, gpus in quotas.items()
+            if (limit := gpus.get(gpu_key, 0)) == -1
+            or limit >= settings.accelerator_count
+        )
         if not regions:
-            print(f"No region has quota for {settings.accelerator_type}.")
+            print(f"No region has quota for {accelerator}.")
             return {}
     print(
         f"Probing {len(regions)} region(s) for {settings.machine_type} + {accelerator}: "
@@ -886,6 +986,7 @@ def cmd_probe(
     )
 
     stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
+    gpu_slug = gpu_key.lower().replace("_", "-")
     job_names: dict[str, str] = {}
     outcomes: dict[str, str] = {}
     # Regions whose probe is submitted but has no answer yet. Kept up to date from
@@ -911,7 +1012,7 @@ def cmd_probe(
                             "--region",
                             region,
                             "--display-name",
-                            f"gpuprobe-{region}-{stamp}",
+                            f"gpuprobe-{gpu_slug}-{region}-{stamp}",
                             "--config",
                             str(spec_path),
                             "--format=json",
@@ -1262,7 +1363,32 @@ def run_vertex_cli(
     p_probe.add_argument(
         "regions",
         nargs="*",
-        help="Regions to probe (default: every region with quota for vertex.toml's accelerator_type)",
+        help="Regions to probe (default: every region with quota for the chosen GPU)",
+    )
+    p_probe.add_argument(
+        "--gpu",
+        default=None,
+        metavar="GPU",
+        help=(
+            f"GPU preset to probe ({', '.join(GPU_PRESETS)}); "
+            "sets both accelerator and default machine type"
+        ),
+    )
+    p_probe.add_argument(
+        "--machine-type",
+        default=None,
+        help="Override the machine type (default: preset's machine type, or vertex.toml)",
+    )
+    p_probe.add_argument(
+        "--accelerator-type",
+        default=None,
+        help="Override the Vertex AI accelerator type (e.g. NVIDIA_TESLA_T4)",
+    )
+    p_probe.add_argument(
+        "--accelerator-count",
+        type=int,
+        default=None,
+        help="Override the number of GPUs per probe job (default: vertex.toml)",
     )
     p_probe.add_argument(
         "--wait",
@@ -1348,7 +1474,19 @@ def run_vertex_cli(
     elif parsed.subcommand == "quota":
         cmd_quota(settings)
     elif parsed.subcommand == "probe":
-        cmd_probe(settings, regions=parsed.regions or None, wait_minutes=parsed.wait)
+        try:
+            probe_settings = apply_hardware_overrides(
+                settings,
+                gpu=parsed.gpu,
+                machine_type=parsed.machine_type,
+                accelerator_type=parsed.accelerator_type,
+                accelerator_count=parsed.accelerator_count,
+            )
+        except ValueError as e:
+            parser.error(f"probe: {e}")
+        cmd_probe(
+            probe_settings, regions=parsed.regions or None, wait_minutes=parsed.wait
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> None:

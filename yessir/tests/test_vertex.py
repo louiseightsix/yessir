@@ -12,9 +12,11 @@ import pytest
 from yessir.artefacts import GitInfo, get_git_info
 from yessir.experiment import Experiment, ExperimentConfig, ExperimentVariant
 from yessir.vertex import (
+    GPU_PRESETS,
     RunNotFoundError,
     VertexJobRecord,
     VertexSettings,
+    apply_hardware_overrides,
     build_custom_job_spec,
     build_probe_job_spec,
     cmd_build_image,
@@ -32,7 +34,9 @@ from yessir.vertex import (
     load_vertex_settings,
     never_started,
     probe_outcome,
+    quota_gpu_key,
     read_vertex_json,
+    resolve_gpu_preset,
     run_vertex_cli,
     write_vertex_json,
 )
@@ -888,6 +892,225 @@ def test_cmd_probe_cancels_submitted_probes_on_ctrl_c_during_submission(
         "us-east4": "waiting",
         "us-central1": "not submitted",
         "us-west1": "not submitted",
+    }
+
+
+def test_gpu_presets_quota_keys_and_hardware_overrides():
+    t4 = resolve_gpu_preset("T4")
+    assert t4 == GPU_PRESETS["t4"]
+    assert t4.accelerator_type == "NVIDIA_TESLA_T4"
+    assert t4.machine_type == "n1-standard-4"
+    assert t4.quota_key == "T4"
+
+    # Hyphens and case are normalised.
+    assert resolve_gpu_preset("A100-80GB") == GPU_PRESETS["a100_80gb"]
+    with pytest.raises(ValueError, match="Unknown GPU preset"):
+        resolve_gpu_preset("rtx4090")
+
+    assert quota_gpu_key("NVIDIA_L4") == "L4"
+    assert quota_gpu_key("NVIDIA_TESLA_T4") == "T4"
+    assert quota_gpu_key("NVIDIA_TESLA_A100") == "A100"
+    assert quota_gpu_key("NVIDIA_A100_80GB") == "A100_80GB"
+    assert quota_gpu_key("NVIDIA_B200") == "B200"
+
+    base = _sample_settings()
+    a100_settings = apply_hardware_overrides(base, gpu="a100")
+    assert a100_settings.machine_type == "a2-highgpu-1g"
+    assert a100_settings.accelerator_type == "NVIDIA_TESLA_A100"
+    assert a100_settings.accelerator_count == 1
+
+    # Explicit --machine-type overrides the preset's default.
+    custom_machine = apply_hardware_overrides(
+        base, gpu="t4", machine_type="n1-standard-8", accelerator_count=2
+    )
+    assert custom_machine.machine_type == "n1-standard-8"
+    assert custom_machine.accelerator_type == "NVIDIA_TESLA_T4"
+    assert custom_machine.accelerator_count == 2
+
+    # When vertex.toml defaults to CPU (0 accelerators), --gpu bumps count to 1.
+    cpu_base = VertexSettings(
+        project="test-gcp-project",
+        region="us-central1",
+        bucket="test-yessir-bucket",
+        image_uri="us-central1-docker.pkg.dev/test-gcp-project/yessir/runner:latest",
+        machine_type="n1-standard-4",
+        accelerator_type="",
+        accelerator_count=0,
+    )
+    assert apply_hardware_overrides(cpu_base, gpu="t4").accelerator_count == 1
+
+    with pytest.raises(
+        ValueError, match="Cannot specify both --gpu and --accelerator-type"
+    ):
+        apply_hardware_overrides(base, gpu="t4", accelerator_type="NVIDIA_L4")
+    with pytest.raises(ValueError, match="--gpu requires --accelerator-count >= 1"):
+        apply_hardware_overrides(base, gpu="t4", accelerator_count=0)
+
+
+def test_cmd_probe_auto_discovers_non_l4_quota_and_respects_count(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    quota_infos = [
+        {
+            "metric": "aiplatform.googleapis.com/custom_model_training_nvidia_t4_gpus",
+            "dimensionsInfos": [
+                {"applicableLocations": ["us-east1"], "details": {"value": "1"}},
+                {"applicableLocations": ["us-central1"], "details": {"value": "4"}},
+                {"applicableLocations": ["europe-west4"], "details": {"value": "-1"}},
+            ],
+        },
+        {
+            "metric": "aiplatform.googleapis.com/custom_model_training_nvidia_l4_gpus",
+            "dimensionsInfos": [
+                {"applicableLocations": ["us-west1"], "details": {"value": "8"}},
+            ],
+        },
+    ]
+    submitted: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:4] == ["gcloud", "beta", "quotas", "info"]:
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(quota_infos), "")
+        region = cmd[cmd.index("--region") + 1]
+        if cmd[3] == "create":
+            display_name = cmd[cmd.index("--display-name") + 1]
+            spec = json.loads(
+                Path(cmd[cmd.index("--config") + 1]).read_text(encoding="utf-8")
+            )
+            submitted.append((region, display_name, spec))
+            name = f"projects/123/locations/{region}/customJobs/{region}"
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"name": name}), "")
+        if cmd[3] == "describe":
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"state": "JOB_STATE_RUNNING"}), ""
+            )
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    t4_x2 = apply_hardware_overrides(_sample_settings(), gpu="t4", accelerator_count=2)
+    now = [0.0]
+    outcomes = cmd_probe(
+        t4_x2,
+        wait_minutes=2,
+        poll_seconds=30,
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+        clock=lambda: now[0],
+    )
+
+    # us-east1 has quota 1 (< 2) so it is skipped; europe-west4 (-1) and us-central1 (4) are probed.
+    assert outcomes == {"europe-west4": "available", "us-central1": "available"}
+    assert [r for r, _, _ in submitted] == ["europe-west4", "us-central1"]
+    for region, display_name, spec in submitted:
+        assert display_name.startswith(f"gpuprobe-t4-{region}-")
+        assert spec["workerPoolSpecs"][0]["machineSpec"] == {
+            "machineType": "n1-standard-4",
+            "acceleratorType": "NVIDIA_TESLA_T4",
+            "acceleratorCount": 2,
+        }
+
+    cpu_only = VertexSettings(
+        project="test-gcp-project",
+        region="us-central1",
+        bucket="test-yessir-bucket",
+        image_uri="us-central1-docker.pkg.dev/test-gcp-project/yessir/runner:latest",
+        accelerator_count=0,
+    )
+    with pytest.raises(ValueError, match="probe requires accelerator_count >= 1"):
+        cmd_probe(cpu_only, regions=["us-central1"])
+
+
+def test_vertex_cli_probe_gpu_flag_and_submit_gpu_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    settings_file = tmp_path / "vertex.toml"
+    settings_file.write_text(
+        """
+project = "test-gcp-project"
+region = "us-central1"
+bucket = "test-yessir-bucket"
+image_uri = "us-central1-docker.pkg.dev/test-gcp-project/yessir/runner:latest"
+""",
+        encoding="utf-8",
+    )
+    submitted_specs: list[dict[str, Any]] = []
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:4] == ["gcloud", "ai", "custom-jobs", "create"]:
+            spec = json.loads(
+                Path(cmd[cmd.index("--config") + 1]).read_text(encoding="utf-8")
+            )
+            submitted_specs.append(spec)
+            region = cmd[cmd.index("--region") + 1]
+            payload = {
+                "name": f"projects/123/locations/{region}/customJobs/555",
+                "createTime": "2026-12-11T14:00:00Z",
+                "state": "JOB_STATE_PENDING",
+            }
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(payload), "")
+        if cmd[:4] == ["gcloud", "ai", "custom-jobs", "describe"]:
+            return subprocess.CompletedProcess(
+                cmd, 0, json.dumps({"state": "JOB_STATE_RUNNING"}), ""
+            )
+        if cmd[:3] == ["gcloud", "storage", "cp"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        raise AssertionError(f"unexpected command: {cmd}")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    monkeypatch.setattr("yessir.vertex.time.sleep", lambda _: None)
+
+    run_vertex_cli(
+        [_make_sample_experiment()],
+        ["probe", "--gpu", "a100", "us-central1"],
+        settings_path=settings_file,
+        results_root=tmp_path,
+    )
+    assert submitted_specs[-1]["workerPoolSpecs"][0]["machineSpec"] == {
+        "machineType": "a2-highgpu-1g",
+        "acceleratorType": "NVIDIA_TESLA_A100",
+        "acceleratorCount": 1,
+    }
+
+    with pytest.raises(SystemExit) as excinfo:
+        run_vertex_cli(
+            [_make_sample_experiment()],
+            ["probe", "--gpu", "bogus", "us-central1"],
+            settings_path=settings_file,
+            results_root=tmp_path,
+        )
+    assert excinfo.value.code == 2
+
+    fake_git = GitInfo(
+        commit_date="2026-12-11",
+        short_sha="953e4d9",
+        commit_sha="953e4d9abe8aaa741cb41ecb831b173f59b30f8a",
+        dirty=False,
+    )
+    record = cmd_submit(
+        [_make_sample_experiment()],
+        [
+            "--gpu",
+            "t4",
+            "--machine-type",
+            "n1-standard-8",
+            "--allow-unpushed",
+            "successor",
+            "cls",
+            "--max-steps",
+            "10",
+        ],
+        settings=_sample_settings(),
+        results_root=tmp_path,
+        git_info=fake_git,
+        interactive=False,
+    )
+    assert record is not None
+    assert record.machine_type == "n1-standard-8"
+    assert record.accelerator_type == "NVIDIA_TESLA_T4"
+    assert record.accelerator_count == 1
+    assert submitted_specs[-1]["workerPoolSpecs"][0]["machineSpec"] == {
+        "machineType": "n1-standard-8",
+        "acceleratorType": "NVIDIA_TESLA_T4",
+        "acceleratorCount": 1,
     }
 
 
