@@ -125,6 +125,16 @@
       "run_name": "2026-12-01-fabdd86-pumped-crab",
       "label": "addressed_step_ar (nope, carry_first, query tokens, include_alphabet=false)",
       "note": "Unconverged at 200k (66.5% ID EM) with weak base-3 transfer (9.5% final / 26.5% peak at 80k); ran with min_length = 1 so base-dependent clamping applies."
+    },
+    {
+      "run_name": "2026-12-11-499e0f6-precious-bedbug",
+      "label": "addressed_ar (bases={2,3,5,7,10,13,16}, L=1..20, [VAL], permute, W=6, ssmax)",
+      "note": "7 irregularly spaced bases including odd and larger bases (OOD = {4, 9, 12}) jump addressed_ar base interpolation to 81.5% EM on ood_base9 (98.5% step acc), 86.5% EM on ood_base12 (98.8% step acc), and 25.0% EM on ood_base4 (75.9% step acc)."
+    },
+    {
+      "run_name": "2026-12-11-499e0f6-related-hawk",
+      "label": "addressed_ar (bases={2,3,5,7,10,13,16}, L=1..30, [VAL], permute, W=6, ssmax)",
+      "note": "Same 7-base set trained on L=1..30 essentially solves larger-base interpolation: 99.5% EM on ood_base9 (100.0% step acc), 94.5% EM on ood_base12 (99.7% step acc), and 42.5% EM on ood_base4 (90.8% step acc) even at 96.5% ID EM."
     }
   ],
   "conclusion": null

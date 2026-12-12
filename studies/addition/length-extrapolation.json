@@ -105,6 +105,16 @@
       "run_name": "2026-12-09-14b59b1-dear-swift",
       "label": "addressed_ar ([VAL], permute, W=6, ssmax)",
       "note": "Full stack breaks open length extrapolation: 30.0% final / 43.0% peak (@ 70k) EM on extrap_len (60.2% step acc, 75.0% oracle step acc, 66.7% address acc, 41.0% halt acc; B2=20.8%, B4=37.8%, B8=20.3%, B10=46.5%) and 91.5% final / 95.0% peak EM on extrap_addr_width (W = 7)."
+    },
+    {
+      "run_name": "2026-12-11-499e0f6-precious-bedbug",
+      "label": "addressed_ar (7 bases 2..16, L=1..20, [VAL], permute, W=6, ssmax, min_lr=0)",
+      "note": "Training on 7 irregular bases {2,3,5,7,10,13,16} at L=1..20 reaches 98.5% ID EM, 96.5% extrap_addr_width (W=7) EM, and strong OOD base interpolation (B9=81.5%, B12=86.5%), but lower extrap_len (7.5% final / 16.5% peak @ 80k, 52.8% oracle) as larger bases (B16=0%) are still under-converged."
+    },
+    {
+      "run_name": "2026-12-11-499e0f6-related-hawk",
+      "label": "addressed_ar (7 bases 2..16, L=1..30, [VAL], permute, W=6, ssmax, min_lr=0)",
+      "note": "Scaling to L=1..30 -> extrap L=31..60 with min_lr_ratio=0.0 eliminates late-training oscillation and reaches 29.5% final/peak EM on L=31..60 (81.0% step acc, 90.9% oracle, 90.9% address acc, 70.5% halt acc; B10=50%), plus 99.5% ood_base9, 94.5% ood_base12, and 91.5% extrap_addr_width (W=7) at 96.5% ID EM."
     }
   ],
   "conclusion": null
