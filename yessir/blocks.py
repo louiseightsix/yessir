@@ -1,5 +1,6 @@
 """Pre-LN Transformer building blocks (`RMSNorm`, `SwiGLUFeedForward`, `MultiHeadSelfAttention`, `TransformerBlock`), 1D RoPE (`ROPE_BASE`, `apply_rope`), and inference KV cache (`KVCache`, `build_causal_attention_mask`)."""
 
+import math
 from collections.abc import Sequence
 
 import torch
@@ -369,8 +370,12 @@ def apply_rope(
     d_head = int(q.size(-1))
     if d_head <= 0 or d_head % 2 != 0:
         raise ValueError(f"apply_rope requires an even d_head > 0, got {d_head}")
-    if base <= 0.0:
-        raise ValueError(f"RoPE base must be > 0, got {base}")
+    if not math.isfinite(base) or base <= 0.0:
+        raise ValueError(f"RoPE base must be finite and > 0, got {base}")
+    if positions.dtype == torch.bool or torch.is_floating_point(positions):
+        raise ValueError(
+            f"apply_rope expects an integer positions tensor, got dtype={positions.dtype}"
+        )
 
     batch_size = int(q.size(0))
     seq_len = int(q.size(-2))
@@ -465,7 +470,14 @@ class MultiHeadSelfAttention(nn.Module):
         kv_cache: KVCache | None = None,
         layer_idx: int = 0,
     ) -> torch.Tensor:
-        """Apply causal multi-head self-attention to `x` of shape `(B, T, d_model)`."""
+        """Apply causal multi-head self-attention to `x` of shape `(B, T, d_model)`.
+
+        When `use_rope=True` or `use_ssmax=True`, any explicit `attn_mask` must
+        represent a causal prefix over valid keys (as built by
+        `build_causal_attention_mask` or `KVCache.prepare_step`), because
+        `n_visible = attn_mask.sum(dim=-1)` is used as `unpadded_pos + 1` (so
+        interior key-knockout masks would shift inferred RoPE positions).
+        """
         batch_size, seq_len, d_model = x.shape
         head_shape = (batch_size, seq_len, self._n_heads, self._d_head)
 
@@ -481,6 +493,10 @@ class MultiHeadSelfAttention(nn.Module):
                         f"use_rope/use_ssmax requires a boolean attn_mask, got dtype={attn_mask.dtype}"
                     )
                 n_visible = attn_mask.sum(dim=-1, keepdim=True)
+                if bool((n_visible <= 0).any()):
+                    raise ValueError(
+                        "use_rope/use_ssmax requires at least one visible key per query row in attn_mask"
+                    )
             else:
                 start = kv_cache.start_pos if kv_cache is not None else 0
                 n_visible = torch.arange(

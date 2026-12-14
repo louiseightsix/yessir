@@ -1347,6 +1347,7 @@ def analyse_model(
             "embedding_mode": (
                 EmbeddingMode.NOPE.value if variant == "ar" else embedding_mode.value
             ),
+            "use_rope": bool(first_block.attn.use_rope),
             "include_offset": include_offset,
             "subspaces": {name: [s0, s1] for name, (s0, s1) in subspaces.items()},
         },

@@ -474,9 +474,11 @@ def test_ssmax_exact_formula_gradient_and_no_weight_decay():
     assert attn.ssmax_scale.grad is not None
     assert attn.ssmax_scale.grad.abs().sum().item() > 0.0
 
-    # Non-boolean `attn_mask` is rejected explicitly under SSMax.
+    # Non-boolean or all-False-row `attn_mask` is rejected explicitly under SSMax.
     with pytest.raises(ValueError, match="boolean attn_mask"):
         attn(x, attn_mask=torch.zeros(2, 1, 5, 5))
+    with pytest.raises(ValueError, match="at least one visible key"):
+        attn(x, attn_mask=torch.zeros((2, 1, 5, 5), dtype=torch.bool))
 
     # `bfloat16` path rescales `q` in `float32` and stays finite in `bfloat16`.
     attn_bf16 = MultiHeadSelfAttention(d_model=16, n_heads=4, use_ssmax=True).to(
@@ -536,6 +538,15 @@ def test_rope_relative_distance_norm_preservation_and_validation():
     with pytest.raises(ValueError, match="even d_head"):
         TransformerBlock(d_model=12, n_heads=4, d_ff=32, use_rope=True)
 
+    # Invalid base (non-positive or non-finite) and non-integer positions are rejected.
+    for bad_base in (0.0, -10.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="RoPE base must be finite and > 0"):
+            apply_rope(q, k, positions, base=bad_base)
+    with pytest.raises(ValueError, match="integer positions"):
+        apply_rope(q, k, torch.ones((1, seq_len), dtype=torch.bool))
+    with pytest.raises(ValueError, match="integer positions"):
+        apply_rope(q, k, torch.arange(seq_len, dtype=torch.float32).unsqueeze(0))
+
     # Zero extra parameters or state_dict buffers when use_rope=True.
     attn_nope = MultiHeadSelfAttention(d_model=16, n_heads=4, use_rope=False)
     attn_rope = MultiHeadSelfAttention(d_model=16, n_heads=4, use_rope=True)
@@ -543,9 +554,18 @@ def test_rope_relative_distance_norm_preservation_and_validation():
     assert attn_rope.use_rope is True
     assert list(attn_nope.state_dict().keys()) == list(attn_rope.state_dict().keys())
 
-    # Non-boolean attn_mask is rejected explicitly under RoPE.
+    # 2D causal attn_mask `(T, T)` matches unmasked causal forward under RoPE.
+    x_sample = torch.randn(2, 5, 16)
+    mask_2d = torch.tril(torch.ones((5, 5), dtype=torch.bool))
+    assert torch.allclose(
+        attn_rope(x_sample), attn_rope(x_sample, attn_mask=mask_2d), atol=1e-6
+    )
+
+    # Non-boolean or all-False-row attn_mask is rejected explicitly under RoPE.
     with pytest.raises(ValueError, match="boolean attn_mask"):
-        attn_rope(torch.randn(2, 5, 16), attn_mask=torch.zeros(2, 1, 5, 5))
+        attn_rope(x_sample, attn_mask=torch.zeros(2, 1, 5, 5))
+    with pytest.raises(ValueError, match="at least one visible key"):
+        attn_rope(x_sample, attn_mask=torch.zeros((2, 1, 5, 5), dtype=torch.bool))
 
 
 @pytest.mark.parametrize("use_ssmax", [False, True])

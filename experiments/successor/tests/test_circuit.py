@@ -467,6 +467,7 @@ def test_cli_round_trip_writes_default_circuit_json(tmp_path: Path) -> None:
         loaded = json.loads(out_file.read_text(encoding="utf-8"))
         assert loaded["variant"] == variant
         assert loaded["run_name"] == run_dir.name
+        assert loaded["model"]["use_rope"] is False
         assert len(loaded["examples"]) == 2
         assert loaded["analysis"]["num_problems"] == 6
         assert payload["schema_version"] == SCHEMA_VERSION
@@ -1008,6 +1009,7 @@ def test_rope_causal_patching_and_checkpoint_loading(tmp_path: Path) -> None:
         causal_edge_threshold=0.0,
     )
     assert payload["schema_version"] == SCHEMA_VERSION
+    assert payload["model"]["use_rope"] is True
     assert payload["causal"]["ablation"]["minimal_circuit"]["total_heads"] == 8
     for edge in payload["causal"]["graph"]["edges"]:
         assert edge["channel"] in ("Q", "K", "V", "direct")

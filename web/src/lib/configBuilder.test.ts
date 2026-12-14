@@ -427,6 +427,29 @@ describe("successor cross-field validation", () => {
     assert.equal(validate("successor", "cls", { eval_every: -1 }).valid, false);
     assert.equal(validate("successor", "cls", { eval_every: 0 }).valid, true);
     assert.equal(validate("successor", "cls", { log_every: 0 }).valid, false);
+
+    // use_rope rules: forbidden with token_type_pe, allowed with nope / token_type_nope, requires even d_head
+    assert.equal(
+      validate("successor", "cls", { embedding_mode: "token_type_pe", use_rope: true }).valid,
+      false,
+    );
+    assert.equal(
+      validate("successor", "cls", { embedding_mode: "nope", use_rope: true }).valid,
+      true,
+    );
+    assert.equal(
+      validate("successor", "cls", { embedding_mode: "token_type_nope", use_rope: true }).valid,
+      true,
+    );
+    assert.equal(validate("successor", "ar", { use_rope: true }).valid, true);
+    assert.equal(
+      validate("successor", "ar", { d_scratch: 4, n_heads: 4, use_rope: false }).valid,
+      true,
+    );
+    assert.equal(
+      validate("successor", "ar", { d_scratch: 4, n_heads: 4, use_rope: true }).valid,
+      false,
+    );
   });
 });
 
