@@ -53,7 +53,7 @@ web/                     static web interface (Astro, pnpm) for browsing results
   - [`.agents/reviewer-personas/code.md`](.agents/reviewer-personas/code.md): does the code do what the spec and claim say?
   - [`.agents/reviewer-personas/inference.md`](.agents/reviewer-personas/inference.md): does the experiment support the claim?
   - [`.agents/reviewer-personas/provenance.md`](.agents/reviewer-personas/provenance.md): does the reported number trace back to an artefact the code produced?
-- `.agents/reviews/`: audit reports and the consolidated issue tracker ([`known-issues.md`](.agents/reviews/known-issues.md)).
+- `.agents/reviews/`: dated audit reports and consolidated issue trackers.
 - `.agents/analysis/`: dated mechanistic and experimental write-ups.
 - `.agents/plans/`: active implementation plans (created as needed; remove once shipped).
 - `.agents/skills/`: reusable agent skills (e.g. `study-code-review`).
