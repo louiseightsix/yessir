@@ -135,6 +135,11 @@
       "run_name": "2026-12-11-499e0f6-related-hawk",
       "label": "addressed_ar (bases={2,3,5,7,10,13,16}, L=1..30, [VAL], permute, W=6, ssmax)",
       "note": "Same 7-base set trained on L=1..30 essentially solves larger-base interpolation: 99.5% EM on ood_base9 (100.0% step acc), 94.5% EM on ood_base12 (99.7% step acc), and 42.5% EM on ood_base4 (90.8% step acc) even at 96.5% ID EM."
+    },
+    {
+      "run_name": "2026-12-12-a1c86ff-comic-eel",
+      "label": "addressed_ar (bases={2,3,5,7,10,13,16}, L=1..30, 250k, seed=43, [VAL], permute, W=6, ssmax)",
+      "note": "250k rerun of related-hawk lifts ood_base4 to 80.5% final EM (98.7% step acc) as ID reaches 100%, but shows classic overtraining decay on larger OOD bases: ood_base9 peaks at 92.0% and ood_base12 at 79.0% (62.5k) before falling to 24.0% and 31.0% by 250k."
     }
   ],
   "conclusion": null
