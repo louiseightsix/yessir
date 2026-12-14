@@ -2,16 +2,16 @@
 name: study-code-review
 description: >-
   Run a fresh, unanchored per-study code-correctness and experimental-validity
-  audit across `studies/<experiment>/*.json` using `.agents/reviewers/code.md`,
+  audit across `studies/<experiment>/*.json` using `.agents/reviewer-personas/code.md`,
   launching one read-only subagent per study, empirically verifying claims, and
   writing a date-stamped synthesised report to `.agents/reviews/`. Use when asked
   to review or audit studies, experiment implementations, or specs for validity
   before or after running experiments.
 ---
 
-# Per-Study Code & Experimental-Validity Review (`reviewers/code`)
+# Per-Study Code & Experimental-Validity Review (`reviewer-personas/code`)
 
-Orchestrates a from-scratch adversarial audit across `studies/<experiment>/<slug>.json` using the skeptical ML researcher persona in [code.md](../../reviewers/code.md): **does the code do what the spec and the study claim it does, and could any bug, metric flaw, split leak, or confounder invalidate the results?**
+Orchestrates a from-scratch adversarial audit across `studies/<experiment>/<slug>.json` using the skeptical ML researcher persona in [code.md](../../reviewer-personas/code.md): **does the code do what the spec and the study claim it does, and could any bug, metric flaw, split leak, or confounder invalidate the results?**
 
 ## 1. Resolve Scope, Mode, and Baseline Health (Once in Coordinator)
 
@@ -22,13 +22,13 @@ Orchestrates a from-scratch adversarial audit across `studies/<experiment>/<slug
    - Run `git status -sb` and `git rev-parse --short HEAD` in one command.
    - Read the target `studies/<experiment>/<slug>.json` files:
      - **Pre-flight mode (`"runs": []`, or when explicitly auditing current `HEAD`):** Audit live `HEAD` before compute is spent. Check both code correctness and whether the study's `question` and `notes` (mathematical floors, chance baselines, sample sizes, split definitions, confounders, and `web/` rendering) hold up.
-     - **Post-run mode (`"runs"` populated, unless `HEAD` was requested):** Follow [code.md](../../reviewers/code.md) strictly—inspect code at each cited run's `git_commit_sha` from `results/<experiment>/<run>/config.json` via `git show <sha>:path/to/file` (never `git checkout` in the main working tree) and flag `git_dirty: true`.
+     - **Post-run mode (`"runs"` populated, unless `HEAD` was requested):** Follow [code.md](../../reviewer-personas/code.md) strictly—inspect code at each cited run's `git_commit_sha` from `results/<experiment>/<run>/config.json` via `git show <sha>:path/to/file` (never `git checkout` in the main working tree) and flag `git_dirty: true`.
 3. **Run the test and static-analysis baseline once up front** (so 20 subagents do not duplicate test runs):
    ```bash
    ./yessir.sh test && ./yessir.sh check
    ```
    *(Container fallback: if `.venv-linux/bin/pytest` has a stale host shebang, run `./yessir.sh uv run python -m pytest -m "not convergence" -q && ./yessir.sh check` and note the shebang issue honestly in the report.)*
-4. **Build coordinator ground-truth context:** Read [code.md](../../reviewers/code.md), [AGENTS.md](../../../AGENTS.md), shared specs/code (`yessir/spec/`, `yessir/`), and the target experiments' specs, implementations, tests, and relevant `web/src/` files in parallel batches.
+4. **Build coordinator ground-truth context:** Read [code.md](../../reviewer-personas/code.md), [AGENTS.md](../../../AGENTS.md), shared specs/code (`yessir/spec/`, `yessir/`), and the target experiments' specs, implementations, tests, and relevant `web/src/` files in parallel batches.
 
 ## 2. Enforce Anti-Anchoring (Fresh Eyes Every Pass)
 
@@ -37,7 +37,7 @@ Orchestrates a from-scratch adversarial audit across `studies/<experiment>/<slug
 
 ## 3. Fan Out One Read-Only Subagent Per Study
 
-1. **Define a read-only subagent** via `define_subagent` (`Name: "study-code-reviewer"`, `EnableWriteTools: false`, `EnableSubagentTools: false`, `EnableMCPTools: false`) whose system prompt embeds [code.md](../../reviewers/code.md) plus four study-specific mandates:
+1. **Define a read-only subagent** via `define_subagent` (`Name: "study-code-reviewer"`, `EnableWriteTools: false`, `EnableSubagentTools: false`, `EnableMCPTools: false`) whose system prompt embeds [code.md](../../reviewer-personas/code.md) plus four study-specific mandates:
    - **End-to-end lever trace:** Trace every config field, CLI flag, dataset constructor, `EvalSplit`, checkpoint/artefact writer, and `EvalMetrics` key needed by the study. Flag unwired evaluation functions, discarded model weights when post-hoc probing is required, silent no-op flags, and mismatched helper vs config defaults.
    - **Mathematical & statistical fact-check of study notes:** Independently derive and check every claim in the study's `question` and `notes`—expressivity/depth/head capacity floors, train/eval overlap probabilities (`B^L`), permutation/derangement chance baselines, carry/corruption conditional shortcuts, per-slice evaluation sample sizes (`num_eval_problems` divided across pooled OOD slices or rare wrap-around events), hidden zero-input coordinates in `SubspaceEmbedding`, cosine LR horizon / `eval_every` coupling to `max_steps`, and wall-clock `elapsed_sec` contamination by periodic rollouts.
    - **Web UI fidelity:** Check `web/src/components/ConfigBuilder.tsx`, `web/src/lib/studies.ts`, `web/src/lib/splits.ts`, `web/src/components/charts.tsx`, and study/run Astro pages for config validation bugs, default clobbering on variant switches, sweep-axis detection/sorting bugs, OOD slice folding, series truncation, and final-step vs peak-step reporting.

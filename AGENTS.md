@@ -12,7 +12,7 @@ Guidance for AI coding agents working in this repo. Read it before doing anythin
 
 ```
 AGENTS.md                this file: instructions for agents
-.agents/                 agent guides, reviewers, reviews, analysis, and skills
+.agents/                 agent guides, reviewer personas, reviews, analysis, and skills
 README.md                project intro for humans
 yessir.sh                runner: ./yessir.sh run | browser | test | check | fix | format | uv <args>
 pyproject.toml, uv.lock  one uv project; Python 3.12; package name "yessir"
@@ -49,10 +49,10 @@ web/                     static web interface (Astro, pnpm) for browsing results
 - Topic guides:
   - [`.agents/results.md`](.agents/results.md): what may go in `results/`, how to mark flawed or outdated runs, and conventions for `studies/`.
   - [`.agents/vertex.md`](.agents/vertex.md): running jobs on Vertex AI, and which results bucket jobs write to.
-- Reviewer personas (`.agents/reviewers/`):
-  - [`.agents/reviewers/code.md`](.agents/reviewers/code.md): does the code do what the spec and claim say?
-  - [`.agents/reviewers/inference.md`](.agents/reviewers/inference.md): does the experiment support the claim?
-  - [`.agents/reviewers/provenance.md`](.agents/reviewers/provenance.md): does the reported number trace back to an artefact the code produced?
+- Reviewer personas (`.agents/reviewer-personas/`):
+  - [`.agents/reviewer-personas/code.md`](.agents/reviewer-personas/code.md): does the code do what the spec and claim say?
+  - [`.agents/reviewer-personas/inference.md`](.agents/reviewer-personas/inference.md): does the experiment support the claim?
+  - [`.agents/reviewer-personas/provenance.md`](.agents/reviewer-personas/provenance.md): does the reported number trace back to an artefact the code produced?
 - `.agents/reviews/`: audit reports and the consolidated issue tracker ([`known-issues.md`](.agents/reviews/known-issues.md)).
 - `.agents/analysis/`: dated mechanistic and experimental write-ups.
 - `.agents/plans/`: active implementation plans (created as needed; remove once shipped).
