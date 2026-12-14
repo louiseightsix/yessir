@@ -4,12 +4,14 @@ import pytest
 import torch
 
 from yessir.blocks import (
+    ROPE_BASE,
     SSMAX_INIT,
     KVCache,
     MultiHeadSelfAttention,
     RMSNorm,
     SwiGLUFeedForward,
     TransformerBlock,
+    apply_rope,
     build_causal_attention_mask,
 )
 
@@ -238,8 +240,19 @@ def test_kv_cache_incremental_block_decoding_and_validation():
         fresh.update(1, dummy_kv, dummy_kv)
 
 
+@pytest.mark.parametrize(
+    ("use_rope", "use_ssmax"),
+    [
+        (False, False),
+        (True, False),
+        (True, True),
+    ],
+)
 @torch.no_grad()
-def test_kv_cache_truncate_and_select_rows_match_uncached_transformer():
+def test_kv_cache_truncate_and_select_rows_match_uncached_transformer(
+    use_rope: bool,
+    use_ssmax: bool,
+):
     from yessir.batch import collate_left_padded
     from yessir.example import Example
     from yessir.heads import HeadType
@@ -254,6 +267,8 @@ def test_kv_cache_truncate_and_select_rows_match_uncached_transformer():
         use_token_type=True,
         d_position=8,
         d_scratch=0,
+        use_ssmax=use_ssmax,
+        use_rope=use_rope,
     )
     model.eval()
 
@@ -470,3 +485,111 @@ def test_ssmax_exact_formula_gradient_and_no_weight_decay():
     out_bf16 = attn_bf16(x.to(dtype=torch.bfloat16))
     assert out_bf16.dtype == torch.bfloat16
     assert torch.isfinite(out_bf16).all()
+
+
+def test_rope_relative_distance_norm_preservation_and_validation():
+    torch.manual_seed(0)
+    batch_size, n_heads, seq_len, d_head = 2, 4, 8, 12
+    q_vec = torch.randn(batch_size, n_heads, 1, d_head)
+    k_vec = torch.randn(batch_size, n_heads, 1, d_head)
+    q = q_vec.expand(batch_size, n_heads, seq_len, d_head).clone()
+    k = k_vec.expand(batch_size, n_heads, seq_len, d_head).clone()
+    positions = torch.arange(seq_len).unsqueeze(0)
+
+    q_rot, k_rot = apply_rope(q, k, positions, base=ROPE_BASE)
+    assert q_rot.shape == q.shape
+    assert k_rot.shape == k.shape
+    assert q_rot.dtype == q.dtype
+
+    # Position 0 is exact identity; rotations preserve Euclidean norm everywhere.
+    assert torch.allclose(q_rot[:, :, 0, :], q[:, :, 0, :], atol=1e-6)
+    assert torch.allclose(q_rot.norm(dim=-1), q.norm(dim=-1), atol=1e-5)
+    assert torch.allclose(k_rot.norm(dim=-1), k.norm(dim=-1), atol=1e-5)
+
+    # Relative-distance property: q_i . k_j depends only on (i - j) for identical token vectors.
+    scores = torch.matmul(q_rot, k_rot.transpose(-2, -1))
+    for delta in (-3, -1, 0, 1, 2, 4):
+        diag_vals = [
+            scores[:, :, i, j]
+            for i in range(seq_len)
+            for j in range(seq_len)
+            if i - j == delta
+        ]
+        ref = diag_vals[0]
+        for val in diag_vals[1:]:
+            assert torch.allclose(val, ref, atol=1e-5)
+
+    # 3D single-head tensor parity with 4D multi-head tensor.
+    q_3d, k_3d = apply_rope(q[:, 0], k[:, 0], positions)
+    assert torch.allclose(q_3d, q_rot[:, 0], atol=1e-6)
+    assert torch.allclose(k_3d, k_rot[:, 0], atol=1e-6)
+
+    # Odd d_head is rejected in apply_rope, MultiHeadSelfAttention, and TransformerBlock.
+    with pytest.raises(ValueError, match="even d_head"):
+        apply_rope(
+            torch.randn(1, 2, 4, 3),
+            torch.randn(1, 2, 4, 3),
+            torch.arange(4).unsqueeze(0),
+        )
+    with pytest.raises(ValueError, match="even d_head"):
+        MultiHeadSelfAttention(d_model=12, n_heads=4, use_rope=True)
+    with pytest.raises(ValueError, match="even d_head"):
+        TransformerBlock(d_model=12, n_heads=4, d_ff=32, use_rope=True)
+
+    # Zero extra parameters or state_dict buffers when use_rope=True.
+    attn_nope = MultiHeadSelfAttention(d_model=16, n_heads=4, use_rope=False)
+    attn_rope = MultiHeadSelfAttention(d_model=16, n_heads=4, use_rope=True)
+    assert attn_nope.use_rope is False
+    assert attn_rope.use_rope is True
+    assert list(attn_nope.state_dict().keys()) == list(attn_rope.state_dict().keys())
+
+    # Non-boolean attn_mask is rejected explicitly under RoPE.
+    with pytest.raises(ValueError, match="boolean attn_mask"):
+        attn_rope(torch.randn(2, 5, 16), attn_mask=torch.zeros(2, 1, 5, 5))
+
+
+@pytest.mark.parametrize("use_ssmax", [False, True])
+def test_rope_kv_cache_incremental_and_bfloat16_forward_backward(use_ssmax: bool):
+    torch.manual_seed(17)
+    block = TransformerBlock(
+        d_model=16, n_heads=4, d_ff=32, use_ssmax=use_ssmax, use_rope=True
+    )
+    block.eval()
+
+    x = torch.randn(2, 6, 16)
+    with torch.no_grad():
+        full_out = block(x)
+        # Right-padding causal invariance under RoPE.
+        prefix_out = block(x[:, :3, :])
+        assert torch.allclose(full_out[:, :3, :], prefix_out, atol=1e-5)
+
+        # Incremental prefill (3) + 1-token step + 2-token chunk step matches full forward.
+        cache = KVCache(n_layers=1, max_seq_len=6)
+        m0 = cache.prepare_step(2, 3, device=x.device)
+        out0 = block(x[:, :3, :], attn_mask=m0, kv_cache=cache, layer_idx=0)
+        cache.commit()
+
+        m1 = cache.prepare_step(2, 1, device=x.device)
+        out1 = block(x[:, 3:4, :], attn_mask=m1, kv_cache=cache, layer_idx=0)
+        cache.commit()
+
+        m2 = cache.prepare_step(2, 2, device=x.device)
+        out2 = block(x[:, 4:6, :], attn_mask=m2, kv_cache=cache, layer_idx=0)
+        cache.commit()
+
+        cached_out = torch.cat([out0, out1, out2], dim=1)
+        assert torch.allclose(cached_out, full_out, atol=1e-5)
+
+    # bfloat16 forward and backward run cleanly without NaNs or dtype mismatch.
+    block_bf16 = TransformerBlock(
+        d_model=16, n_heads=4, d_ff=32, use_ssmax=use_ssmax, use_rope=True
+    ).to(dtype=torch.bfloat16)
+    x_bf16 = torch.randn(2, 6, 16, dtype=torch.bfloat16, requires_grad=True)
+    out_bf16 = block_bf16(x_bf16)
+    assert out_bf16.dtype == torch.bfloat16
+    assert torch.isfinite(out_bf16).all()
+    out_bf16.pow(2).sum().backward()
+    assert x_bf16.grad is not None and torch.isfinite(x_bf16.grad).all()
+    for name, param in block_bf16.named_parameters():
+        assert param.grad is not None, f"missing bf16 gradient for {name}"
+        assert torch.isfinite(param.grad).all(), f"non-finite bf16 gradient for {name}"

@@ -1,4 +1,4 @@
-"""Pre-LN Transformer building blocks (`RMSNorm`, `SwiGLUFeedForward`, `MultiHeadSelfAttention`, `TransformerBlock`) and inference KV cache (`KVCache`, `build_causal_attention_mask`)."""
+"""Pre-LN Transformer building blocks (`RMSNorm`, `SwiGLUFeedForward`, `MultiHeadSelfAttention`, `TransformerBlock`), 1D RoPE (`ROPE_BASE`, `apply_rope`), and inference KV cache (`KVCache`, `build_causal_attention_mask`)."""
 
 from collections.abc import Sequence
 
@@ -338,6 +338,74 @@ class KVCache:
 # `use_ssmax` isolates `log(n)` scaling without shifting initial attention temperature.
 SSMAX_INIT = 0.2
 
+# Standard rotary frequency base for 1D Rotary Position Embeddings (Su et al., 2021).
+ROPE_BASE = 10_000.0
+
+
+def apply_rope(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    positions: torch.Tensor,
+    *,
+    base: float = ROPE_BASE,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Apply standard half-split 1D Rotary Position Embeddings (RoPE) to `q` and `k`.
+
+    Rotates paired head dimensions `(x1, x2) -> (x1 * cos - x2 * sin, x1 * sin + x2 * cos)`
+    in `float32` using inverse frequencies `inv_freq_j = base^(-2j / d_head)` for
+    `j = 0 .. d_head / 2 - 1`, then casts back to each input tensor's dtype.
+
+    Accepts 4D multi-head tensors `(B, n_heads, T, d_head)` or 3D single-head tensors
+    `(B, T, d_head)` alongside 2D integer `positions` of shape `(1, T)` or `(B, T)`.
+    """
+    if q.shape != k.shape:
+        raise ValueError(
+            f"apply_rope expects q and k with matching shapes, got {tuple(q.shape)} and {tuple(k.shape)}"
+        )
+    if q.ndim not in (3, 4):
+        raise ValueError(
+            f"apply_rope expects 3D (B, T, d_head) or 4D (B, n_heads, T, d_head) tensors, got ndim={q.ndim}"
+        )
+    d_head = int(q.size(-1))
+    if d_head <= 0 or d_head % 2 != 0:
+        raise ValueError(f"apply_rope requires an even d_head > 0, got {d_head}")
+    if base <= 0.0:
+        raise ValueError(f"RoPE base must be > 0, got {base}")
+
+    batch_size = int(q.size(0))
+    seq_len = int(q.size(-2))
+    if (
+        positions.ndim != 2
+        or positions.size(0) not in (1, batch_size)
+        or positions.size(1) != seq_len
+    ):
+        raise ValueError(
+            f"positions must have shape (1, {seq_len}) or ({batch_size}, {seq_len}), "
+            f"got {tuple(positions.shape)}"
+        )
+
+    half_d = d_head // 2
+    pair_idx = torch.arange(half_d, device=q.device, dtype=torch.float32)
+    inv_freq = base ** (-2.0 * pair_idx / d_head)
+    angles = positions.to(device=q.device, dtype=torch.float32).unsqueeze(-1) * inv_freq
+    if q.ndim == 4:
+        angles = angles.unsqueeze(1)
+    cos = torch.cos(angles)
+    sin = torch.sin(angles)
+
+    q_fp32 = q.float()
+    q1, q2 = q_fp32[..., :half_d], q_fp32[..., half_d:]
+    q_rot = torch.cat((q1 * cos - q2 * sin, q1 * sin + q2 * cos), dim=-1).to(
+        dtype=q.dtype
+    )
+
+    k_fp32 = k.float()
+    k1, k2 = k_fp32[..., :half_d], k_fp32[..., half_d:]
+    k_rot = torch.cat((k1 * cos - k2 * sin, k1 * sin + k2 * cos), dim=-1).to(
+        dtype=k.dtype
+    )
+    return q_rot, k_rot
+
 
 class MultiHeadSelfAttention(nn.Module):
     """Causal multi-head self-attention using `F.scaled_dot_product_attention`.
@@ -350,7 +418,14 @@ class MultiHeadSelfAttention(nn.Module):
     or incremental `KVCache`, callers pass `attn_mask` / `kv_cache` instead.
     """
 
-    def __init__(self, d_model: int, n_heads: int, *, use_ssmax: bool = False) -> None:
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        *,
+        use_ssmax: bool = False,
+        use_rope: bool = False,
+    ) -> None:
         super().__init__()
         if d_model <= 0:
             raise ValueError(f"d_model must be > 0, got {d_model}")
@@ -363,6 +438,12 @@ class MultiHeadSelfAttention(nn.Module):
 
         self._n_heads = n_heads
         self._d_head = d_model // n_heads
+        if use_rope and self._d_head % 2 != 0:
+            raise ValueError(
+                f"use_rope requires an even d_head, got d_head={self._d_head} "
+                f"(d_model={d_model}, n_heads={n_heads})"
+            )
+        self.use_rope = use_rope
 
         self.q_proj = nn.Linear(d_model, d_model, bias=False)
         self.k_proj = nn.Linear(d_model, d_model, bias=False)
@@ -392,14 +473,12 @@ class MultiHeadSelfAttention(nn.Module):
         k = self.k_proj(x).view(head_shape).transpose(1, 2)
         v = self.v_proj(x).view(head_shape).transpose(1, 2)
 
-        if kv_cache is not None:
-            k, v = kv_cache.update(layer_idx, k, v)
-
-        if self.ssmax_scale is not None:
+        n_visible: torch.Tensor | None = None
+        if self.use_rope or self.ssmax_scale is not None:
             if attn_mask is not None:
                 if attn_mask.dtype != torch.bool:
                     raise ValueError(
-                        f"use_ssmax requires a boolean attn_mask, got dtype={attn_mask.dtype}"
+                        f"use_rope/use_ssmax requires a boolean attn_mask, got dtype={attn_mask.dtype}"
                     )
                 n_visible = attn_mask.sum(dim=-1, keepdim=True)
             else:
@@ -408,8 +487,27 @@ class MultiHeadSelfAttention(nn.Module):
                     start + 1,
                     start + seq_len + 1,
                     device=q.device,
-                    dtype=torch.float32,
+                    dtype=torch.long,
                 ).view(1, 1, seq_len, 1)
+
+        if self.use_rope:
+            assert n_visible is not None
+            if n_visible.ndim == 4 and n_visible.size(1) == 1:
+                positions = n_visible[:, 0, :, 0] - 1
+            elif n_visible.ndim == 2:
+                positions = (n_visible[:, 0] - 1).unsqueeze(0)
+            else:
+                mask_shape = tuple(attn_mask.shape) if attn_mask is not None else ()
+                raise ValueError(
+                    f"use_rope expects attn_mask with shape (B, 1, q_len, k_len) or (q_len, k_len), got {mask_shape}"
+                )
+            q, k = apply_rope(q, k, positions)
+
+        if kv_cache is not None:
+            k, v = kv_cache.update(layer_idx, k, v)
+
+        if self.ssmax_scale is not None:
+            assert n_visible is not None
             scale = self.ssmax_scale.float().view(1, self._n_heads, 1, 1) * torch.log(
                 n_visible.to(torch.float32)
             )
@@ -433,11 +531,19 @@ class TransformerBlock(nn.Module):
     """
 
     def __init__(
-        self, d_model: int, n_heads: int, d_ff: int, *, use_ssmax: bool = False
+        self,
+        d_model: int,
+        n_heads: int,
+        d_ff: int,
+        *,
+        use_ssmax: bool = False,
+        use_rope: bool = False,
     ) -> None:
         super().__init__()
         self.attn_norm = RMSNorm(d_model)
-        self.attn = MultiHeadSelfAttention(d_model, n_heads, use_ssmax=use_ssmax)
+        self.attn = MultiHeadSelfAttention(
+            d_model, n_heads, use_ssmax=use_ssmax, use_rope=use_rope
+        )
         self.ffn_norm = RMSNorm(d_model)
         self.ffn = SwiGLUFeedForward(d_model, d_ff)
 

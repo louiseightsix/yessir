@@ -564,3 +564,44 @@ def test_config_import_does_not_load_torch():
         "assert 'torch' not in sys.modules, 'importing the config loaded torch'\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_use_rope_defaults_backwards_compat_and_validation():
+    # Defaults to False on both variants.
+    assert SuccessorConfig().use_rope is False
+    assert SuccessorArConfig().use_rope is False
+    assert SuccessorClsConfig().use_rope is False
+
+    # Backwards compatibility: legacy config.json dicts lacking `use_rope` default to False.
+    legacy_ar = SuccessorArConfig().to_dict()
+    del legacy_ar["use_rope"]
+    assert SuccessorArConfig.from_dict(legacy_ar).use_rope is False
+
+    legacy_cls = SuccessorClsConfig().to_dict()
+    del legacy_cls["use_rope"]
+    assert SuccessorClsConfig.from_dict(legacy_cls).use_rope is False
+
+    # Round-trip when enabled on ar, cls nope, and cls token_type_nope.
+    ar_rope = SuccessorArConfig(use_rope=True)
+    assert (
+        SuccessorArConfig.from_dict(json.loads(json.dumps(ar_rope.to_dict())))
+        == ar_rope
+    )
+    for mode in (EmbeddingMode.NOPE, EmbeddingMode.TOKEN_TYPE_NOPE):
+        cls_rope = SuccessorClsConfig(embedding_mode=mode, use_rope=True)
+        assert (
+            SuccessorClsConfig.from_dict(json.loads(json.dumps(cls_rope.to_dict())))
+            == cls_rope
+        )
+
+    # Combining use_rope=True with cls token_type_pe is rejected.
+    with pytest.raises(
+        ValueError, match="cannot be combined with embedding_mode='token_type_pe'"
+    ):
+        SuccessorClsConfig(embedding_mode=EmbeddingMode.TOKEN_TYPE_PE, use_rope=True)
+
+    # Odd d_head is rejected when use_rope=True (256 + 4 = 260, 260 // 4 = 65).
+    with pytest.raises(ValueError, match="even d_head"):
+        SuccessorArConfig(d_scratch=4, n_heads=4, use_rope=True)
+    # Odd d_head remains allowed when use_rope=False.
+    assert SuccessorArConfig(d_scratch=4, n_heads=4, use_rope=False).d_model == 260

@@ -32,7 +32,7 @@ from experiments.successor.inputs import (
 from experiments.successor.reference import reference_step
 from yessir.alphabet import SymbolSet
 from yessir.batch import collate
-from yessir.blocks import TransformerBlock
+from yessir.blocks import TransformerBlock, apply_rope
 from yessir.embedding import SubspaceEmbedding
 from yessir.example import Example
 from yessir.heads import HeadType, ParallelClassificationHead, SubspaceLMHead
@@ -117,9 +117,7 @@ def get_subspace_slices(embedding: SubspaceEmbedding) -> dict[str, tuple[int, in
     return slices
 
 
-def sequence_layout(
-    base: int, x_len: int, *, include_offset: bool
-) -> tuple[int, int]:
+def sequence_layout(base: int, x_len: int, *, include_offset: bool) -> tuple[int, int]:
     """Return `(x_start, sep_input_pos)` for a `successor` prompt with `base` and `x_len`."""
     x_start = base + 4 if include_offset else base + 2
     sep_input_pos = x_start + x_len
@@ -203,6 +201,9 @@ def decompose_layer_attention(
     q = layer.attn.q_proj(h_attn).view(head_shape).transpose(1, 2)
     k = layer.attn.k_proj(h_attn).view(head_shape).transpose(1, 2)
     v = layer.attn.v_proj(h_attn).view(head_shape).transpose(1, 2)
+    if layer.attn.use_rope:
+        positions = torch.arange(seq_len, device=q.device).unsqueeze(0)
+        q, k = apply_rope(q, k, positions)
     q = apply_ssmax_q_scale(q, layer.attn)
 
     scores = torch.matmul(q.float(), k.float().transpose(-2, -1)) * scale
@@ -360,9 +361,7 @@ def classify_key_roles(
     if not (0 <= step_k <= x_len):
         raise ValueError(f"step_k ({step_k}) must lie in 0..{x_len}")
 
-    x_start, sep_input_pos = sequence_layout(
-        base, x_len, include_offset=include_offset
-    )
+    x_start, sep_input_pos = sequence_layout(base, x_len, include_offset=include_offset)
     query_pos = sep_input_pos + step_k
 
     alpha_match_pos: int | None = None
@@ -693,9 +692,7 @@ def _build_showcase_example(
 
     base = len(problem.alphabet)
     x_len = len(problem.x)
-    x_start, sep_input_pos = sequence_layout(
-        base, x_len, include_offset=include_offset
-    )
+    x_start, sep_input_pos = sequence_layout(base, x_len, include_offset=include_offset)
     seq_len = len(example.input_ids)
     rank_by_sym = {sym: idx for idx, sym in enumerate(problem.alphabet)}
 

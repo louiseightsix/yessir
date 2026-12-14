@@ -1,6 +1,6 @@
 # Successor — Autoregressive Variant (`ar`)
 
-The `ar` variant (`experiments/successor/variants/ar/`) frames [the `successor` task](../task.md) as pure language-model autoregressive next-token prediction through `SubspaceLMHead` (parameter-free readout of the 256-d token subspace; `input_ids` only, with `token_type_ids=None` and `position_ids=None` so the decoding loop passes zero side-channel metadata and only checks `next_tok == [EOS]`).
+The `ar` variant (`experiments/successor/variants/ar/`) frames [the `successor` task](../task.md) as pure language-model autoregressive next-token prediction through `SubspaceLMHead` (parameter-free readout of the 256-d token subspace; `input_ids` only, with `token_type_ids=None` and `position_ids=None` so the decoding loop passes zero side-channel metadata and only checks `next_tok == [EOS]`). Passing `--use-rope` (`use_rope=True` on `SuccessorConfig`, default `False`) enables standard 1D RoPE inside attention so `ar` can be compared with relative 1D positions while remaining strictly `input_ids`-only.
 
 For an input `x` of length `L`, the complete ground-truth output sequence has length `L + 1`: the `L` successor symbols `o_0, ..., o_{L-1}` followed by `[EOS]`.
 
