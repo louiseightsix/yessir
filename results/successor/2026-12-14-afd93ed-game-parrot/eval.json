@@ -1,0 +1,10 @@
+{
+  "exact_match": 1.0,
+  "step_accuracy": 1.0,
+  "halt_accuracy": 1.0,
+  "wrap_around_accuracy": 1.0,
+  "ood_alphabet_size_exact_match": 0.998,
+  "ood_alphabet_size_step_accuracy": 0.99975,
+  "ood_alphabet_size_halt_accuracy": 1.0,
+  "ood_alphabet_size_wrap_around_accuracy": 1.0
+}
