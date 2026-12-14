@@ -895,3 +895,172 @@ def test_all_addition_variant_datasets_forward_exclude_length_range():
                 assert not (4 <= len_b <= 5)
                 if not include_alphabet and ex.example.token_type_ids is not None:
                     assert TokenType.ALPHABET not in ex.example.token_type_ids
+
+
+def test_dispatch_addition_ar_and_cls_with_use_rope(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    ar_dir = tmp_path / "2026-12-14-0000000-rope-ar"
+    ar_eval = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "addition",
+            "ar",
+            "--out-dir",
+            str(ar_dir),
+            "--bases",
+            "2,4",
+            "--min-length",
+            "1",
+            "--max-length",
+            "3",
+            "--eval-ood-bases",
+            "3",
+            "--eval-extrap-max-length",
+            "5",
+            "--use-rope",
+            "--use-ssmax",
+            "--max-steps",
+            "4",
+            "--log-every",
+            "2",
+            "--batch-size",
+            "4",
+            "--num-eval-problems",
+            "4",
+            "--eval-batch-size",
+            "2",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--d-scratch",
+            "0",
+        ],
+    )
+    assert ar_eval is not None
+    out = capsys.readouterr().out
+    assert "ssmax=True, rope=True" in out
+    ar_cfg = json.loads((ar_dir / "config.json").read_text(encoding="utf-8"))
+    assert ar_cfg["config"]["use_rope"] is True
+    assert ar_cfg["config"]["use_ssmax"] is True
+
+    cls_dir = tmp_path / "2026-12-14-0000000-rope-cls"
+    cls_eval = run_experiments_cli(
+        EXPERIMENTS,
+        [
+            "addition",
+            "cls",
+            "--out-dir",
+            str(cls_dir),
+            "--bases",
+            "2,4",
+            "--min-length",
+            "1",
+            "--max-length",
+            "3",
+            "--eval-ood-bases",
+            "none",
+            "--eval-extrap-max-length",
+            "none",
+            "--no-eval-permuted-canonical",
+            "--embedding-mode",
+            "token_type_nope",
+            "--use-rope",
+            "--max-steps",
+            "2",
+            "--log-every",
+            "2",
+            "--batch-size",
+            "4",
+            "--num-eval-problems",
+            "4",
+            "--eval-batch-size",
+            "2",
+            "--n-layers",
+            "1",
+            "--n-heads",
+            "4",
+            "--d-ff",
+            "32",
+            "--no-fixed-d-model",
+            "--d-scratch",
+            "16",
+        ],
+    )
+    assert cls_eval is not None
+    out_cls = capsys.readouterr().out
+    assert "rope=True" in out_cls
+    cls_cfg = json.loads((cls_dir / "config.json").read_text(encoding="utf-8"))
+    assert cls_cfg["config"]["use_rope"] is True
+    assert cls_cfg["config"]["embedding_mode"] == "token_type_nope"
+
+
+def test_rope_batched_kv_cache_matches_uncached_rollout_across_addition_variants():
+    """Batched KV-cached evaluation with `use_rope=True` matches uncached single-problem rollout."""
+    from itertools import islice
+
+    from experiments.addition.inputs import EmbeddingMode, iter_problems
+    from experiments.addition.variants.addressed_ar.evaluation import (
+        evaluate_addressed_ar,
+    )
+    from experiments.addition.variants.addressed_step_ar.evaluation import (
+        evaluate_addressed_step_ar,
+    )
+    from experiments.addition.variants.ar.evaluation import evaluate_ar
+    from yessir.heads import HeadType
+    from yessir.model import Transformer
+    from yessir.training import seed_everything
+
+    problems = list(
+        islice(iter_problems(bases=(2, 4, 8), min_length=1, max_length=5, seed=77), 8)
+    )
+    seed_everything(7)
+    model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=2,
+        n_heads=4,
+        d_ff=32,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=16,
+        use_ssmax=True,
+        use_rope=True,
+    ).eval()
+
+    # Comparing `batch_size=1` (no padding) vs `batch_size=4` (mixed lengths + left-padding,
+    # including left-padded tails after cached headers in `addressed_step_ar`) verifies
+    # exact RoPE position invariance under batched KV-cached decoding.
+    assert evaluate_ar(model, problems, num_problems=8, batch_size=4) == evaluate_ar(
+        model, problems, num_problems=8, batch_size=1
+    )
+    assert evaluate_addressed_ar(
+        model,
+        problems,
+        num_problems=8,
+        batch_size=4,
+        use_value_token=True,
+        permute_operands=True,
+    ) == evaluate_addressed_ar(
+        model,
+        problems,
+        num_problems=8,
+        batch_size=1,
+        use_value_token=True,
+        permute_operands=True,
+    )
+    assert evaluate_addressed_step_ar(
+        model,
+        problems,
+        num_problems=8,
+        batch_size=4,
+        embedding_mode=EmbeddingMode.NOPE,
+    ) == evaluate_addressed_step_ar(
+        model,
+        problems,
+        num_problems=8,
+        batch_size=1,
+        embedding_mode=EmbeddingMode.NOPE,
+    )

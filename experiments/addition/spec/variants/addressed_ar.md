@@ -1,6 +1,6 @@
 # Addition — Addressed Full-Trace Autoregressive Variant (`addressed_ar`)
 
-The `addressed_ar` variant (`experiments/addition/variants/addressed_ar/`) frames [the `addition` task](../task.md) as pure language-model full-trace autoregressive next-token prediction through `SubspaceLMHead` (`input_ids` only, with `token_type_ids=None` and `position_ids=None`), where every operand digit and every trace step is paired with its **explicit column index written as a base-`B` numeral in the prompt's own alphabet**.
+The `addressed_ar` variant (`experiments/addition/variants/addressed_ar/`) frames [the `addition` task](../task.md) as pure language-model full-trace autoregressive next-token prediction through `SubspaceLMHead` (`input_ids` only, with `token_type_ids=None` and `position_ids=None`), where every operand digit and every trace step is paired with its **explicit column index written as a base-`B` numeral in the prompt's own alphabet**. Passing `--use-rope` (`use_rope=True` on `AdditionConfig`, default `False`) enables standard 1D RoPE inside attention while remaining strictly `input_ids`-only.
 
 Why explicit in-sequence column addresses:
 - In [`ar`](ar.md), pure language-model generation (`input_ids` only) has no side-channel `position_ids`, so aligning column `k` relies on counting tokens from `[SEP]` under causal masking (where attention softmax weights dilute over long sequences).

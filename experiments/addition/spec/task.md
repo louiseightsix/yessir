@@ -144,6 +144,8 @@ All three modes keep the exact same `input_ids` (including `[BOS]` and all three
 - **`TOKEN_TYPE_NOPE`**: attaches `token_type_ids` only (`position_ids=None`).
 - **`NOPE`**: attaches neither (`token_type_ids=None`, `position_ids=None`).
 
+All six variants also support optional 1D Rotary Position Embeddings (`--use-rope` / `use_rope=True` on `AdditionConfig`, default `False`; requires an even `d_head = d_model // n_heads` and composes with `use_ssmax=True`), applying standard relative 1D RoPE inside attention without adding side-channel `token_type_ids` or `position_ids`. In the step-harnessed variants, `use_rope=True` is permitted with `nope` and `token_type_nope` and rejected with `token_type_pe` (to avoid mixing global 1D RoPE with section-resetting sinusoidal PE).
+
 ## 3. Evaluation Metrics (`experiments/addition/evaluation.py`)
 
 Evaluation over a set of problems runs **free-running greedy rollout** across every evaluated problem (with no ground-truth carry, output, or intra-step token conditioning during evaluation) and reports nine accuracy metrics in `0.0..1.0` (`EvalMetrics`) with identical denominators across variants, together with four first-error rates (one per `FirstErrorType`), each the fraction of all evaluated problems whose first error falls in that category:

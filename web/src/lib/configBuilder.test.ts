@@ -603,6 +603,32 @@ describe("addition cross-field validation", () => {
     assert.equal(validate("addition", "ar", { batch_size: 256, grad_accum_steps: 3 }).valid, false);
     assert.equal(validate("addition", "ar", { seed: 999, eval_seed: 999 }).valid, false);
 
+    // use_rope rules: forbidden with token_type_pe, allowed with nope / token_type_nope and pure-LM variants, requires even d_head
+    for (const stepVariant of ["cls", "step_fork", "step_ar", "addressed_step_ar"] as const) {
+      assert.equal(
+        validate("addition", stepVariant, { embedding_mode: "token_type_pe", use_rope: true }).valid,
+        false,
+      );
+      assert.equal(
+        validate("addition", stepVariant, { embedding_mode: "nope", use_rope: true }).valid,
+        true,
+      );
+      assert.equal(
+        validate("addition", stepVariant, { embedding_mode: "token_type_nope", use_rope: true }).valid,
+        true,
+      );
+    }
+    assert.equal(validate("addition", "ar", { use_rope: true }).valid, true);
+    assert.equal(validate("addition", "addressed_ar", { use_rope: true, use_ssmax: true }).valid, true);
+    assert.equal(
+      validate("addition", "ar", { d_scratch: 4, n_heads: 4, use_rope: false }).valid,
+      true,
+    );
+    assert.equal(
+      validate("addition", "ar", { d_scratch: 4, n_heads: 4, use_rope: true }).valid,
+      false,
+    );
+
     // Draft blocks cross-field validation
     const draftRes = validate("addition", "ar", {}, { max_steps: "" });
     assert.equal(draftRes.valid, false);

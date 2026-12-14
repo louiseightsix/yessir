@@ -1,6 +1,6 @@
 # Addition — Full-Trace Autoregressive Variant (`ar`)
 
-The `ar` variant (`experiments/addition/variants/ar/`) frames [the `addition` task](../task.md) as pure language-model full-trace autoregressive next-token prediction through `SubspaceLMHead` (`input_ids` only, with `token_type_ids=None` and `position_ids=None`).
+The `ar` variant (`experiments/addition/variants/ar/`) frames [the `addition` task](../task.md) as pure language-model full-trace autoregressive next-token prediction through `SubspaceLMHead` (`input_ids` only, with `token_type_ids=None` and `position_ids=None`). Passing `--use-rope` (`use_rope=True` on `AdditionConfig`, default `False`) enables standard 1D RoPE inside attention so `ar` can be compared with relative 1D positions while remaining strictly `input_ids`-only.
 
 Unlike [`cls`](cls.md) and [`step_ar`](step_ar.md)—where an external harness updates the carry slot, strips transient step tokens between columns, and optionally attaches section `token_type_ids` / `position_ids`—`ar` feeds the problem prompt once as raw `input_ids` and lets the model generate the entire multi-column trace into its own context until `[EOS]`, passing zero side-channel metadata during generation. Holding `SubspaceLMHead` and `input_ids`-only (`nope`) embeddings fixed, comparing `ar` against [`step_ar`](step_ar.md) (`--embedding-mode nope`) isolates free-running unrolled scratchpad execution against per-step external state rewriting.
 

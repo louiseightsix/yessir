@@ -770,6 +770,61 @@ def test_json_round_trip():
     assert restored_addr_ar.include_alphabet is False
 
 
+def test_use_rope_defaults_backwards_compat_and_validation():
+    for cfg_cls in (
+        AdditionConfig,
+        AdditionClsConfig,
+        AdditionStepForkConfig,
+        AdditionStepArConfig,
+        AdditionArConfig,
+        AdditionAddressedStepArConfig,
+        AdditionAddressedArConfig,
+    ):
+        assert cfg_cls().use_rope is False
+
+    # Backwards compatibility: legacy config.json dicts lacking `use_rope` default to False.
+    for cfg_cls in (
+        AdditionClsConfig,
+        AdditionStepForkConfig,
+        AdditionStepArConfig,
+        AdditionArConfig,
+        AdditionAddressedStepArConfig,
+        AdditionAddressedArConfig,
+    ):
+        legacy = cfg_cls().to_dict()
+        del legacy["use_rope"]
+        assert cfg_cls.from_dict(legacy).use_rope is False
+
+    # Pure-LM variants accept `use_rope=True` (and compose with `use_ssmax=True`) and round-trip JSON.
+    for cfg_cls in (AdditionArConfig, AdditionAddressedArConfig):
+        rope_cfg = cfg_cls(use_rope=True, use_ssmax=True)
+        assert cfg_cls.from_dict(json.loads(json.dumps(rope_cfg.to_dict()))) == rope_cfg
+
+    # Step-harnessed variants allow `use_rope=True` with `nope` / `token_type_nope` and reject `token_type_pe`.
+    for cfg_cls in (
+        AdditionClsConfig,
+        AdditionStepForkConfig,
+        AdditionStepArConfig,
+        AdditionAddressedStepArConfig,
+    ):
+        for mode in (EmbeddingMode.NOPE, EmbeddingMode.TOKEN_TYPE_NOPE):
+            rope_step = cfg_cls(embedding_mode=mode, use_rope=True)
+            assert (
+                cfg_cls.from_dict(json.loads(json.dumps(rope_step.to_dict())))
+                == rope_step
+            )
+        with pytest.raises(
+            ValueError,
+            match="use_rope=True cannot be combined with embedding_mode='token_type_pe'",
+        ):
+            cfg_cls(embedding_mode=EmbeddingMode.TOKEN_TYPE_PE, use_rope=True)
+
+    # Odd d_head is rejected when use_rope=True (256 + 4 = 260, 260 // 4 = 65).
+    with pytest.raises(ValueError, match="use_rope requires an even d_head"):
+        AdditionArConfig(d_scratch=4, n_heads=4, use_rope=True)
+    assert AdditionArConfig(d_scratch=4, n_heads=4, use_rope=False).use_rope is False
+
+
 def test_config_import_does_not_load_torch():
     code = (
         "import sys\n"

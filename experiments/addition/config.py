@@ -120,6 +120,7 @@ class AdditionConfig(ExperimentConfig):
     d_ff: int = field(default=1376, metadata={"domain": "int >= 1", "step": 32})
     d_scratch: int = field(default=256, metadata={"domain": "int >= 0", "step": 16})
     use_ssmax: bool = False
+    use_rope: bool = False
 
     # Training & logging
     max_steps: int = field(
@@ -327,6 +328,12 @@ class AdditionConfig(ExperimentConfig):
         if self.d_model % self.n_heads != 0:
             raise ValueError(
                 f"d_model ({self.d_model}) must be divisible by n_heads ({self.n_heads})"
+            )
+        if self.use_rope and (self.d_model // self.n_heads) % 2 != 0:
+            raise ValueError(
+                f"use_rope requires an even d_head (d_model // n_heads), "
+                f"got d_head={self.d_model // self.n_heads} "
+                f"(d_model={self.d_model}, n_heads={self.n_heads})"
             )
         if self.d_ff <= 0:
             raise ValueError(f"d_ff must be > 0, got {self.d_ff}")
@@ -605,6 +612,12 @@ class AdditionStepConfig(AdditionConfig):
                 f"d_position must be a non-negative even int, got {self.d_position}"
             )
         if self.embedding_mode == EmbeddingMode.TOKEN_TYPE_PE:
+            if self.use_rope:
+                raise ValueError(
+                    "use_rope=True cannot be combined with embedding_mode='token_type_pe' "
+                    "(section-resetting sinusoidal PE conflicts with global 1D RoPE); "
+                    "use embedding_mode='nope' or 'token_type_nope'"
+                )
             if self.d_position < 4:
                 raise ValueError(
                     f"d_position must be >= 4 when embedding_mode is 'token_type_pe' "
