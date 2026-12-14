@@ -42,6 +42,7 @@ def _make_tiny_model(
     n_heads: int = 4,
     d_position: int = 16,
     d_scratch: int = 32,
+    use_rope: bool = False,
     seed: int = 7,
 ) -> Transformer:
     torch.manual_seed(seed)
@@ -61,6 +62,7 @@ def _make_tiny_model(
             use_token_type=False,
             d_position=0,
             d_scratch=d_scratch,
+            use_rope=use_rope,
         )
     else:
         model = Transformer(
@@ -72,28 +74,33 @@ def _make_tiny_model(
             use_token_type=use_tt,
             d_position=eff_d_pos,
             d_scratch=d_scratch,
+            use_rope=use_rope,
         )
     model.eval()
     return model
 
 
 @pytest.mark.parametrize(
-    ("variant", "embedding_mode", "include_offset"),
+    ("variant", "embedding_mode", "include_offset", "use_rope"),
     [
-        ("ar", EmbeddingMode.NOPE, False),
-        ("ar", EmbeddingMode.NOPE, True),
-        ("cls", EmbeddingMode.NOPE, False),
-        ("cls", EmbeddingMode.TOKEN_TYPE_NOPE, False),
-        ("cls", EmbeddingMode.TOKEN_TYPE_PE, False),
-        ("cls", EmbeddingMode.TOKEN_TYPE_PE, True),
+        ("ar", EmbeddingMode.NOPE, False, False),
+        ("ar", EmbeddingMode.NOPE, True, False),
+        ("ar", EmbeddingMode.NOPE, False, True),
+        ("cls", EmbeddingMode.NOPE, False, False),
+        ("cls", EmbeddingMode.NOPE, False, True),
+        ("cls", EmbeddingMode.TOKEN_TYPE_NOPE, False, False),
+        ("cls", EmbeddingMode.TOKEN_TYPE_NOPE, False, True),
+        ("cls", EmbeddingMode.TOKEN_TYPE_PE, False, False),
+        ("cls", EmbeddingMode.TOKEN_TYPE_PE, True, False),
     ],
 )
 def test_trace_forward_matches_model_forward(
     variant: str,
     embedding_mode: EmbeddingMode,
     include_offset: bool,
+    use_rope: bool,
 ) -> None:
-    model = _make_tiny_model(variant, embedding_mode=embedding_mode)
+    model = _make_tiny_model(variant, embedding_mode=embedding_mode, use_rope=use_rope)
     problems = [
         SuccessorProblem(alphabet=(1, 2, 3, 4, 5), x=(1, 5, 3, 4), offset=1),
         SuccessorProblem(
@@ -460,6 +467,7 @@ def test_cli_round_trip_writes_default_circuit_json(tmp_path: Path) -> None:
         loaded = json.loads(out_file.read_text(encoding="utf-8"))
         assert loaded["variant"] == variant
         assert loaded["run_name"] == run_dir.name
+        assert loaded["model"]["use_rope"] is False
         assert len(loaded["examples"]) == 2
         assert loaded["analysis"]["num_problems"] == 6
         assert payload["schema_version"] == SCHEMA_VERSION
@@ -760,7 +768,11 @@ def test_all_step_halt_accuracy_catches_premature_halt() -> None:
     # cls: problem 0 predicts correct final FLAG_FINISHED but prematurely halts at k=1;
     # problem 1 predicts exact flags at all steps.
     cls_index = _build_problem_eval_index(
-        problems, outputs_list, variant="cls", include_offset=False, device=torch.device("cpu")
+        problems,
+        outputs_list,
+        variant="cls",
+        include_offset=False,
+        device=torch.device("cpu"),
     )
     seq_len = 20
     sym_logits = torch.full((2, seq_len, VOCAB_SIZE), -5.0)
@@ -785,7 +797,11 @@ def test_all_step_halt_accuracy_catches_premature_halt() -> None:
 
     # ar: problem 0 predicts [EOS] at k=L but also prematurely predicts [EOS] at k=1.
     ar_index = _build_problem_eval_index(
-        problems, outputs_list, variant="ar", include_offset=False, device=torch.device("cpu")
+        problems,
+        outputs_list,
+        variant="ar",
+        include_offset=False,
+        device=torch.device("cpu"),
     )
     ar_logits = torch.full((2, seq_len, VOCAB_SIZE), -5.0)
     for b_idx, outs in enumerate(outputs_list):
@@ -874,3 +890,126 @@ def test_mixed_alphabet_section_mean_ablation_and_zero_offset_showcase() -> None
     assert len(sym_steps) == 3
     assert all(s["alpha_match_pos"] is None for s in sym_steps)
     assert all(s["alpha_target_pos"] is not None for s in sym_steps)
+
+
+def test_rope_causal_patching_and_checkpoint_loading(tmp_path: Path) -> None:
+    from experiments.successor.circuit_causal import (
+        _forward_from_layer,
+        _forward_with_mean_ablation,
+    )
+    from experiments.successor.evaluate_corruption import (
+        load_successor_model_from_run_dir,
+    )
+
+    cfg = SuccessorArConfig(
+        alphabet_size=5,
+        x_length=4,
+        symbol_pool_size=12,
+        n_layers=2,
+        n_heads=4,
+        d_ff=64,
+        d_scratch=32,
+        use_rope=True,
+    )
+    model = _make_tiny_model(
+        "ar",
+        n_layers=cfg.n_layers,
+        n_heads=cfg.n_heads,
+        d_scratch=cfg.effective_d_scratch,
+        use_rope=True,
+        seed=83,
+    )
+    run_dir = tmp_path / "run-ar-rope"
+    run_dir.mkdir()
+    (run_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "experiment": "successor",
+                "variant": "ar",
+                "config": cfg.to_dict(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    torch.save(model.state_dict(), run_dir / "model.pt")
+
+    from yessir.blocks import TransformerBlock
+
+    loaded_model, loaded_cfg, variant = load_successor_model_from_run_dir(run_dir)
+    assert variant == "ar"
+    assert loaded_cfg.use_rope is True
+    assert all(
+        isinstance(layer, TransformerBlock) and layer.attn.use_rope
+        for layer in loaded_model.layers
+    )
+
+    problems = list(
+        itertools.islice(
+            iter_problems(
+                alphabet_size=5,
+                offsets=(1,),
+                x_length=4,
+                symbol_pool=tuple(range(12)),
+                seed=83,
+            ),
+            8,
+        )
+    )
+    examples = [
+        build_example(
+            p.alphabet,
+            p.x,
+            output=tuple(
+                reference_step(p.alphabet, p.x, k, offset=p.offset)[0]
+                for k in range(len(p.x))
+            ),
+            embedding_mode=EmbeddingMode.NOPE,
+        )
+        for p in problems
+    ]
+    batch = collate(examples)
+    trace = trace_forward(loaded_model, batch.input_ids)
+    with torch.no_grad():
+        ref_logits = loaded_model(batch.input_ids, lengths=None)
+    assert isinstance(ref_logits, torch.Tensor)
+    assert isinstance(trace.logits, torch.Tensor)
+    assert torch.allclose(trace.logits, ref_logits, atol=1e-5)
+
+    # _forward_from_layer and _forward_with_mean_ablation match exact model.forward under RoPE.
+    suffix_logits = _forward_from_layer(
+        loaded_model,
+        trace.residual_states[1],
+        start_layer=0,
+        run_start_ffn=True,
+    )
+    assert isinstance(suffix_logits, torch.Tensor)
+    assert torch.allclose(suffix_logits, ref_logits, atol=1e-5)
+
+    keep_all = torch.ones((2, 4), dtype=torch.bool)
+    kept_logits = _forward_with_mean_ablation(
+        loaded_model, batch, keep_all, trace.head_outputs.mean(dim=1)
+    )
+    assert isinstance(kept_logits, torch.Tensor)
+    assert torch.allclose(kept_logits, ref_logits, atol=1e-5)
+
+    # Full causal analysis (activation patching, ablation, Q/K/V path patching) runs cleanly.
+    payload = analyse_model(
+        loaded_model,
+        problems,
+        variant="ar",
+        include_offset=False,
+        embedding_mode=EmbeddingMode.NOPE,
+        run_name="ar-rope-causal",
+        seed=83,
+        num_showcase_examples=2,
+        include_causal=True,
+        symbol_pool=tuple(range(12)),
+        causal_num_pairs=6,
+        causal_max_active_heads=6,
+        causal_edge_threshold=0.0,
+    )
+    assert payload["schema_version"] == SCHEMA_VERSION
+    assert payload["model"]["use_rope"] is True
+    assert payload["causal"]["ablation"]["minimal_circuit"]["total_heads"] == 8
+    for edge in payload["causal"]["graph"]["edges"]:
+        assert edge["channel"] in ("Q", "K", "V", "direct")

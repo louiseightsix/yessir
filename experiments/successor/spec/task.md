@@ -88,6 +88,8 @@ Because [`ar`](variants/ar.md) is a pure language-model variant where the genera
 - **`token_type_nope`**: attaches `token_type_ids` only (`position_ids=None`).
 - **`nope`**: attaches neither (`token_type_ids=None`, `position_ids=None`; Kazemnejad et al., 2023).
 
+Both variants also support optional 1D Rotary Position Embeddings (`--use-rope` / `use_rope=True` on `SuccessorConfig`, default `False`; requires an even `d_head = d_model // n_heads`), applying standard relative 1D RoPE inside attention without adding side-channel `token_type_ids` or `position_ids`. In `cls`, `use_rope=True` is permitted with `nope` and `token_type_nope` and rejected with `token_type_pe` (to avoid mixing global 1D RoPE with section-resetting sinusoidal PE).
+
 ### Output-Token Corruption (Training & Evaluation Probe)
 
 Because ground-truth `o_k = s_{(rank(x_k) + n) mod B}` does not depend on earlier output tokens `o_{<k}`, corrupting earlier output tokens in `input_ids` isolates whether a model relies on output-token identities (or `[SEP]` delimiter shortcuts) rather than pure positional/section indexing:

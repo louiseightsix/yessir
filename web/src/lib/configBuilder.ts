@@ -200,6 +200,7 @@ function checkEmbeddingAndDModel(
   const dScratch = Number(values.d_scratch);
   const nHeads = Number(values.n_heads);
   const hasHarness = fieldNames.has("d_position") || fieldNames.has("embedding_mode");
+  const useRope = fieldNames.has("use_rope") && Boolean(values.use_rope);
 
   let dModel: number;
   if (hasHarness) {
@@ -213,6 +214,13 @@ function checkEmbeddingAndDModel(
     const dPosition = Number(values.d_position);
     const usesPe = embeddingMode === "token_type_pe";
     const isEvenNonNeg = Number.isInteger(dPosition) && dPosition >= 0 && dPosition % 2 === 0;
+
+    if (usesPe && useRope) {
+      onlyIfFailing.push({
+        ok: false,
+        text: "use_rope=True cannot be combined with embedding_mode='token_type_pe' (section-resetting sinusoidal PE conflicts with global 1D RoPE); use embedding_mode='nope' or 'token_type_nope'",
+      });
+    }
 
     if (!isEvenNonNeg) {
       always.push({
@@ -249,10 +257,20 @@ function checkEmbeddingAndDModel(
     dModel = VOCAB_SIZE + dScratch;
   }
 
+  const dividesDModel = nHeads > 0 && Number.isInteger(dModel) && dModel % nHeads === 0;
   always.push({
-    ok: nHeads > 0 && Number.isInteger(dModel) && dModel % nHeads === 0,
+    ok: dividesDModel,
     text: `n_heads ${nHeads} divides d_model ${dModel}`,
   });
+  if (useRope && dividesDModel) {
+    const dHead = dModel / nHeads;
+    if (dHead % 2 !== 0) {
+      onlyIfFailing.push({
+        ok: false,
+        text: `use_rope requires an even d_head (d_model // n_heads), got d_head=${dHead} (d_model=${dModel}, n_heads=${nHeads})`,
+      });
+    }
+  }
 
   return dModel;
 }

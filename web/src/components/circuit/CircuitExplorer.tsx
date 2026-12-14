@@ -183,6 +183,7 @@ export default function CircuitExplorer({ runName, circuitUrl, comparableRuns }:
             <span className="circuit-badge">{activeCircuit.variant}</span>
             <span className="circuit-badge">{m.head_type}</span>
             <span className="circuit-badge">{m.embedding_mode}</span>
+            {m.use_rope && <span className="circuit-badge">rope</span>}
             <span className="circuit-badge">
               {m.n_layers}L × {m.n_heads}H · d={m.d_model} · ff={m.d_ff}
             </span>

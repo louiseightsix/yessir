@@ -237,6 +237,7 @@ def test_transformer_device_property_tracks_module_device():
     assert model.device.type == "meta"
 
 
+@pytest.mark.parametrize("use_rope", [False, True])
 @pytest.mark.parametrize("use_ssmax", [False, True])
 @pytest.mark.parametrize(
     ("use_token_type", "d_position"),
@@ -251,6 +252,7 @@ def test_transformer_left_padded_kv_cache_rollout_matches_single_example_uncache
     use_token_type: bool,
     d_position: int,
     use_ssmax: bool,
+    use_rope: bool,
 ):
     torch.manual_seed(11)
     model = Transformer(
@@ -262,6 +264,7 @@ def test_transformer_left_padded_kv_cache_rollout_matches_single_example_uncache
         d_position=d_position,
         d_scratch=16,
         use_ssmax=use_ssmax,
+        use_rope=use_rope,
     )
     model.eval()
 
@@ -385,3 +388,40 @@ def test_transformer_kv_cache_rejects_grad_enabled_and_bad_key_mask():
 
     with torch.no_grad(), pytest.raises(ValueError, match="key_padding_mask"):
         model(batch.input_ids, key_padding_mask=torch.ones((1, 2), dtype=torch.bool))
+
+
+def test_transformer_use_rope_right_padding_invariance_and_odd_d_head():
+    torch.manual_seed(23)
+    model = Transformer(
+        head_type=HeadType.SUBSPACE_LM,
+        n_layers=2,
+        n_heads=4,
+        d_ff=64,
+        use_token_type=False,
+        d_position=0,
+        d_scratch=16,
+        use_rope=True,
+    )
+    short_ex = Example(input_ids=(10, 20, 30))
+    long_ex = Example(input_ids=(10, 20, 30, 40, 50, 60))
+    solo_batch = collate([short_ex])
+    padded_batch = collate([short_ex, long_ex])
+
+    solo_logits = model(solo_batch.input_ids)
+    padded_logits = model(padded_batch.input_ids)
+    assert isinstance(solo_logits, torch.Tensor)
+    assert isinstance(padded_logits, torch.Tensor)
+    assert torch.allclose(solo_logits[0], padded_logits[0, :3], atol=1e-5)
+
+    # Odd d_head (260 // 4 == 65) raises ValueError when use_rope=True.
+    with pytest.raises(ValueError, match="even d_head"):
+        Transformer(
+            head_type=HeadType.SUBSPACE_LM,
+            n_layers=1,
+            n_heads=4,
+            d_ff=32,
+            use_token_type=False,
+            d_position=0,
+            d_scratch=4,
+            use_rope=True,
+        )

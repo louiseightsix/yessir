@@ -7,6 +7,7 @@ export interface CircuitModelInfo {
   d_ff: number;
   head_type: string;
   embedding_mode: string;
+  use_rope?: boolean;
   include_offset: boolean;
   subspaces: Record<string, [number, number]>;
 }

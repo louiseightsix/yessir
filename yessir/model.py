@@ -59,6 +59,7 @@ class Transformer(nn.Module):
         d_position: int = 32,
         d_scratch: int = 208,
         use_ssmax: bool = False,
+        use_rope: bool = False,
     ) -> None:
         super().__init__()
         head_type = HeadType(head_type)
@@ -85,6 +86,7 @@ class Transformer(nn.Module):
                     n_heads=n_heads,
                     d_ff=d_ff,
                     use_ssmax=use_ssmax,
+                    use_rope=use_rope,
                 )
                 for _ in range(n_layers)
             ]

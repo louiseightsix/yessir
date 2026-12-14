@@ -82,6 +82,7 @@ def load_successor_model_from_run_dir(
         use_token_type=config.use_token_type,
         d_position=config.effective_d_position,
         d_scratch=config.effective_d_scratch,
+        use_rope=config.use_rope,
     ).to(resolved_device)
     state_dict = torch.load(
         checkpoint_path, map_location=resolved_device, weights_only=True

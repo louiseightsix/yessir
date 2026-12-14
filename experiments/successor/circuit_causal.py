@@ -35,7 +35,7 @@ from experiments.successor.inputs import (
 from experiments.successor.reference import reference_step
 from yessir.alphabet import SymbolSet
 from yessir.batch import Batch, collate
-from yessir.blocks import TransformerBlock
+from yessir.blocks import TransformerBlock, apply_rope
 from yessir.example import Example
 from yessir.heads import SubspaceLMHead
 from yessir.model import Transformer
@@ -279,10 +279,13 @@ def build_counterfactual_pairs(
             if chosen is None:
                 continue
             chosen_k, clean_target, corrupt_target, corrupt_alpha, prefix_out = chosen
-            assert tuple(
-                reference_step(corrupt_alpha, prob.x, j, offset=offset)[0]
-                for j in range(chosen_k)
-            ) == prefix_out
+            assert (
+                tuple(
+                    reference_step(corrupt_alpha, prob.x, j, offset=offset)[0]
+                    for j in range(chosen_k)
+                )
+                == prefix_out
+            )
             pairs.append(
                 CounterfactualPair(
                     clean_example=build_forced_example(
@@ -733,7 +736,9 @@ def _build_problem_eval_index(
             if variant == "ar"
             else None
         ),
-        eos_alpha_mask=eos_alpha_mask.to(device) if eos_alpha_mask is not None else None,
+        eos_alpha_mask=eos_alpha_mask.to(device)
+        if eos_alpha_mask is not None
+        else None,
     )
 
 
@@ -765,7 +770,9 @@ def _evaluate_logits_on_problems(
 
     target_vals = sym_rows.gather(1, eval_index.sym_target.unsqueeze(1)).squeeze(1)
     other_max = (
-        sym_rows.masked_fill(~eval_index.sym_other_mask, float("-inf")).max(dim=1).values
+        sym_rows.masked_fill(~eval_index.sym_other_mask, float("-inf"))
+        .max(dim=1)
+        .values
     )
     mean_sym_margin = float((target_vals - other_max).mean().item())
 
@@ -781,7 +788,9 @@ def _evaluate_logits_on_problems(
             and eval_index.flag_target is not None
             and eval_index.flag_is_final is not None
         )
-        flag_rows = flag_logits[eval_index.sym_b, eval_index.sym_q]  # (N_steps, VOCAB_SIZE)
+        flag_rows = flag_logits[
+            eval_index.sym_b, eval_index.sym_q
+        ]  # (N_steps, VOCAB_SIZE)
         flag_preds = flag_rows.argmax(dim=-1)
         flag_bad = flag_preds != eval_index.flag_target
 
@@ -1287,16 +1296,18 @@ def run_path_patching_graph(
     clean_v: list[torch.Tensor] = []
     clean_attn_totals: list[torch.Tensor] = []
     head_shape = (batch_size, seq_len, n_heads, d_head)
+    rope_positions = torch.arange(seq_len, device=device).unsqueeze(0)
     for l_idx in range(n_layers):
         layer = model.layers[l_idx]
         assert isinstance(layer, TransformerBlock)
         h_clean = layer.attn_norm(clean_res[2 * l_idx].to(dtype=model_dtype))
         q_l = layer.attn.q_proj(h_clean).view(head_shape).transpose(1, 2)
+        k_l = layer.attn.k_proj(h_clean).view(head_shape).transpose(1, 2)
+        if layer.attn.use_rope:
+            q_l, k_l = apply_rope(q_l, k_l, rope_positions)
         q_l = apply_ssmax_q_scale(q_l, layer.attn)
         clean_q.append(q_l.float())
-        clean_k.append(
-            layer.attn.k_proj(h_clean).view(head_shape).transpose(1, 2).float()
-        )
+        clean_k.append(k_l.float())
         clean_v.append(
             layer.attn.v_proj(h_clean).view(head_shape).transpose(1, 2).float()
         )
@@ -1381,12 +1392,12 @@ def run_path_patching_graph(
             k_clean = clean_k[l2][:, h2, :, :]
             v_clean = clean_v[l2][:, h2, :, :]
 
-            q_send = apply_ssmax_q_scale(
-                torch.matmul(h_sender, w_q_h2.transpose(0, 1)),
-                layer_l2.attn,
-                head_idx=h2,
-            ).float()
-            k_send = torch.matmul(h_sender, w_k_h2.transpose(0, 1)).float()
+            q_send = torch.matmul(h_sender, w_q_h2.transpose(0, 1))
+            k_send = torch.matmul(h_sender, w_k_h2.transpose(0, 1))
+            if layer_l2.attn.use_rope:
+                q_send, k_send = apply_rope(q_send, k_send, rope_positions)
+            q_send = apply_ssmax_q_scale(q_send, layer_l2.attn, head_idx=h2).float()
+            k_send = k_send.float()
             v_send = torch.matmul(h_sender, w_v_h2.transpose(0, 1)).float()
 
             for channel, (q_use, k_use, v_use) in (
