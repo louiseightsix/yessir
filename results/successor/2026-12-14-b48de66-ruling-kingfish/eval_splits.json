@@ -1,0 +1,50 @@
+{
+  "id": {
+    "exact_match": 1.0,
+    "step_accuracy": 1.0,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 1.0
+  },
+  "ood_alphabet_size": {
+    "exact_match": 0.7516666666666667,
+    "step_accuracy": 0.900625,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 0.7402597402597403
+  },
+  "ood_alphabet_size_b9": {
+    "exact_match": 1.0,
+    "step_accuracy": 1.0,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 1.0
+  },
+  "ood_alphabet_size_b11": {
+    "exact_match": 1.0,
+    "step_accuracy": 1.0,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 1.0
+  },
+  "ood_alphabet_size_b14": {
+    "exact_match": 0.255,
+    "step_accuracy": 0.701875,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 0.02313624678663239
+  },
+  "ood_offset": {
+    "exact_match": 0.01,
+    "step_accuracy": 0.208125,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 0.09114927344782034
+  },
+  "ood_offset_n3": {
+    "exact_match": 0.02,
+    "step_accuracy": 0.281875,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 0.22845691382765532
+  },
+  "ood_offset_n6": {
+    "exact_match": 0.0,
+    "step_accuracy": 0.134375,
+    "halt_accuracy": 1.0,
+    "wrap_around_accuracy": 0.023645320197044337
+  }
+}
