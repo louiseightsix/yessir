@@ -1,9 +1,9 @@
 # Known Codebase, Tooling, Web UI & Evaluation Issues (`fb90444`)
 
 - **Audited commit:** `fb90444` (`main`)
-- **Synthesised from:**
-  - `A`: [2026-11-30-study-code-review-fb90444.md](2026-11-30-study-code-review-fb90444.md)
-  - `B`: [study-code-review.md](study-code-review.md)
+- **Synthesised from** (both removed when consolidated in `54cc4c2`):
+  - `A`: `2026-11-30-study-code-review-fb90444.md`
+  - `B`: `study-code-review.md`
 - **Scope:** All codebase, CLI/TUI, experiment configuration, evaluation/metric mechanics, web viewer (`web/`), specification/docstring, and test-harness issues remaining at `fb90444`.
 - **Explicitly excluded:** Issues specific to individual historical run artefacts in `results/` (provenance relative to `fb90444`, missing `OUTDATED:` markers on existing runs, historical hardware/step-budget mismatches) and issues specific to individual early study definitions in `studies/*/*.json` (study notes, study-level `headline_metric` choices, per-study sample-size/overlap tuning).
 - **Baseline status on `fb90444`:** Zero `CRITICAL` bugs in core model, attention-masking, optimiser, loss, target-weighted gradient accumulation, reference oracle, or greedy rollout code (`476 passed, 8 deselected` in pytest; `ruff check` and `ty check` clean).

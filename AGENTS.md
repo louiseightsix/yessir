@@ -6,24 +6,23 @@ Guidance for AI coding agents working in this repo. Read it before doing anythin
 
 **yessir** is a set of experiments probing what rule-following behaviour transformers are capable of.
 
-**This project doubles as a learning exercise for Louis**: transformers, training, and running careful experiments. A working result produced by code he hasn't understood is worth little here. The first version of the code was written quickly by an agent and never reviewed. It now lives in `.prototypes/transformadder/` as Louis's internal reference notes, and the live experiment is being rebuilt **one small, reviewed piece at a time**.
+**This project doubles as a learning exercise for Louis**: transformers, training, and running careful experiments. A working result produced by code he hasn't understood is worth little here, so work arrives **one small, reviewed piece at a time**.
 
 ## Repo layout
 
 ```
 AGENTS.md                this file: instructions for agents
-.agents/                 topic-specific instructions, linked from this file
+.agents/                 agent guides, reviewers, reviews, analysis, and skills
 README.md                project intro for humans
 yessir.sh                runner: ./yessir.sh run | browser | test | check | fix | format | uv <args>
 pyproject.toml, uv.lock  one uv project; Python 3.12; package name "yessir"
 yessir/                  shared code: vocabulary, alphabets, model, training, CLI/TUI, artefacts
 yessir/spec/             specs for the shared inputs, model, and training stack
 experiments/successor/   minimal smoke-test and reference experiment
-experiments/addition/    the live addition experiment (see .agents/addition.md)
+experiments/addition/    the live addition experiment
 results/                 results of live experiments, one directory per experiment
 studies/                 studies grouping runs around research questions (`studies/<experiment>/<slug>.json`)
 web/                     static web interface (Astro, pnpm) for browsing results, studies, and configs
-.prototypes/transformadder/  Louis's internal notes: the original, unreviewed exploration (code, tests, spec, notes, ~40 runs)
 ```
 
 ### Rules per directory
@@ -33,13 +32,11 @@ web/                     static web interface (Astro, pnpm) for browsing results
 | `experiments/` | **Kept live.** It runs and `./yessir.sh test` passes. Code arrives in small pieces that Louis has reviewed. |
 | `yessir/` | Only reviewed code that is **clearly shared by more than one experiment**. Don't create abstractions in advance. |
 | `results/` | Only defensible results, or runs explicitly marked as flawed (see [`.agents/results.md`](.agents/results.md)). |
-| `.prototypes/` | **Louis's internal notes. Allowed to rot.** Never mention it in any README. Reference only: read it, learn from it, point to it. Don't maintain it, don't fix it unless asked, and never copy it wholesale into `experiments/` or `yessir/`. Its results are leads, not findings. |
 
 ### Environment
 
 - Use `./yessir.sh` for everything in the live repo. `./yessir.sh run` runs an experiment (opening the interactive config editor by default, or taking CLI flags); `./yessir.sh browser` starts the Astro dev server for `web/` (in agent shells Astro 7 auto-backgrounds and exits—use `./yessir.sh browser stop | status | logs`, or pass `--ignore-lock` to stay in the foreground); `./yessir.sh test` runs the tests in `experiments/` and `yessir/`; `./yessir.sh check` runs `ruff check` and `ty check`; `./yessir.sh fix` typechecks, autofixes lint issues, and formats; `./yessir.sh format` runs `ruff format`; `./yessir.sh uv <args>` runs any uv command (e.g. `./yessir.sh uv add numpy`).
 - There is one venv per OS (`.venv-darwin`, `.venv-linux`), because the same checkout is used from a macOS host and a Linux VM. Don't set a global `UV_PROJECT_ENVIRONMENT`, and don't create or delete venvs unless asked.
-- Prototypes keep their own run instructions (see each prototype's README).
 
 ### Where text goes
 
@@ -47,11 +44,19 @@ web/                     static web interface (Astro, pnpm) for browsing results
 - **Every `README.md` is for a human new to the repo.** It describes what exists *now*. No plans or intentions ("will be", "being rebuilt"), no process, no instructions for agents. If a sentence wouldn't help a newcomer understand what's in front of them, it doesn't belong in a README.
 - The same goes for module docstrings: describe the code, not repo policy.
 
-### Topic files
+### What lives in `.agents/`
 
-- [`.agents/addition.md`](.agents/addition.md): working on the addition experiment.
-- [`.agents/results.md`](.agents/results.md): what may go in `results/`, and how to mark a flawed run.
-- [`.agents/vertex.md`](.agents/vertex.md): running jobs on Vertex AI, and which results bucket jobs write to.
+- Topic guides:
+  - [`.agents/results.md`](.agents/results.md): what may go in `results/`, how to mark flawed or outdated runs, and conventions for `studies/`.
+  - [`.agents/vertex.md`](.agents/vertex.md): running jobs on Vertex AI, and which results bucket jobs write to.
+- Reviewer personas (`.agents/reviewers/`):
+  - [`.agents/reviewers/code.md`](.agents/reviewers/code.md): does the code do what the spec and claim say?
+  - [`.agents/reviewers/inference.md`](.agents/reviewers/inference.md): does the experiment support the claim?
+  - [`.agents/reviewers/provenance.md`](.agents/reviewers/provenance.md): does the reported number trace back to an artefact the code produced?
+- `.agents/reviews/`: audit reports and the consolidated issue tracker ([`known-issues.md`](.agents/reviews/known-issues.md)).
+- `.agents/analysis/`: dated mechanistic and experimental write-ups.
+- `.agents/plans/`: active implementation plans (created as needed; remove once shipped).
+- `.agents/skills/`: reusable agent skills (e.g. `study-code-review`).
 
 ## Working with Louis
 
@@ -68,4 +73,4 @@ web/                     static web interface (Astro, pnpm) for browsing results
 - British English in docs, docstrings and comments (*generalisation*, *behaviour*).
 - Plain text and code formatting only in docs, specs, and comments—never LaTeX maths (`$...$`, `\mathcal`, etc.).
 - Follow standard AI research and transformer community naming conventions where they exist (e.g. `special_tokens`, `vocab_size`, `input_ids`, `position_ids`, `collate_fn`, `reference` / `oracle`). Avoid idiosyncratic home-brewed terms when an established research standard already exists, so the codebase is immediately recognisable and legible to researchers.
-- Specs live next to the code they describe (`yessir/spec/` for shared machinery, `experiments/<name>/spec/` for each experiment). A prototype's spec is a record of what it tested, not a plan.
+- Specs live next to the code they describe (`yessir/spec/` for shared machinery, `experiments/<name>/spec/` for each experiment).
