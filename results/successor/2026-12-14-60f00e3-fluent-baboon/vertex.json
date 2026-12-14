@@ -1,0 +1,19 @@
+{
+  "job_name": "projects/295887947850/locations/asia-southeast1/customJobs/6191259541175271424",
+  "job_id": "6191259541175271424",
+  "display_name": "successor-2026-12-14-60f00e3-fluent-baboon",
+  "project": "north-shore-software-ca",
+  "region": "asia-southeast1",
+  "experiment": "successor",
+  "variant": "ar",
+  "run_name": "2026-12-14-60f00e3-fluent-baboon",
+  "git_commit_sha": "60f00e388d036d1852c328ef6a6acb05b01ec113",
+  "repo_url": "https://github.com/louiseightsix/yessir.git",
+  "image_uri": "us-docker.pkg.dev/north-shore-software-ca/yessir-us/runner:latest",
+  "gcs_run_uri": "gs://yessir-results-asia/results/successor/2026-12-14-60f00e3-fluent-baboon",
+  "machine_type": "g2-standard-4",
+  "accelerator_type": "NVIDIA_L4",
+  "accelerator_count": 1,
+  "submitted_at": "2026-12-14T20:09:20.564889Z",
+  "scheduling": "standard"
+}
