@@ -26,7 +26,16 @@ To score any candidate partition of tokens into `M` leaves without self-leakage 
    *(An optional `include_curr_leaf=True` flag can also include `q_t`; it defaults to `False` so the predictor never relies on a leaf guess at the masked position itself.)*
 3. Position `t` and all padded positions are strictly zeroed out before forming `N_m^{(-t)}` and `C_m^{(-t)}`, so `x_t` never influences its own logits. Compression is measured in held-out cross-entropy **bits** (`nll_bits`).
 
-## 3. Post-Hoc Evaluation Metrics (`metrics.py`)
+## 3. Greedy Top-Down Binary MDL Tree (`tree.py`, `cli.py`)
+
+`grow_mdl_tree` discovers a hierarchy of token groups without a fixed cluster count `K` or tunable rate penalty `beta`:
+
+1. Starts with a single root leaf (`M = 1`) and scores held-out bits/token on a fixed masked validation batch via `fit_predictor_on_fixed_leaves`.
+2. For each active leaf `L`, trains a lightweight 2-layer bidirectional RoPE Transformer (`BinarySplitter`, reusing `RMSNorm`, `SwiGLUFeedForward`, and `apply_rope` from `yessir.blocks`) jointly with `BottleneckedCrossPredictor` using annealed soft sigmoid gating (`tau: 1.0 -> 0.25`) over fresh masked views of the training set.
+3. Freezes the candidate splitter, computes hard (`0 / 1`) leaf assignments on training and validation batches, and refits a fresh `BottleneckedCrossPredictor` so parent (`M` leaves) and candidate (`M + 1` leaves) are compared identically on the same validation examples.
+4. Accepts the split iff both child leaves are non-degenerate and paired per-example held-out compression strictly improves (`z_score >= min_z_score`, default `3.0`). Accepted splits push both children onto the queue; rejected leaves become final leaves.
+
+## 4. Post-Hoc Evaluation Metrics (`metrics.py`)
 
 Because unsupervised group ids are arbitrary up to permutation (and hierarchical trees can be inspected at any depth), evaluation uses permutation-invariant partition metrics:
 
