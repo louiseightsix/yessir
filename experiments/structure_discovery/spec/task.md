@@ -19,11 +19,11 @@ Each dataset yields `StructureExample(tokens, group_labels, group_names)` where 
 To score any candidate partition of tokens into `M` leaves without self-leakage or raw-context bypasses:
 
 1. One random target position `t` per sequence is replaced with `StructureToken.MASK` (`0xF8`, in `EXPERIMENT_SPECIAL_RANGE`), producing `masked_input_ids` and holding out `target_tokens[b] = x_t`.
-2. `BottleneckedCrossPredictor` predicts byte logits `(B, 256)` for `x_t` using **only**:
-   - `q_t` (`(B, M)`): soft/hard leaf probabilities at position `t`,
+2. `BottleneckedCrossPredictor` predicts byte logits `(B, 256)` for `x_t` using **only** visible-token (`j != t`) leaf assignments:
    - `q_{t-1}` and `q_{t+1}` (`(B, M + 1)` each): immediate left and right leaf probabilities, with slot `M` indicating start/end of sequence,
    - leave-one-out per-leaf counts `N_m^{(-t)}` (normalised fraction and `log1p`), and
    - leave-one-out per-leaf symbol histograms `C_m^{(-t)}(v)` (`j != t`), exposed as smooth presence `1 - exp(-2 * count)` and empirical frequency `count / N_m^{(-t)}`.
+   *(An optional `include_curr_leaf=True` flag can also include `q_t`; it defaults to `False` so the predictor never relies on a leaf guess at the masked position itself.)*
 3. Position `t` and all padded positions are strictly zeroed out before forming `N_m^{(-t)}` and `C_m^{(-t)}`, so `x_t` never influences its own logits. Compression is measured in held-out cross-entropy **bits** (`nll_bits`).
 
 ## 3. Post-Hoc Evaluation Metrics (`metrics.py`)

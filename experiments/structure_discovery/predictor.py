@@ -147,10 +147,25 @@ def one_hot_leaf_probs(
     return probs
 
 
-class BottleneckedCrossPredictor(nn.Module):
-    """Predicts a masked byte `x_t` strictly through leaf assignments and leave-one-out leaf stats."""
+@dataclass(frozen=True)
+class PredictorFeatures:
+    """Pre-extracted bottleneck features for `BottleneckedCrossPredictor`."""
 
-    def __init__(self, num_leaves: int, *, hidden_dim: int = 32) -> None:
+    ctx: torch.Tensor  # (B, 4*M + 2) or (B, 5*M + 2)
+    c_present: torch.Tensor  # (B, M, 256)
+    c_freq: torch.Tensor  # (B, M, 256)
+
+
+class BottleneckedCrossPredictor(nn.Module):
+    """Predicts a masked byte `x_t` strictly through visible-token leaf assignments and leave-one-out leaf stats."""
+
+    def __init__(
+        self,
+        num_leaves: int,
+        *,
+        hidden_dim: int = 32,
+        include_curr_leaf: bool = False,
+    ) -> None:
         super().__init__()
         if num_leaves < 1:
             raise ValueError(f"num_leaves must be >= 1, got {num_leaves}")
@@ -159,23 +174,25 @@ class BottleneckedCrossPredictor(nn.Module):
 
         self.num_leaves = num_leaves
         self.hidden_dim = hidden_dim
-        # Context features: q_curr (M) + q_left (M + 1) + q_right (M + 1)
-        #                 + count_frac (M) + count_log1p (M) = 5*M + 2
-        ctx_dim = 5 * num_leaves + 2
+        self.include_curr_leaf = include_curr_leaf
+        # Context features from visible tokens j != t:
+        #   q_left (M + 1) + q_right (M + 1) + count_frac (M) + count_log1p (M)
+        #   plus optional q_curr (M) when include_curr_leaf=True.
+        ctx_dim = (5 if include_curr_leaf else 4) * num_leaves + 2
 
         self.ctx_proj = nn.Linear(ctx_dim, hidden_dim)
         self.global_head = nn.Linear(hidden_dim, VOCAB_SIZE)
         # Per-leaf weights for presence (`1 - exp(-2 * count)`) and empirical frequency (`count / N`).
         self.in_context_head = nn.Linear(hidden_dim, 2 * num_leaves)
 
-    def forward(
+    def extract_features(
         self,
         masked_input_ids: torch.Tensor,
         leaf_probs: torch.Tensor,
         target_pos: torch.Tensor,
         lengths: torch.Tensor,
-    ) -> torch.Tensor:
-        """Compute `(B, 256)` byte logits for `target_pos` without reading `masked_input_ids[b, target_pos[b]]`."""
+    ) -> PredictorFeatures:
+        """Extract strictly bottlenecked features for `target_pos` without reading `masked_input_ids[b, target_pos[b]]`."""
         batch_size, max_len = masked_input_ids.shape
         if leaf_probs.shape != (batch_size, max_len, self.num_leaves):
             raise ValueError(
@@ -192,9 +209,6 @@ class BottleneckedCrossPredictor(nn.Module):
         valid_mask = positions < lengths.unsqueeze(1)
         other_mask = valid_mask & (positions != target_pos.unsqueeze(1))
         other_q = leaf_probs * other_mask.unsqueeze(-1).to(dtype=dtype)  # (B, T, M)
-
-        # Current leaf probabilities at target_pos.
-        q_curr = leaf_probs[batch_idx, target_pos]  # (B, M)
 
         # Immediate left leaf probabilities, with slot M indicating start of sequence.
         has_left = target_pos > 0
@@ -214,30 +228,52 @@ class BottleneckedCrossPredictor(nn.Module):
         is_end = (~has_right).unsqueeze(-1).to(dtype=dtype)
         q_right = torch.cat((q_right_leaf, is_end), dim=-1)  # (B, M + 1)
 
-        # Leave-one-out per-leaf counts and symbol histograms.
+        # Leave-one-out per-leaf counts and symbol histograms (via fast scatter_add_).
         counts = other_q.sum(dim=1)  # (B, M)
         denom_len = (lengths - 1).clamp(min=1).unsqueeze(-1).to(dtype=dtype)
         count_frac = counts / denom_len
         count_log = torch.log1p(counts)
 
-        # Zero out target_pos in one-hot token ids as well, so masked_input_ids[b, t]
-        # has zero influence even if a caller forgot to overwrite it with MASK.
         safe_ids = masked_input_ids.clamp(min=0, max=VOCAB_SIZE - 1)
-        one_hot_tokens = F.one_hot(safe_ids, num_classes=VOCAB_SIZE).to(dtype=dtype)
-        c_count = torch.einsum("btm,btv->bmv", other_q, one_hot_tokens)  # (B, M, 256)
+        # Scatter other_q (B, T, M) -> c_count (B, M, 256) without allocating (B, T, 256).
+        c_count = torch.zeros(
+            (batch_size, self.num_leaves, VOCAB_SIZE), device=device, dtype=dtype
+        )
+        index = safe_ids.unsqueeze(1).expand(-1, self.num_leaves, -1)  # (B, M, T)
+        c_count.scatter_add_(2, index, other_q.transpose(1, 2))
         c_present = 1.0 - torch.exp(-2.0 * c_count)
         c_freq = c_count / (counts.unsqueeze(-1) + 1e-6)
 
-        ctx = torch.cat((q_curr, q_left, q_right, count_frac, count_log), dim=-1)
-        hidden = F.silu(self.ctx_proj(ctx))  # (B, hidden_dim)
+        parts: list[torch.Tensor] = [q_left, q_right, count_frac, count_log]
+        if self.include_curr_leaf:
+            q_curr = leaf_probs[batch_idx, target_pos]
+            parts.insert(0, q_curr)
+        ctx = torch.cat(parts, dim=-1)
+        return PredictorFeatures(ctx=ctx, c_present=c_present, c_freq=c_freq)
 
+    def predict_from_features(self, features: PredictorFeatures) -> torch.Tensor:
+        """Compute `(B, 256)` byte logits from pre-extracted `PredictorFeatures`."""
+        hidden = F.silu(self.ctx_proj(features.ctx))  # (B, hidden_dim)
         logits_global = self.global_head(hidden)  # (B, 256)
         w_in_ctx = self.in_context_head(hidden)  # (B, 2 * M)
         w_present, w_freq = w_in_ctx.chunk(2, dim=-1)
-        logits_in_ctx = torch.einsum("bm,bmv->bv", w_present, c_present) + torch.einsum(
-            "bm,bmv->bv", w_freq, c_freq
-        )
+        logits_in_ctx = torch.bmm(w_present.unsqueeze(1), features.c_present).squeeze(
+            1
+        ) + torch.bmm(w_freq.unsqueeze(1), features.c_freq).squeeze(1)
         return logits_global + logits_in_ctx
+
+    def forward(
+        self,
+        masked_input_ids: torch.Tensor,
+        leaf_probs: torch.Tensor,
+        target_pos: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """Compute `(B, 256)` byte logits for `target_pos` without reading `masked_input_ids[b, target_pos[b]]`."""
+        features = self.extract_features(
+            masked_input_ids, leaf_probs, target_pos, lengths
+        )
+        return self.predict_from_features(features)
 
 
 def nll_bits(logits: torch.Tensor, target_tokens: torch.Tensor) -> torch.Tensor:
@@ -262,6 +298,7 @@ def fit_predictor_on_fixed_leaves(
     *,
     num_leaves: int,
     hidden_dim: int = 32,
+    include_curr_leaf: bool = False,
     steps: int = 300,
     lr: float = 2e-2,
     weight_decay: float = 1e-3,
@@ -271,33 +308,40 @@ def fit_predictor_on_fixed_leaves(
     torch.manual_seed(seed)
     device = train_batch.masked_input_ids.device
     predictor = BottleneckedCrossPredictor(
-        num_leaves=num_leaves, hidden_dim=hidden_dim
+        num_leaves=num_leaves,
+        hidden_dim=hidden_dim,
+        include_curr_leaf=include_curr_leaf,
     ).to(device)
     optimizer = torch.optim.AdamW(
         predictor.parameters(), lr=lr, weight_decay=weight_decay
     )
 
-    predictor.train()
-    for _ in range(steps):
-        optimizer.zero_grad(set_to_none=True)
-        logits = predictor(
+    # Pre-extract fixed bottleneck features once instead of recomputing every step.
+    with torch.no_grad():
+        train_features = predictor.extract_features(
             train_batch.masked_input_ids,
             train_leaf_probs,
             train_batch.target_pos,
             train_batch.lengths,
         )
+        val_features = predictor.extract_features(
+            val_batch.masked_input_ids,
+            val_leaf_probs,
+            val_batch.target_pos,
+            val_batch.lengths,
+        )
+
+    predictor.train()
+    for _ in range(steps):
+        optimizer.zero_grad(set_to_none=True)
+        logits = predictor.predict_from_features(train_features)
         loss = nll_bits(logits, train_batch.target_tokens).mean()
         loss.backward()
         optimizer.step()
 
     predictor.eval()
     with torch.no_grad():
-        val_logits = predictor(
-            val_batch.masked_input_ids,
-            val_leaf_probs,
-            val_batch.target_pos,
-            val_batch.lengths,
-        )
+        val_logits = predictor.predict_from_features(val_features)
         per_example = nll_bits(val_logits, val_batch.target_tokens).detach().cpu()
     mean_bits = float(per_example.mean().item())
     stderr_bits = (
