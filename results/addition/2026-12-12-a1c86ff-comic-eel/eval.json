@@ -1,0 +1,16 @@
+{
+  "exact_match": 1.0,
+  "step_accuracy": 1.0,
+  "ood_base4_exact_match": 0.805,
+  "ood_base4_step_accuracy": 0.9872627372627373,
+  "ood_base9_exact_match": 0.24,
+  "ood_base9_step_accuracy": 0.8594257178526842,
+  "ood_base12_exact_match": 0.31,
+  "ood_base12_step_accuracy": 0.8825389105058365,
+  "extrap_len_exact_match": 0.18,
+  "extrap_len_step_accuracy": 0.4603721571330117,
+  "permuted_exact_match": 1.0,
+  "permuted_step_accuracy": 1.0,
+  "extrap_addr_width_exact_match": 0.97,
+  "extrap_addr_width_step_accuracy": 0.9958022388059702
+}
