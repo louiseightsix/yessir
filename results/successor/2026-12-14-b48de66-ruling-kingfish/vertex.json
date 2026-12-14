@@ -1,0 +1,19 @@
+{
+  "job_name": "projects/295887947850/locations/asia-southeast1/customJobs/7252983153327865856",
+  "job_id": "7252983153327865856",
+  "display_name": "successor-2026-12-14-b48de66-ruling-kingfish",
+  "project": "north-shore-software-ca",
+  "region": "asia-southeast1",
+  "experiment": "successor",
+  "variant": "cls",
+  "run_name": "2026-12-14-b48de66-ruling-kingfish",
+  "git_commit_sha": "b48de66612d231fc9dff25714130a3712868f73e",
+  "repo_url": "https://github.com/louiseightsix/yessir.git",
+  "image_uri": "us-docker.pkg.dev/north-shore-software-ca/yessir-us/runner:latest",
+  "gcs_run_uri": "gs://yessir-results-asia/results/successor/2026-12-14-b48de66-ruling-kingfish",
+  "machine_type": "g2-standard-4",
+  "accelerator_type": "NVIDIA_L4",
+  "accelerator_count": 1,
+  "submitted_at": "2026-12-14T20:55:15.053700Z",
+  "scheduling": "standard"
+}
