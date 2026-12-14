@@ -1,0 +1,19 @@
+{
+  "job_name": "projects/295887947850/locations/asia-southeast1/customJobs/6056151552354156544",
+  "job_id": "6056151552354156544",
+  "display_name": "successor-2026-12-14-c811146-equipped-crawdad",
+  "project": "north-shore-software-ca",
+  "region": "asia-southeast1",
+  "experiment": "successor",
+  "variant": "ar",
+  "run_name": "2026-12-14-c811146-equipped-crawdad",
+  "git_commit_sha": "c81114625d6d2293a1e96deb082e7a7e29ea919d",
+  "repo_url": "https://github.com/louiseightsix/yessir.git",
+  "image_uri": "us-docker.pkg.dev/north-shore-software-ca/yessir-us/runner:latest",
+  "gcs_run_uri": "gs://yessir-results-asia/results/successor/2026-12-14-c811146-equipped-crawdad",
+  "machine_type": "g2-standard-4",
+  "accelerator_type": "NVIDIA_L4",
+  "accelerator_count": 1,
+  "submitted_at": "2026-12-14T18:08:01.801870Z",
+  "scheduling": "standard"
+}
