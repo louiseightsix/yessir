@@ -1,18 +1,20 @@
-"""Greedy top-down binary MDL tree for unsupervised structure discovery.
+"""Greedy top-down binary MDL tree with two-way causal (`fwd` + `bwd`) splitters.
 
-Starts from a single root leaf (`M = 1`) and recursively tests binary splits of
-each active leaf using a lightweight 2-layer bidirectional RoPE Transformer
-(`BinarySplitter`) paired with `BottleneckedCrossPredictor`:
+Each tree node splits leaf `L` into `(L, new_leaf)` using two strictly causal
+RoPE Transformers (`DualCausalSplitter`):
+  - `fwd_net` (left-to-right): `logits_fwd[j]` sees only `input_ids[0..j]` and
+    `parent_fwd_probs[0..j]`.
+  - `bwd_net` (right-to-left): `logits_bwd[j]` sees only `input_ids[j..L-1]` and
+    `parent_bwd_probs[j..L-1]`.
 
-1. Jointly train `(BinarySplitter, BottleneckedCrossPredictor)` with annealed
-   soft sigmoid gating (`tau: 1.0 -> 0.25`) on fresh masked views of the
-   training sequences.
-2. Freeze the splitter, apply hard (`0 / 1`) leaf routing on training and
-   held-out validation splits, and refit a fresh `BottleneckedCrossPredictor`
-   so parent (`M` leaves) and candidate (`M + 1` leaves) are scored identically.
-3. Accept the split iff both children are non-degenerate and paired per-example
-   held-out compression strictly improves (`z_score >= min_z_score`).
-4. Recurse on the two new children; stop when every leaf rejects splitting.
+Because the two causal streams stay strictly separated across every tree depth
+and no `[MASK]` token exists:
+  1. Predicting `x_t` from `fwd` (`< t`) and `bwd` (`> t`) can never leak `x_t`
+     (`0.0` expected held-out bit gain on pure white noise).
+  2. Train and evaluation inputs are identical unmasked sequences, eliminating
+     any `[MASK]`-pointer shortcut.
+  3. Sharing leaf slot indices `m` inside `DualCausalCrossPredictor` forces
+     `fwd` and `bwd` to align on the same semantic groups.
 """
 
 from __future__ import annotations
@@ -36,32 +38,39 @@ from experiments.structure_discovery.metrics import (
     within_group_ranks,
 )
 from experiments.structure_discovery.predictor import (
-    BottleneckedCrossPredictor,
-    MaskedBatch,
+    DualCausalCrossPredictor,
     PredictorEvalResult,
-    collate_masked_examples,
+    SequenceBatch,
+    collate_examples,
     fit_predictor_on_fixed_leaves,
     nll_bits,
 )
 from yessir.blocks import RMSNorm, SwiGLUFeedForward, apply_rope
-from yessir.special_tokens import SpecialToken
 from yessir.vocab import VOCAB_SIZE
 
 
-def _build_bidirectional_padding_mask(
-    lengths: torch.Tensor, max_len: int
+def _build_directional_causal_mask(
+    lengths: torch.Tensor,
+    max_len: int,
+    *,
+    reverse: bool,
 ) -> torch.Tensor:
-    """Build `(B, 1, T, T)` bool mask where valid queries attend to all valid keys and PAD attends to itself."""
+    """Build `(B, 1, T, T)` bool causal mask (forward `k <= q` or reverse `k >= q`)."""
     device = lengths.device
-    valid = torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
-    diag = torch.eye(max_len, dtype=torch.bool, device=device).unsqueeze(0)
-    # Valid rows attend to all valid keys; PAD rows attend only to their diagonal to stay finite.
-    mask = (valid.unsqueeze(2) & valid.unsqueeze(1)) | diag
+    pos = torch.arange(max_len, device=device)
+    valid = pos.unsqueeze(0) < lengths.unsqueeze(1)  # (B, T)
+    q_pos = pos[:, None]
+    k_pos = pos[None, :]
+    order = (k_pos >= q_pos) if reverse else (k_pos <= q_pos)
+    diag = k_pos == q_pos
+    mask = (
+        order.unsqueeze(0) & valid.unsqueeze(2) & valid.unsqueeze(1)
+    ) | diag.unsqueeze(0)
     return mask.unsqueeze(1)
 
 
-class _BidirectionalRoPEBlock(nn.Module):
-    """Pre-LN bidirectional Transformer block with 1D RoPE and SwiGLU FFN."""
+class _CausalRoPEBlock(nn.Module):
+    """Pre-LN Transformer block with 1D RoPE and SwiGLU FFN."""
 
     def __init__(self, d_model: int, n_heads: int, d_ff: int) -> None:
         super().__init__()
@@ -116,28 +125,25 @@ class _BidirectionalRoPEBlock(nn.Module):
         return x
 
 
-class BinarySplitter(nn.Module):
-    """Lightweight bidirectional RoPE Transformer predicting a per-token binary split logit."""
+class _SingleDirectionCausalNet(nn.Module):
+    """Lightweight causal RoPE Transformer running either forward or backward."""
 
     def __init__(
         self,
         num_parent_leaves: int,
         *,
+        reverse: bool,
         d_model: int = 64,
         n_heads: int = 4,
         n_layers: int = 2,
         d_ff: int = 176,
     ) -> None:
         super().__init__()
-        if num_parent_leaves < 1:
-            raise ValueError(f"num_parent_leaves must be >= 1, got {num_parent_leaves}")
-        self.num_parent_leaves = num_parent_leaves
-        self.d_model = d_model
-
+        self.reverse = reverse
         self.token_emb = nn.Embedding(VOCAB_SIZE, d_model)
         self.leaf_proj = nn.Linear(num_parent_leaves, d_model, bias=False)
         self.layers = nn.ModuleList(
-            [_BidirectionalRoPEBlock(d_model, n_heads, d_ff) for _ in range(n_layers)]
+            [_CausalRoPEBlock(d_model, n_heads, d_ff) for _ in range(n_layers)]
         )
         self.out_norm = RMSNorm(d_model)
         self.out_head = nn.Linear(d_model, 1, bias=True)
@@ -149,7 +155,7 @@ class BinarySplitter(nn.Module):
         nn.init.normal_(self.leaf_proj.weight, mean=0.0, std=0.2)
         scale = 1.0 / math.sqrt(2 * len(self.layers))
         for block in self.layers:
-            assert isinstance(block, _BidirectionalRoPEBlock)
+            assert isinstance(block, _CausalRoPEBlock)
             for proj in (block.q_proj, block.k_proj, block.v_proj, block.out_proj):
                 nn.init.normal_(proj.weight, mean=0.0, std=0.02)
             for proj in (block.ffn.gate_proj, block.ffn.up_proj, block.ffn.down_proj):
@@ -165,19 +171,71 @@ class BinarySplitter(nn.Module):
         parent_leaf_probs: torch.Tensor,
         lengths: torch.Tensor,
     ) -> torch.Tensor:
-        """Return `(B, T)` binary split logits for each sequence position."""
         _, max_len = input_ids.shape
         device = input_ids.device
-        attn_mask = _build_bidirectional_padding_mask(lengths, max_len)
-        positions = torch.arange(max_len, device=device).unsqueeze(0)
+        attn_mask = _build_directional_causal_mask(
+            lengths, max_len, reverse=self.reverse
+        )
+        base_pos = torch.arange(max_len, device=device).unsqueeze(0)
+        if self.reverse:
+            # 0 at the last valid token (lengths[b] - 1), increasing leftward.
+            positions = (lengths.unsqueeze(1) - 1 - base_pos).clamp(min=0)
+        else:
+            positions = base_pos
 
         x = self.token_emb(input_ids.clamp(0, VOCAB_SIZE - 1)) + self.leaf_proj(
             parent_leaf_probs
         )
         for block in self.layers:
-            assert isinstance(block, _BidirectionalRoPEBlock)
+            assert isinstance(block, _CausalRoPEBlock)
             x = block(x, attn_mask=attn_mask, positions=positions)
         return self.out_head(self.out_norm(x)).squeeze(-1)
+
+
+class DualCausalSplitter(nn.Module):
+    """Pair of independent forward (`<= j`) and backward (`>= j`) causal splitters."""
+
+    def __init__(
+        self,
+        num_parent_leaves: int,
+        *,
+        d_model: int = 64,
+        n_heads: int = 4,
+        n_layers: int = 2,
+        d_ff: int = 176,
+    ) -> None:
+        super().__init__()
+        if num_parent_leaves < 1:
+            raise ValueError(f"num_parent_leaves must be >= 1, got {num_parent_leaves}")
+        self.num_parent_leaves = num_parent_leaves
+        self.fwd_net = _SingleDirectionCausalNet(
+            num_parent_leaves,
+            reverse=False,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            d_ff=d_ff,
+        )
+        self.bwd_net = _SingleDirectionCausalNet(
+            num_parent_leaves,
+            reverse=True,
+            d_model=d_model,
+            n_heads=n_heads,
+            n_layers=n_layers,
+            d_ff=d_ff,
+        )
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        parent_fwd_probs: torch.Tensor,
+        parent_bwd_probs: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(logits_fwd, logits_bwd)`, each of shape `(B, T)`."""
+        logits_fwd = self.fwd_net(input_ids, parent_fwd_probs, lengths)
+        logits_bwd = self.bwd_net(input_ids, parent_bwd_probs, lengths)
+        return logits_fwd, logits_bwd
 
 
 def apply_binary_split(
@@ -199,23 +257,21 @@ def apply_binary_split(
         < lengths.unsqueeze(1)
     ).to(dtype=parent_leaf_probs.dtype)
 
-    if hard:
-        gate = (logits >= 0.0).to(dtype=parent_leaf_probs.dtype)
-    else:
-        gate = torch.sigmoid(logits / tau)
+    gate = (
+        (logits >= 0.0).to(dtype=parent_leaf_probs.dtype)
+        if hard
+        else torch.sigmoid(logits / tau)
+    )
 
     parent_mass = parent_leaf_probs[:, :, split_leaf]
-    left_mass = parent_mass * gate
-    right_mass = parent_mass * (1.0 - gate)
-
     out = torch.empty(
         (batch_size, max_len, num_parent + 1),
         device=parent_leaf_probs.device,
         dtype=parent_leaf_probs.dtype,
     )
     out[:, :, :num_parent] = parent_leaf_probs
-    out[:, :, split_leaf] = left_mass
-    out[:, :, num_parent] = right_mass
+    out[:, :, split_leaf] = parent_mass * gate
+    out[:, :, num_parent] = parent_mass * (1.0 - gate)
     return out * valid.unsqueeze(-1)
 
 
@@ -233,14 +289,15 @@ class SplitRecord:
     z_score: float
     left_fraction: float
     right_fraction: float
+    fwd_bwd_agreement: float
     accepted: bool
     reason: str
-    splitter: BinarySplitter | None = None
+    splitter: DualCausalSplitter | None = None
 
 
 @dataclass(frozen=True)
 class TreeGrowthConfig:
-    """Hyperparameters for growing a top-down binary MDL structure tree."""
+    """Hyperparameters for growing a top-down two-way causal MDL structure tree."""
 
     d_model: int = 64
     n_heads: int = 4
@@ -248,7 +305,7 @@ class TreeGrowthConfig:
     d_ff: int = 176
     predictor_hidden_dim: int = 32
     split_steps: int = 300
-    batch_size: int = 128
+    batch_size: int = 64
     split_lr: float = 3e-3
     predictor_eval_steps: int = 200
     predictor_eval_lr: float = 2e-2
@@ -264,7 +321,7 @@ class TreeGrowthConfig:
 
 
 class MDLStructureTree:
-    """Frozen hierarchy of accepted binary splitters mapping raw sequences to leaf ids."""
+    """Frozen hierarchy of accepted two-way causal splitters mapping sequences to leaves."""
 
     def __init__(self) -> None:
         self.num_leaves: int = 1
@@ -274,33 +331,43 @@ class MDLStructureTree:
         self.root_bits: float = float("nan")
         self.final_bits: float = float("nan")
 
-    def assign_leaf_probs(
+    def assign_dual_leaf_probs(
         self,
         input_ids: torch.Tensor,
         lengths: torch.Tensor,
         *,
         hard: bool = True,
-    ) -> torch.Tensor:
-        """Replay all accepted splits to produce `(B, T, num_leaves)` leaf probabilities."""
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Replay all accepted splits to produce strictly separated `(fwd_probs, bwd_probs)`."""
         _, max_len = input_ids.shape
         device = input_ids.device
         valid = (
             torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
         ).to(dtype=torch.float32)
-        probs = valid.unsqueeze(-1)  # (B, T, 1)
+        fwd_probs = valid.unsqueeze(-1)
+        bwd_probs = valid.unsqueeze(-1)
 
         for record in self.accepted_splits:
             assert record.splitter is not None
             record.splitter.eval()
-            logits = record.splitter(input_ids, probs, lengths)
-            probs = apply_binary_split(
-                probs,
-                logits,
+            logits_fwd, logits_bwd = record.splitter(
+                input_ids, fwd_probs, bwd_probs, lengths
+            )
+            fwd_probs = apply_binary_split(
+                fwd_probs,
+                logits_fwd,
                 split_leaf=record.parent_leaf,
                 lengths=lengths,
                 hard=hard,
             )
-        return probs
+            bwd_probs = apply_binary_split(
+                bwd_probs,
+                logits_bwd,
+                split_leaf=record.parent_leaf,
+                lengths=lengths,
+                hard=hard,
+            )
+        return fwd_probs, bwd_probs
 
     @torch.no_grad()
     def predict_leaf_ids(
@@ -308,25 +375,58 @@ class MDLStructureTree:
         examples: Sequence[StructureExample],
         *,
         device: torch.device | str = "cpu",
+        mode: str = "combined",
     ) -> list[tuple[int, ...]]:
-        """Assign hard integer leaf ids to every token of unmasked `examples`."""
+        """Assign hard integer leaf ids (`combined`, `fwd`, or `bwd`) to every token."""
         if not examples:
             return []
-        max_len = max(len(ex.tokens) for ex in examples)
-        pad_id = int(SpecialToken.PAD)
-        input_ids = torch.full((len(examples), max_len), pad_id, dtype=torch.long)
-        lengths = torch.empty(len(examples), dtype=torch.long)
-        for b, ex in enumerate(examples):
-            seq_len = len(ex.tokens)
-            input_ids[b, :seq_len] = torch.tensor(ex.tokens, dtype=torch.long)
-            lengths[b] = seq_len
+        if mode not in ("combined", "fwd", "bwd"):
+            raise ValueError(f"mode must be 'combined', 'fwd', or 'bwd', got {mode!r}")
 
-        input_ids = input_ids.to(device)
-        lengths = lengths.to(device)
-        probs = self.assign_leaf_probs(input_ids, lengths, hard=True)
-        leaf_ids = probs.argmax(dim=-1).cpu()
+        batch = collate_examples(examples).to(device)
+        if mode in ("fwd", "bwd"):
+            fwd_probs, bwd_probs = self.assign_dual_leaf_probs(
+                batch.input_ids, batch.lengths, hard=True
+            )
+            chosen = (fwd_probs if mode == "fwd" else bwd_probs).argmax(dim=-1).cpu()
+        else:
+            # Combine both causal directions at each split node via summed logits
+            # (`logits_fwd + logits_bwd`) so each token uses full left + right context.
+            valid = batch.valid_mask.to(dtype=torch.float32)
+            fwd_probs = valid.unsqueeze(-1)
+            bwd_probs = valid.unsqueeze(-1)
+            comb_probs = valid.unsqueeze(-1)
+            for record in self.accepted_splits:
+                assert record.splitter is not None
+                record.splitter.eval()
+                logits_fwd, logits_bwd = record.splitter(
+                    batch.input_ids, fwd_probs, bwd_probs, batch.lengths
+                )
+                fwd_probs = apply_binary_split(
+                    fwd_probs,
+                    logits_fwd,
+                    split_leaf=record.parent_leaf,
+                    lengths=batch.lengths,
+                    hard=True,
+                )
+                bwd_probs = apply_binary_split(
+                    bwd_probs,
+                    logits_bwd,
+                    split_leaf=record.parent_leaf,
+                    lengths=batch.lengths,
+                    hard=True,
+                )
+                comb_probs = apply_binary_split(
+                    comb_probs,
+                    logits_fwd + logits_bwd,
+                    split_leaf=record.parent_leaf,
+                    lengths=batch.lengths,
+                    hard=True,
+                )
+            chosen = comb_probs.argmax(dim=-1).cpu()
+
         return [
-            tuple(int(leaf_ids[b, j].item()) for j in range(len(ex.tokens)))
+            tuple(int(chosen[b, j].item()) for j in range(len(ex.tokens)))
             for b, ex in enumerate(examples)
         ]
 
@@ -339,27 +439,26 @@ def _train_candidate_splitter(
     config: TreeGrowthConfig,
     device: torch.device,
     seed: int,
-) -> BinarySplitter:
-    """Jointly train a candidate `BinarySplitter` + `BottleneckedCrossPredictor` for `split_leaf`."""
+) -> DualCausalSplitter:
+    """Jointly train a candidate `DualCausalSplitter` + `DualCausalCrossPredictor`."""
     torch.manual_seed(seed)
     rng = random.Random(seed)
     num_parent = tree.num_leaves
-    splitter = BinarySplitter(
+    splitter = DualCausalSplitter(
         num_parent_leaves=num_parent,
         d_model=config.d_model,
         n_heads=config.n_heads,
         n_layers=config.n_layers,
         d_ff=config.d_ff,
     ).to(device)
-    predictor = BottleneckedCrossPredictor(
+    predictor = DualCausalCrossPredictor(
         num_leaves=num_parent + 1,
         hidden_dim=config.predictor_hidden_dim,
     ).to(device)
 
+    params = list(splitter.parameters()) + list(predictor.parameters())
     optimizer = torch.optim.AdamW(
-        list(splitter.parameters()) + list(predictor.parameters()),
-        lr=config.split_lr,
-        weight_decay=config.weight_decay,
+        params, lr=config.split_lr, weight_decay=config.weight_decay
     )
 
     n_train = len(train_examples)
@@ -371,33 +470,42 @@ def _train_candidate_splitter(
         frac = step / max(config.split_steps - 1, 1)
         tau = config.tau_start * ((config.tau_end / config.tau_start) ** frac)
 
-        indices = [rng.randrange(n_train) for _ in range(batch_size)]
-        mini_examples = [train_examples[i] for i in indices]
-        batch = collate_masked_examples(mini_examples, rng=rng).to(device)
+        mini_examples = [
+            train_examples[rng.randrange(n_train)] for _ in range(batch_size)
+        ]
+        batch = collate_examples(mini_examples).to(device)
 
         with torch.no_grad():
-            parent_probs = tree.assign_leaf_probs(
-                batch.masked_input_ids, batch.lengths, hard=True
+            parent_fwd, parent_bwd = tree.assign_dual_leaf_probs(
+                batch.input_ids, batch.lengths, hard=True
             )
 
         optimizer.zero_grad(set_to_none=True)
-        logits = splitter(batch.masked_input_ids, parent_probs, batch.lengths)
-        child_probs = apply_binary_split(
-            parent_probs,
-            logits,
+        logits_fwd, logits_bwd = splitter(
+            batch.input_ids, parent_fwd, parent_bwd, batch.lengths
+        )
+        child_fwd = apply_binary_split(
+            parent_fwd,
+            logits_fwd,
             split_leaf=split_leaf,
             lengths=batch.lengths,
             hard=False,
             tau=tau,
         )
-        byte_logits = predictor(
-            batch.masked_input_ids, child_probs, batch.target_pos, batch.lengths
+        child_bwd = apply_binary_split(
+            parent_bwd,
+            logits_bwd,
+            split_leaf=split_leaf,
+            lengths=batch.lengths,
+            hard=False,
+            tau=tau,
         )
-        loss = nll_bits(byte_logits, batch.target_tokens).mean()
+        byte_logits, targets, _ = predictor(
+            batch.input_ids, child_fwd, child_bwd, batch.lengths
+        )
+        loss = nll_bits(byte_logits, targets).mean()
         loss.backward()
-        nn.utils.clip_grad_norm_(
-            list(splitter.parameters()) + list(predictor.parameters()), max_norm=1.0
-        )
+        nn.utils.clip_grad_norm_(params, max_norm=1.0)
         optimizer.step()
 
     splitter.eval()
@@ -405,20 +513,24 @@ def _train_candidate_splitter(
 
 
 def _evaluate_hard_tree(
-    train_eval_batch: MaskedBatch,
-    val_batch: MaskedBatch,
-    train_leaf_probs: torch.Tensor,
-    val_leaf_probs: torch.Tensor,
+    train_batch: SequenceBatch,
+    val_batch: SequenceBatch,
+    train_fwd: torch.Tensor,
+    train_bwd: torch.Tensor,
+    val_fwd: torch.Tensor,
+    val_bwd: torch.Tensor,
     *,
     num_leaves: int,
     config: TreeGrowthConfig,
     seed: int,
 ) -> PredictorEvalResult:
     _, result = fit_predictor_on_fixed_leaves(
-        train_eval_batch,
-        train_leaf_probs,
+        train_batch,
+        train_fwd,
+        train_bwd,
         val_batch,
-        val_leaf_probs,
+        val_fwd,
+        val_bwd,
         num_leaves=num_leaves,
         hidden_dim=config.predictor_hidden_dim,
         steps=config.predictor_eval_steps,
@@ -437,32 +549,29 @@ def grow_mdl_tree(
     device: torch.device | str = "cpu",
     verbose: bool = False,
 ) -> MDLStructureTree:
-    """Grow a greedy top-down binary MDL structure tree on unlabelled examples."""
+    """Grow a greedy top-down two-way causal MDL structure tree on unlabelled examples."""
     cfg = config if config is not None else TreeGrowthConfig()
     dev = torch.device(device)
     tree = MDLStructureTree()
 
-    # Fixed masked batches for exact apples-to-apples hard-leaf evaluation.
-    train_eval_batch = collate_masked_examples(
-        train_examples, rng=random.Random(cfg.seed + 10_000)
-    ).to(dev)
-    val_batch = collate_masked_examples(
-        val_examples, rng=random.Random(cfg.seed + 20_000)
-    ).to(dev)
+    train_batch = collate_examples(train_examples).to(dev)
+    val_batch = collate_examples(val_examples).to(dev)
 
     with torch.no_grad():
-        curr_train_probs = tree.assign_leaf_probs(
-            train_eval_batch.masked_input_ids, train_eval_batch.lengths, hard=True
+        curr_tr_fwd, curr_tr_bwd = tree.assign_dual_leaf_probs(
+            train_batch.input_ids, train_batch.lengths, hard=True
         )
-        curr_val_probs = tree.assign_leaf_probs(
-            val_batch.masked_input_ids, val_batch.lengths, hard=True
+        curr_va_fwd, curr_va_bwd = tree.assign_dual_leaf_probs(
+            val_batch.input_ids, val_batch.lengths, hard=True
         )
 
     curr_eval = _evaluate_hard_tree(
-        train_eval_batch,
+        train_batch,
         val_batch,
-        curr_train_probs,
-        curr_val_probs,
+        curr_tr_fwd,
+        curr_tr_bwd,
+        curr_va_fwd,
+        curr_va_bwd,
         num_leaves=1,
         config=cfg,
         seed=cfg.seed,
@@ -475,7 +584,8 @@ def grow_mdl_tree(
             f"[root] M=1 | val_bits={curr_eval.mean_bits:.4f} +/- {curr_eval.stderr_bits:.4f}"
         )
 
-    val_valid_tokens = float(val_batch.lengths.sum().item())
+    val_valid_mask = val_batch.valid_mask
+    val_valid_tokens = float(val_valid_mask.sum().item())
     queue: deque[int] = deque([0])
     attempt_idx = 0
 
@@ -485,8 +595,9 @@ def grow_mdl_tree(
         if depth >= cfg.max_depth:
             continue
 
-        # Skip leaves with too few visible tokens on validation.
-        leaf_val_count = float(curr_val_probs[:, :, leaf].sum().item())
+        leaf_val_count = 0.5 * float(
+            curr_va_fwd[:, :, leaf].sum().item() + curr_va_bwd[:, :, leaf].sum().item()
+        )
         if leaf_val_count < 2 * cfg.min_leaf_tokens:
             continue
 
@@ -502,36 +613,55 @@ def grow_mdl_tree(
         )
 
         with torch.no_grad():
-            tr_logits = splitter(
-                train_eval_batch.masked_input_ids,
-                curr_train_probs,
-                train_eval_batch.lengths,
+            tr_lf, tr_lb = splitter(
+                train_batch.input_ids, curr_tr_fwd, curr_tr_bwd, train_batch.lengths
             )
-            va_logits = splitter(
-                val_batch.masked_input_ids,
-                curr_val_probs,
-                val_batch.lengths,
+            va_lf, va_lb = splitter(
+                val_batch.input_ids, curr_va_fwd, curr_va_bwd, val_batch.lengths
             )
-            cand_train_probs = apply_binary_split(
-                curr_train_probs,
-                tr_logits,
+            cand_tr_fwd = apply_binary_split(
+                curr_tr_fwd,
+                tr_lf,
                 split_leaf=leaf,
-                lengths=train_eval_batch.lengths,
+                lengths=train_batch.lengths,
                 hard=True,
             )
-            cand_val_probs = apply_binary_split(
-                curr_val_probs,
-                va_logits,
+            cand_tr_bwd = apply_binary_split(
+                curr_tr_bwd,
+                tr_lb,
+                split_leaf=leaf,
+                lengths=train_batch.lengths,
+                hard=True,
+            )
+            cand_va_fwd = apply_binary_split(
+                curr_va_fwd,
+                va_lf,
+                split_leaf=leaf,
+                lengths=val_batch.lengths,
+                hard=True,
+            )
+            cand_va_bwd = apply_binary_split(
+                curr_va_bwd,
+                va_lb,
                 split_leaf=leaf,
                 lengths=val_batch.lengths,
                 hard=True,
             )
 
         right_leaf = tree.num_leaves
-        left_count = float(cand_val_probs[:, :, leaf].sum().item())
-        right_count = float(cand_val_probs[:, :, right_leaf].sum().item())
+        left_count = 0.5 * float(
+            cand_va_fwd[:, :, leaf].sum().item() + cand_va_bwd[:, :, leaf].sum().item()
+        )
+        right_count = 0.5 * float(
+            cand_va_fwd[:, :, right_leaf].sum().item()
+            + cand_va_bwd[:, :, right_leaf].sum().item()
+        )
         left_frac = left_count / max(val_valid_tokens, 1.0)
         right_frac = right_count / max(val_valid_tokens, 1.0)
+
+        fwd_ids = cand_va_fwd.argmax(dim=-1)[val_valid_mask]
+        bwd_ids = cand_va_bwd.argmax(dim=-1)[val_valid_mask]
+        agreement = float((fwd_ids == bwd_ids).float().mean().item())
 
         degenerate = (
             left_count < cfg.min_leaf_tokens
@@ -552,6 +682,7 @@ def grow_mdl_tree(
                 z_score=0.0,
                 left_fraction=left_frac,
                 right_fraction=right_frac,
+                fwd_bwd_agreement=agreement,
                 accepted=False,
                 reason="degenerate_child_size",
                 splitter=None,
@@ -565,16 +696,18 @@ def grow_mdl_tree(
             continue
 
         cand_eval = _evaluate_hard_tree(
-            train_eval_batch,
+            train_batch,
             val_batch,
-            cand_train_probs,
-            cand_val_probs,
+            cand_tr_fwd,
+            cand_tr_bwd,
+            cand_va_fwd,
+            cand_va_bwd,
             num_leaves=tree.num_leaves + 1,
             config=cfg,
             seed=split_seed,
         )
 
-        paired_diff = curr_eval.per_example_bits - cand_eval.per_example_bits
+        paired_diff = curr_eval.per_sequence_bits - cand_eval.per_sequence_bits
         gain_bits = float(paired_diff.mean().item())
         paired_se = (
             float(paired_diff.std(unbiased=True).item() / math.sqrt(len(paired_diff)))
@@ -596,6 +729,7 @@ def grow_mdl_tree(
             z_score=z_score,
             left_fraction=left_frac,
             right_fraction=right_frac,
+            fwd_bwd_agreement=agreement,
             accepted=accepted,
             reason=reason,
             splitter=splitter if accepted else None,
@@ -607,7 +741,8 @@ def grow_mdl_tree(
             print(
                 f"[depth {depth + 1}] leaf {leaf} -> ({leaf}, {right_leaf}): {status} | "
                 f"{curr_eval.mean_bits:.4f} -> {cand_eval.mean_bits:.4f} bits "
-                f"(gain={gain_bits:+.4f}, z={z_score:+.2f}, L={left_frac:.1%}, R={right_frac:.1%})"
+                f"(gain={gain_bits:+.4f}, z={z_score:+.2f}, L={left_frac:.1%}, R={right_frac:.1%}, "
+                f"fwd/bwd={agreement:.1%})"
             )
 
         if accepted:
@@ -615,8 +750,10 @@ def grow_mdl_tree(
             tree.num_leaves += 1
             tree.leaf_depths[leaf] = depth + 1
             tree.leaf_depths[right_leaf] = depth + 1
-            curr_train_probs = cand_train_probs
-            curr_val_probs = cand_val_probs
+            curr_tr_fwd = cand_tr_fwd
+            curr_tr_bwd = cand_tr_bwd
+            curr_va_fwd = cand_va_fwd
+            curr_va_bwd = cand_va_bwd
             curr_eval = cand_eval
             tree.final_bits = curr_eval.mean_bits
             queue.append(leaf)
@@ -631,27 +768,40 @@ def format_tree_report(
     *,
     device: torch.device | str = "cpu",
 ) -> str:
-    """Evaluate a grown `MDLStructureTree` post-hoc on unmasked examples and format a summary."""
-    pred_seqs = tree.predict_leaf_ids(eval_examples, device=device)
+    """Evaluate a grown `MDLStructureTree` post-hoc on examples and format a summary."""
+    pred_comb = tree.predict_leaf_ids(eval_examples, device=device, mode="combined")
+    pred_fwd = tree.predict_leaf_ids(eval_examples, device=device, mode="fwd")
+    pred_bwd = tree.predict_leaf_ids(eval_examples, device=device, mode="bwd")
+
     flat_true = [g for ex in eval_examples for g in ex.group_labels]
-    flat_pred = [p for seq in pred_seqs for p in seq]
+    flat_comb = [p for seq in pred_comb for p in seq]
+    flat_fwd = [p for seq in pred_fwd for p in seq]
+    flat_bwd = [p for seq in pred_bwd for p in seq]
     true_names = eval_examples[0].group_names
 
-    ari = adjusted_rand_index(flat_true, flat_pred)
-    hom, comp, v = v_measure(flat_true, flat_pred)
-    purity = leaf_purity(flat_true, flat_pred)
+    ari = adjusted_rand_index(flat_true, flat_comb)
+    ari_fwd = adjusted_rand_index(flat_true, flat_fwd)
+    ari_bwd = adjusted_rand_index(flat_true, flat_bwd)
+    agreement = sum(1 for f, b in zip(flat_fwd, flat_bwd, strict=True) if f == b) / len(
+        flat_true
+    )
+    hom, comp, v = v_measure(flat_true, flat_comb)
+    purity = leaf_purity(flat_true, flat_comb)
 
     lines = [
         (
             f"Leaves: {tree.num_leaves} | bits: {tree.root_bits:.4f} -> {tree.final_bits:.4f} "
             f"(total gain: {tree.root_bits - tree.final_bits:+.4f} bits)"
         ),
-        f"Post-hoc eval: ARI={ari:.4f} | V={v:.4f} (hom={hom:.4f}, comp={comp:.4f}) | purity={purity:.1%}",
-        format_cluster_table(flat_true, flat_pred, true_names),
+        (
+            f"Post-hoc eval: ARI={ari:.4f} (fwd={ari_fwd:.4f}, bwd={ari_bwd:.4f}, "
+            f"agree={agreement:.1%}) | V={v:.4f} (hom={hom:.4f}, comp={comp:.4f}) | purity={purity:.1%}"
+        ),
+        format_cluster_table(flat_true, flat_comb, true_names),
     ]
 
     sample_ex = eval_examples[0]
-    sample_pred = pred_seqs[0]
+    sample_pred = pred_comb[0]
     sample_ranks = within_group_ranks(sample_pred)
     preview = " ".join(
         f"{tok:02x}:L{leaf}#{rank}"

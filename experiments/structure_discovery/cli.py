@@ -1,4 +1,4 @@
-"""CLI runner for growing and inspecting MDL structure-discovery trees.
+"""CLI runner for growing and inspecting two-way causal MDL structure trees.
 
 Example:
     ./yessir.sh uv run python -m experiments.structure_discovery.cli --dataset all
@@ -32,7 +32,7 @@ def _select_device(requested: str) -> torch.device:
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Grow a top-down binary MDL structure tree on unlabelled datasets."
+        description="Grow a top-down two-way causal MDL structure tree on unlabelled datasets."
     )
     parser.add_argument(
         "--dataset",
@@ -40,10 +40,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         choices=["all", *[d.value for d in DatasetName]],
         help="Dataset to run (default: all).",
     )
-    parser.add_argument("--train-examples", type=int, default=2000)
-    parser.add_argument("--val-examples", type=int, default=1500)
+    parser.add_argument("--train-examples", type=int, default=600)
+    parser.add_argument("--val-examples", type=int, default=500)
     parser.add_argument("--split-steps", type=int, default=300)
-    parser.add_argument("--batch-size", type=int, default=128)
+    parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--max-depth", type=int, default=6)
     parser.add_argument("--max-leaves", type=int, default=16)
     parser.add_argument("--min-z-score", type=float, default=3.0)
@@ -52,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     device = _select_device(args.device)
-    print(f"Running structure_discovery on device={device}")
+    print(f"Running structure_discovery (two-way causal) on device={device}")
 
     datasets = (
         list(DatasetName) if args.dataset == "all" else [DatasetName(args.dataset)]

@@ -1,4 +1,4 @@
-# Structure Discovery — Benchmark Distributions, Bottlenecked Predictor & Metrics
+# Structure Discovery — Benchmark Distributions, Two-Way Causal MDL Tree & Metrics
 
 This experiment probes whether a single unsupervised algorithm can discover latent token groups (and within-group rank) directly from raw, unlabelled token streams, without being told whether the organising cue is delimiters, periodic alternation, local regime shifts, or unordered bag co-occurrence.
 
@@ -14,26 +14,25 @@ Each dataset yields `StructureExample(tokens, group_labels, group_names)` where 
 | `regime_blocks` | Local in-context distributional coherence | None | `num_groups` (`2`) contiguous blocks of variable lengths (`4..10` each), each drawn from a freshly resampled disjoint `4`-symbol subset of `0..23` per example | `regime_0`, `regime_1`, … |
 | `successor` | Delimiters + resampled alphabet + section transitions | `[BOS]`, `[SEP]`, `[EOS]` | Full `successor` traces `[BOS] s_0..s_{B-1} [SEP] s_n [SEP] x_0..x_{L-1} [SEP] o_0..o_{L-1} [EOS]` with `B in {8, 10, 12}`, `offsets in {0, 1, 2, 4, 5, 7}`, `L = 8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `offset`, `input`, `output` |
 
-## 2. Bottlenecked Leave-One-Out Cross-Predictor (`predictor.py`)
+## 2. Two-Way Causal Bottlenecked Cross-Predictor (`predictor.py`)
 
-To score any candidate partition of tokens into `M` leaves without self-leakage or raw-context bypasses:
+To prevent both white-noise self-leakage and `[MASK]`-pointer shortcuts, `DualCausalCrossPredictor` operates on **unmasked** sequences (`SequenceBatch`) and predicts every token `x_t` (`t = 0 .. T - 1`) in parallel using strictly `< t` leaves from a forward causal stream (`fwd_leaf_probs`) and strictly `> t` leaves from a backward causal stream (`bwd_leaf_probs`):
 
-1. One random target position `t` per sequence is replaced with `StructureToken.MASK` (`0xF8`, in `EXPERIMENT_SPECIAL_RANGE`), producing `masked_input_ids` and holding out `target_tokens[b] = x_t`.
-2. `BottleneckedCrossPredictor` predicts byte logits `(B, 256)` for `x_t` using **only** visible-token (`j != t`) leaf assignments:
-   - `q_{t-1}` and `q_{t+1}` (`(B, M + 1)` each): immediate left and right leaf probabilities, with slot `M` indicating start/end of sequence,
-   - leave-one-out per-leaf counts `N_m^{(-t)}` (normalised fraction and `log1p`), and
-   - leave-one-out per-leaf symbol histograms `C_m^{(-t)}(v)` (`j != t`), exposed as smooth presence `1 - exp(-2 * count)` and empirical frequency `count / N_m^{(-t)}`.
-   *(An optional `include_curr_leaf=True` flag can also include `q_t`; it defaults to `False` so the predictor never relies on a leaf guess at the masked position itself.)*
-3. Position `t` and all padded positions are strictly zeroed out before forming `N_m^{(-t)}` and `C_m^{(-t)}`, so `x_t` never influences its own logits. Compression is measured in held-out cross-entropy **bits** (`nll_bits`).
+- `q_left[t] = fwd_leaf_probs[t - 1]` (with slot `M` indicating `<START>` at `t == 0`),
+- `q_right[t] = bwd_leaf_probs[t + 1]` (with slot `M` indicating `<END>` at `t == length - 1`),
+- `N_m^{(-t)} = sum_{j < t} fwd_q[j, m] + sum_{j > t} bwd_q[j, m]`, and
+- `C_m^{(-t)}(v) = sum_{j < t} fwd_q[j, m] * 1[x_j == v] + sum_{j > t} bwd_q[j, m] * 1[x_j == v]`, exposed as smooth presence `1 - exp(-2 * count)` and empirical frequency `count / N_m^{(-t)}`.
+
+Because `fwd` never sees `>= t` and `bwd` never sees `<= t`, `x_t` is mathematically absent from all inputs to its own logit vector. Sharing leaf slot indices `m` across both sums encourages `fwd` and `bwd` to align on the same semantic groups. Held-out compression is averaged per independent sequence (`per_sequence_mean_bits`) so paired z-scores reflect independent sequence-level variance.
 
 ## 3. Greedy Top-Down Binary MDL Tree (`tree.py`, `cli.py`)
 
 `grow_mdl_tree` discovers a hierarchy of token groups without a fixed cluster count `K` or tunable rate penalty `beta`:
 
-1. Starts with a single root leaf (`M = 1`) and scores held-out bits/token on a fixed masked validation batch via `fit_predictor_on_fixed_leaves`.
-2. For each active leaf `L`, trains a lightweight 2-layer bidirectional RoPE Transformer (`BinarySplitter`, reusing `RMSNorm`, `SwiGLUFeedForward`, and `apply_rope` from `yessir.blocks`) jointly with `BottleneckedCrossPredictor` using annealed soft sigmoid gating (`tau: 1.0 -> 0.25`) over fresh masked views of the training set.
-3. Freezes the candidate splitter, computes hard (`0 / 1`) leaf assignments on training and validation batches, and refits a fresh `BottleneckedCrossPredictor` so parent (`M` leaves) and candidate (`M + 1` leaves) are compared identically on the same validation examples.
-4. Accepts the split iff both child leaves are non-degenerate and paired per-example held-out compression strictly improves (`z_score >= min_z_score`, default `3.0`). Accepted splits push both children onto the queue; rejected leaves become final leaves.
+1. Starts with a single root leaf (`M = 1`) and scores held-out sequence-averaged bits/token via `fit_predictor_on_fixed_leaves`.
+2. For each active leaf `L`, trains a `DualCausalSplitter` (two independent 2-layer causal RoPE Transformers—one forward `k <= q`, one backward `k >= q`—reusing `RMSNorm`, `SwiGLUFeedForward`, and `apply_rope` from `yessir.blocks`) jointly with `DualCausalCrossPredictor` using annealed soft sigmoid gating (`tau: 1.0 -> 0.25`) on unmasked training sequences. The forward and backward leaf streams remain strictly separate across all tree depths so deeper splits never leak across directions.
+3. Freezes the candidate splitter, applies hard (`0 / 1`) leaf routing on training and validation sequences, and refits a fresh `DualCausalCrossPredictor` so parent (`M` leaves) and candidate (`M + 1` leaves) are compared identically on the same validation sequences.
+4. Accepts the split iff both children are non-degenerate and paired per-sequence held-out compression strictly improves (`z_score >= min_z_score`, default `3.0`). At evaluation time, combined leaf assignments sum `logits_fwd + logits_bwd` at each tree node so every token uses full left and right context.
 
 ## 4. Post-Hoc Evaluation Metrics (`metrics.py`)
 

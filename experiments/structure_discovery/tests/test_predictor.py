@@ -1,19 +1,17 @@
-"""Tests for `experiments.structure_discovery.predictor`."""
+"""Tests for `experiments.structure_discovery.predictor` (two-way causal cross-predictor)."""
 
 from __future__ import annotations
 
 import itertools
 import math
-import random
 
 import pytest
 import torch
 
 from experiments.structure_discovery.datasets import DatasetName, sample_dataset
 from experiments.structure_discovery.predictor import (
-    BottleneckedCrossPredictor,
-    StructureToken,
-    collate_masked_examples,
+    DualCausalCrossPredictor,
+    collate_examples,
     fit_predictor_on_fixed_leaves,
     nll_bits,
     one_hot_leaf_probs,
@@ -27,93 +25,109 @@ def _remap_labels(labels: torch.Tensor, mapping: dict[int, int]) -> torch.Tensor
     return out
 
 
-def test_predictor_strictly_ignores_target_and_padding_tokens() -> None:
-    examples = sample_dataset(DatasetName.SUCCESSOR, 8, seed=1)
-    batch = collate_masked_examples(examples, rng=random.Random(2))
-    assert (
-        batch.masked_input_ids[torch.arange(8), batch.target_pos]
-        == int(StructureToken.MASK)
-    ).all()
-
+def test_predictor_strictly_excludes_self_and_padding() -> None:
+    examples = sample_dataset(DatasetName.REGIME_BLOCKS, 6, seed=1)
+    batch = collate_examples(examples)
     torch.manual_seed(0)
-    predictor = BottleneckedCrossPredictor(num_leaves=4)
-    leaf_probs = torch.softmax(
-        torch.randn(8, batch.masked_input_ids.size(1), 4), dim=-1
-    )
+    predictor = DualCausalCrossPredictor(num_leaves=3)
 
-    logits_base = predictor(
-        batch.masked_input_ids, leaf_probs, batch.target_pos, batch.lengths
-    )
+    max_len = int(batch.input_ids.size(1))
+    fwd_probs = torch.softmax(torch.randn(6, max_len, 3), dim=-1)
+    bwd_probs = torch.softmax(torch.randn(6, max_len, 3), dim=-1)
 
-    # Mutate masked_input_ids at target_pos, leaf_probs at target_pos, and all PAD positions.
-    mutated_ids = batch.masked_input_ids.clone()
-    mutated_ids[torch.arange(8), batch.target_pos] = 77
-    max_len = mutated_ids.size(1)
-    pad_mask = torch.arange(max_len).unsqueeze(0) >= batch.lengths.unsqueeze(1)
+    feats_base = predictor.extract_valid_features(
+        batch.input_ids, fwd_probs, bwd_probs, batch.lengths
+    )
+    logits_base = predictor.predict_from_features(feats_base)
+
+    # Mutate token t = 2 in sequence 0 AND all PAD positions; logits at (b=0, t=2) must be bitwise identical.
+    mutated_ids = batch.input_ids.clone()
+    mutated_ids[0, 2] = (int(mutated_ids[0, 2].item()) + 17) % 200
+    pad_mask = ~batch.valid_mask
     mutated_ids[pad_mask] = 99
 
-    mutated_probs = leaf_probs.clone()
-    mutated_probs[torch.arange(8), batch.target_pos] = 0.0
-    mutated_probs[pad_mask] = 1.0
+    mutated_fwd = fwd_probs.clone()
+    mutated_bwd = bwd_probs.clone()
+    mutated_fwd[0, 2] = torch.tensor([0.0, 1.0, 0.0])
+    mutated_bwd[0, 2] = torch.tensor([0.0, 0.0, 1.0])
+    mutated_fwd[pad_mask] = 1.0
+    mutated_bwd[pad_mask] = 1.0
 
-    logits_mutated = predictor(
-        mutated_ids, mutated_probs, batch.target_pos, batch.lengths
+    feats_mut = predictor.extract_valid_features(
+        mutated_ids, mutated_fwd, mutated_bwd, batch.lengths
     )
-    assert torch.equal(logits_base, logits_mutated)
+    logits_mut = predictor.predict_from_features(feats_mut)
+
+    # Token index 2 in sequence 0 is flat index 2 (since sequence 0 starts at flat index 0).
+    assert torch.equal(logits_base[2], logits_mut[2])
 
 
-def test_predictor_gradients_flow_to_visible_leaf_probs() -> None:
-    examples = sample_dataset(DatasetName.REGIME_BLOCKS, 6, seed=3)
-    batch = collate_masked_examples(examples, rng=random.Random(4))
-    predictor = BottleneckedCrossPredictor(num_leaves=2)
+def test_predictor_gradients_flow_to_both_fwd_and_bwd_probs() -> None:
+    examples = sample_dataset(DatasetName.INTERLEAVED, 4, seed=3)
+    batch = collate_examples(examples)
+    predictor = DualCausalCrossPredictor(num_leaves=2)
 
-    raw = torch.randn(6, batch.masked_input_ids.size(1), 2, requires_grad=True)
-    leaf_probs = torch.softmax(raw, dim=-1)
-    logits = predictor(
-        batch.masked_input_ids, leaf_probs, batch.target_pos, batch.lengths
+    raw_fwd = torch.randn(4, batch.input_ids.size(1), 2, requires_grad=True)
+    raw_bwd = torch.randn(4, batch.input_ids.size(1), 2, requires_grad=True)
+    logits, targets, _ = predictor(
+        batch.input_ids,
+        torch.softmax(raw_fwd, dim=-1),
+        torch.softmax(raw_bwd, dim=-1),
+        batch.lengths,
     )
-    loss = nll_bits(logits, batch.target_tokens).mean()
+    loss = nll_bits(logits, targets).mean()
     loss.backward()
 
-    assert raw.grad is not None
-    assert torch.isfinite(raw.grad).all()
-    assert raw.grad.abs().sum().item() > 0.0
-    # Default include_curr_leaf=False: gradient at target_pos itself is exactly zero.
-    assert (raw.grad[torch.arange(6), batch.target_pos] == 0.0).all()
+    assert raw_fwd.grad is not None and torch.isfinite(raw_fwd.grad).all()
+    assert raw_bwd.grad is not None and torch.isfinite(raw_bwd.grad).all()
+    assert raw_fwd.grad.abs().sum().item() > 0.0
+    assert raw_bwd.grad.abs().sum().item() > 0.0
 
 
 def test_white_noise_arbitrary_split_does_not_compress() -> None:
-    train_batch = collate_masked_examples(
-        sample_dataset(DatasetName.WHITE_NOISE, 400, seed=10), rng=random.Random(12)
+    train_batch = collate_examples(
+        sample_dataset(DatasetName.WHITE_NOISE, 150, seed=10)
     )
-    val_batch = collate_masked_examples(
-        sample_dataset(DatasetName.WHITE_NOISE, 400, seed=11), rng=random.Random(13)
-    )
+    val_batch = collate_examples(sample_dataset(DatasetName.WHITE_NOISE, 150, seed=11))
 
-    root_train = one_hot_leaf_probs(
-        torch.zeros_like(train_batch.masked_input_ids), 1, lengths=train_batch.lengths
+    root_tr = one_hot_leaf_probs(
+        torch.zeros_like(train_batch.input_ids), 1, lengths=train_batch.lengths
     )
-    root_val = one_hot_leaf_probs(
-        torch.zeros_like(val_batch.masked_input_ids), 1, lengths=val_batch.lengths
+    root_va = one_hot_leaf_probs(
+        torch.zeros_like(val_batch.input_ids), 1, lengths=val_batch.lengths
     )
     _, root_eval = fit_predictor_on_fixed_leaves(
-        train_batch, root_train, val_batch, root_val, num_leaves=1, steps=150, seed=0
+        train_batch,
+        root_tr,
+        root_tr,
+        val_batch,
+        root_va,
+        root_va,
+        num_leaves=1,
+        steps=120,
+        seed=0,
     )
 
-    # Arbitrary byte-value split (0..9 vs 10..19) on visible tokens.
-    split_train = one_hot_leaf_probs(
-        (train_batch.masked_input_ids >= 10).long(), 2, lengths=train_batch.lengths
+    split_tr = one_hot_leaf_probs(
+        (train_batch.input_ids >= 10).long(), 2, lengths=train_batch.lengths
     )
-    split_val = one_hot_leaf_probs(
-        (val_batch.masked_input_ids >= 10).long(), 2, lengths=val_batch.lengths
+    split_va = one_hot_leaf_probs(
+        (val_batch.input_ids >= 10).long(), 2, lengths=val_batch.lengths
     )
     _, split_eval = fit_predictor_on_fixed_leaves(
-        train_batch, split_train, val_batch, split_val, num_leaves=2, steps=150, seed=0
+        train_batch,
+        split_tr,
+        split_tr,
+        val_batch,
+        split_va,
+        split_va,
+        num_leaves=2,
+        steps=120,
+        seed=0,
     )
 
-    # True entropy is log2(20) ≈ 4.322 bits; arbitrary split must not beat root.
-    assert root_eval.mean_bits == pytest.approx(math.log2(20), abs=0.25)
-    assert split_eval.mean_bits >= root_eval.mean_bits - 0.05
+    assert root_eval.mean_bits == pytest.approx(math.log2(20), abs=0.15)
+    assert split_eval.mean_bits >= root_eval.mean_bits - 0.03
 
 
 @pytest.mark.parametrize(
@@ -121,7 +135,7 @@ def test_white_noise_arbitrary_split_does_not_compress() -> None:
     [
         (DatasetName.SHUFFLED_BAG, 2, 0.5),
         (DatasetName.INTERLEAVED, 2, 0.3),
-        (DatasetName.REGIME_BLOCKS, 2, 0.3),
+        (DatasetName.REGIME_BLOCKS, 2, 0.4),
         (DatasetName.SUCCESSOR, 7, 1.0),
     ],
 )
@@ -130,36 +144,42 @@ def test_oracle_groups_compress_all_structured_datasets(
     num_leaves: int,
     min_gain_bits: float,
 ) -> None:
-    train_batch = collate_masked_examples(
-        sample_dataset(dataset, 500, seed=20), rng=random.Random(22)
-    )
-    val_batch = collate_masked_examples(
-        sample_dataset(dataset, 500, seed=21), rng=random.Random(23)
-    )
+    train_batch = collate_examples(sample_dataset(dataset, 150, seed=20))
+    val_batch = collate_examples(sample_dataset(dataset, 150, seed=21))
 
-    root_train = one_hot_leaf_probs(
-        torch.zeros_like(train_batch.masked_input_ids), 1, lengths=train_batch.lengths
+    root_tr = one_hot_leaf_probs(
+        torch.zeros_like(train_batch.input_ids), 1, lengths=train_batch.lengths
     )
-    root_val = one_hot_leaf_probs(
-        torch.zeros_like(val_batch.masked_input_ids), 1, lengths=val_batch.lengths
+    root_va = one_hot_leaf_probs(
+        torch.zeros_like(val_batch.input_ids), 1, lengths=val_batch.lengths
     )
     _, root_eval = fit_predictor_on_fixed_leaves(
-        train_batch, root_train, val_batch, root_val, num_leaves=1, steps=150, seed=0
+        train_batch,
+        root_tr,
+        root_tr,
+        val_batch,
+        root_va,
+        root_va,
+        num_leaves=1,
+        steps=120,
+        seed=0,
     )
 
-    oracle_train = one_hot_leaf_probs(
+    oracle_tr = one_hot_leaf_probs(
         train_batch.true_labels, num_leaves, lengths=train_batch.lengths
     )
-    oracle_val = one_hot_leaf_probs(
+    oracle_va = one_hot_leaf_probs(
         val_batch.true_labels, num_leaves, lengths=val_batch.lengths
     )
     _, oracle_eval = fit_predictor_on_fixed_leaves(
         train_batch,
-        oracle_train,
+        oracle_tr,
+        oracle_tr,
         val_batch,
-        oracle_val,
+        oracle_va,
+        oracle_va,
         num_leaves=num_leaves,
-        steps=150,
+        steps=120,
         seed=0,
     )
 
@@ -171,15 +191,9 @@ def test_oracle_groups_compress_all_structured_datasets(
 
 
 def test_successor_coarse_to_mid_hierarchy_compresses_monotonically() -> None:
-    """Verify the two major type-level splits of `successor` (`delims`, `alphabet` vs `draws`) compress strongly."""
-    train_batch = collate_masked_examples(
-        sample_dataset(DatasetName.SUCCESSOR, 500, seed=30), rng=random.Random(32)
-    )
-    val_batch = collate_masked_examples(
-        sample_dataset(DatasetName.SUCCESSOR, 500, seed=31), rng=random.Random(33)
-    )
+    train_batch = collate_examples(sample_dataset(DatasetName.SUCCESSOR, 150, seed=30))
+    val_batch = collate_examples(sample_dataset(DatasetName.SUCCESSOR, 150, seed=31))
 
-    # True labels: 0=bos, 1=sep, 2=eos, 3=alphabet, 4=offset, 5=input, 6=output
     stages: list[tuple[str, int, dict[int, int]]] = [
         ("root", 1, {0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0}),
         ("delims_vs_symbols", 2, {0: 0, 1: 0, 2: 0, 3: 1, 4: 1, 5: 1, 6: 1}),
@@ -201,10 +215,12 @@ def test_successor_coarse_to_mid_hierarchy_compresses_monotonically() -> None:
         _, result = fit_predictor_on_fixed_leaves(
             train_batch,
             tr_probs,
+            tr_probs,
             val_batch,
             va_probs,
+            va_probs,
             num_leaves=num_leaves,
-            steps=150,
+            steps=120,
             seed=0,
         )
         scores.append((name, result.mean_bits))
