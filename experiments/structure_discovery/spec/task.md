@@ -1,4 +1,4 @@
-# Structure Discovery — Benchmark Distributions, Two-Way Causal MDL Tree & Metrics
+# Structure Discovery — Benchmark Distributions, Dual-Context MDL Tree & Metrics
 
 This experiment probes whether a single unsupervised algorithm can discover latent token groups (and within-group rank) directly from raw, unlabelled token streams, without being told whether the organising cue is delimiters, periodic alternation, local regime shifts, or unordered bag co-occurrence.
 
@@ -14,32 +14,32 @@ Each dataset yields `StructureExample(tokens, group_labels, group_names)` where 
 | `regime_blocks` | Local in-context distributional coherence | None | `num_groups` (`2`) contiguous blocks of variable lengths (`4..10` each), each drawn from a freshly resampled disjoint `4`-symbol subset of `0..23` per example | `regime_0`, `regime_1`, … |
 | `successor` | Delimiters + resampled alphabet + section transitions | `[BOS]`, `[SEP]`, `[EOS]` | Full `successor` traces `[BOS] s_0..s_{B-1} [SEP] s_n [SEP] x_0..x_{L-1} [SEP] o_0..o_{L-1} [EOS]` with `B in {8, 10, 12}`, `offsets in {0, 1, 2, 4, 5, 7}`, `L = 8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `offset`, `input`, `output` |
 
-## 2. Two-Way Causal Bottlenecked Cross-Predictor (`predictor.py`)
+## 2. Linear Per-Leaf Cross-Predictor (`predictor.py`)
 
-To prevent both white-noise self-leakage and `[MASK]`-pointer shortcuts, `DualCausalCrossPredictor` operates on **unmasked** sequences (`SequenceBatch`) and predicts every token `x_t` (`t = 0 .. T - 1`) in parallel using strictly `< t` leaves from a forward causal stream (`fwd_leaf_probs`) and strictly `> t` leaves from a backward causal stream (`bwd_leaf_probs`):
+`LeafCrossPredictor` operates on unmasked sequences (`SequenceBatch`) and predicts every token `x_t` (`t = 0 .. T - 1`) in parallel from a single unified leaf assignment `q_t` (`(B, T, M)`) that is strictly blind to `x_t`, plus raw leave-one-out left (`< t`) and right (`> t`) byte histograms (`RawContextHistograms`):
 
-- `q_left[t] = fwd_leaf_probs[t - 1]` (with slot `M` indicating `<START>` at `t == 0`),
-- `q_right[t] = bwd_leaf_probs[t + 1]` (with slot `M` indicating `<END>` at `t == length - 1`),
-- `N_m^{(-t)} = sum_{j < t} fwd_q[j, m] + sum_{j > t} bwd_q[j, m]`, and
-- `C_m^{(-t)}(v) = sum_{j < t} fwd_q[j, m] * 1[x_j == v] + sum_{j > t} bwd_q[j, m] * 1[x_j == v]`, exposed as smooth presence `1 - exp(-2 * count)` and empirical frequency `count / N_m^{(-t)}`.
+```text
+logits[t, v] = sum_m q[t, m] * (
+    U[m, v]
+    + w_lp[m] * c_left_pres[t, v]  + w_lf[m] * c_left_freq[t, v]
+    + w_rp[m] * c_right_pres[t, v] + w_rf[m] * c_right_freq[t, v]
+)
+```
 
-Because `fwd` never sees `>= t` and `bwd` never sees `<= t`, `x_t` is mathematically absent from all inputs to its own logit vector. Sharing leaf slot indices `m` across both sums encourages `fwd` and `bwd` to align on the same semantic groups. Held-out compression is averaged per independent sequence (`per_sequence_mean_bits`) so paired z-scores reflect independent sequence-level variance.
+For fixed `q_t`, the predictor has only `260 * M` parameters and is convex. Held-out compression is averaged per independent sequence (`per_sequence_mean_bits`) so paired z-scores reflect independent sequence-level variance.
 
-## 3. Greedy Top-Down Binary MDL Tree (`tree.py`, `cli.py`)
+## 3. Parallel Forward/Backward Context Encoders + Unified MDL Tree (`tree.py`, `cli.py`)
 
-`grow_mdl_tree` discovers a hierarchy of token groups without a fixed cluster count `K` or tunable rate penalty `beta`:
+`grow_mdl_tree` builds a greedy top-down binary hierarchy with no fixed `K` and no tunable rate penalty `beta`:
 
-1. Starts with a single root leaf (`M = 1`) and scores held-out sequence-averaged bits/token via `fit_predictor_on_fixed_leaves`.
-2. For each active leaf `L`, trains a `DualCausalSplitter` (two independent 2-layer causal RoPE Transformers—one forward `k <= q`, one backward `k >= q`—reusing `RMSNorm`, `SwiGLUFeedForward`, and `apply_rope` from `yessir.blocks`) jointly with `DualCausalCrossPredictor` using annealed soft sigmoid gating (`tau: 1.0 -> 0.25`) on unmasked training sequences. The forward and backward leaf streams remain strictly separate across all tree depths so deeper splits never leak across directions.
-3. Freezes the candidate splitter, applies hard (`0 / 1`) leaf routing on training and validation sequences, and refits a fresh `DualCausalCrossPredictor` so parent (`M` leaves) and candidate (`M + 1` leaves) are compared identically on the same validation sequences.
-4. Accepts the split iff both children are non-degenerate and paired per-sequence held-out compression strictly improves (`z_score >= min_z_score`, default `3.0`). At evaluation time, combined leaf assignments sum `logits_fwd + logits_bwd` at each tree node so every token uses full left and right context.
+1. At each candidate split of leaf `L`, `DualContextSplitter` runs two parallel 2-layer causal RoPE encoders over raw `input_ids` (`fwd_enc` seeing `0..j`, `bwd_enc` seeing `j..length-1`), shifts `h_fwd` right by 1 (`h_left[t] = h_fwd[t - 1]`) and `h_bwd` left by 1 (`h_right[t] = h_bwd[t + 1]`), and feeds `[h_left[t], h_right[t], parent_q[t]]` into one per-position segmentation MLP producing a single unified split logit `s_t`.
+2. Because neither encoder reads `parent_q` and the segmentation MLP never mixes across positions, `q_t` depends strictly on `(x_{<t}, x_{>t})` at every tree depth—preventing both white-noise self-leakage and `[MASK]`-pointer shortcuts while eliminating `fwd`/`bwd` disagreement.
+3. After joint soft-gated training (`tau: 1.0 -> 0.25`), the splitter is frozen, hard (`0 / 1`) leaves are computed, and a fresh `LeafCrossPredictor` is refitted on the fixed hard leaves. A split is accepted iff both children are non-degenerate and paired per-sequence held-out bits strictly improve (`z_score >= min_z_score`, default `3.0`).
 
 ## 4. Post-Hoc Evaluation Metrics (`metrics.py`)
 
-Because unsupervised group ids are arbitrary up to permutation (and hierarchical trees can be inspected at any depth), evaluation uses permutation-invariant partition metrics:
-
 - **`adjusted_rand_index`**: Hubert–Arabie Adjusted Rand Index (`1.0` for identical partitions up to relabelling; `0.0` at chance).
-- **`v_measure`**: returns `(homogeneity, completeness, v_measure)` (Rosenberg & Hirschberg, 2007). Homogeneity checks whether each discovered cluster contains a single ground-truth group; completeness checks whether each ground-truth group stays intact rather than over-splitting.
+- **`v_measure`**: returns `(homogeneity, completeness, v_measure)` (Rosenberg & Hirschberg, 2007).
 - **`leaf_purity`**: token-weighted majority-class fraction across discovered clusters.
-- **`within_group_ranks`**: cumulative count `rank(t) = count_{j < t}(label[j] == label[t])` within each discovered group (applies uniformly to contiguous sections, interleaved streams, and mixed-up lists).
+- **`within_group_ranks`**: cumulative count `rank(t) = count_{j < t}(label[j] == label[t])` within each discovered group.
 - **`format_cluster_table`**: human-readable breakdown of every discovered cluster showing size, purity, and ground-truth group composition.

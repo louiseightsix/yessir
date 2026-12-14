@@ -1,17 +1,18 @@
-"""Tests for `experiments.structure_discovery.tree` (two-way causal MDL tree)."""
+"""Tests for `experiments.structure_discovery.tree` (dual-context unified MDL tree)."""
 
 from __future__ import annotations
 
 import torch
 
 from experiments.structure_discovery.datasets import DatasetName, sample_dataset
+from experiments.structure_discovery.metrics import adjusted_rand_index
 from experiments.structure_discovery.predictor import (
-    DualCausalCrossPredictor,
+    LeafCrossPredictor,
     collate_examples,
     one_hot_leaf_probs,
 )
 from experiments.structure_discovery.tree import (
-    DualCausalSplitter,
+    DualContextSplitter,
     MDLStructureTree,
     SplitRecord,
     TreeGrowthConfig,
@@ -21,11 +22,11 @@ from experiments.structure_discovery.tree import (
 )
 
 
-def test_dual_causal_splitter_strict_directionality_and_padding_invariance() -> None:
+def test_dual_context_splitter_is_strictly_blind_to_self_and_padding() -> None:
     examples = sample_dataset(DatasetName.REGIME_BLOCKS, 4, seed=1)
     batch = collate_examples(examples)
     torch.manual_seed(0)
-    splitter = DualCausalSplitter(
+    splitter = DualContextSplitter(
         num_parent_leaves=2, d_model=32, n_heads=4, n_layers=2, d_ff=64
     )
     splitter.eval()
@@ -33,36 +34,31 @@ def test_dual_causal_splitter_strict_directionality_and_padding_invariance() -> 
     parent = one_hot_leaf_probs(
         torch.zeros_like(batch.input_ids), 2, lengths=batch.lengths
     )
-    lf_base, lb_base = splitter(batch.input_ids, parent, parent, batch.lengths)
+    logits_base = splitter(batch.input_ids, parent, batch.lengths)
 
     # Mutate position t = 3 in sequence 0 AND all padded positions.
     mutated = batch.input_ids.clone()
     mutated[0, 3] = (int(mutated[0, 3].item()) + 11) % 200
-    pad_mask = ~batch.valid_mask
-    mutated[pad_mask] = 123
-    lf_mut, lb_mut = splitter(mutated, parent, parent, batch.lengths)
+    mutated[~batch.valid_mask] = 123
+    logits_mut = splitter(mutated, parent, batch.lengths)
 
-    # Forward logits at j < 3 must be completely blind to position 3.
-    assert torch.allclose(lf_base[0, :3], lf_mut[0, :3], atol=1e-6)
-    # Backward logits at j > 3 (up to length) must be completely blind to position 3.
-    len0 = int(batch.lengths[0].item())
-    assert torch.allclose(lb_base[0, 4:len0], lb_mut[0, 4:len0], atol=1e-6)
+    # Position t = 3's own split logit must be completely blind to x_3!
+    assert torch.allclose(logits_base[0, 3], logits_mut[0, 3], atol=1e-6)
     # Other sequences unaffected by padding mutations.
     for b in range(1, 4):
         lb = int(batch.lengths[b].item())
-        assert torch.allclose(lf_base[b, :lb], lf_mut[b, :lb], atol=1e-6)
-        assert torch.allclose(lb_base[b, :lb], lb_mut[b, :lb], atol=1e-6)
+        assert torch.allclose(logits_base[b, :lb], logits_mut[b, :lb], atol=1e-6)
 
 
 def test_multidepth_tree_plus_predictor_has_zero_self_leakage() -> None:
-    """Verify a 2-depth `MDLStructureTree` + `DualCausalCrossPredictor` leaks zero info from `x_t` to `logits[t]`."""
+    """Verify a 2-depth unified `MDLStructureTree` + `LeafCrossPredictor` leaks zero info from `x_t` to `logits[t]`."""
     examples = sample_dataset(DatasetName.SUCCESSOR, 3, seed=7)
     batch = collate_examples(examples)
     torch.manual_seed(42)
 
     tree = MDLStructureTree()
     for depth, (num_parent, split_leaf) in enumerate([(1, 0), (2, 1)], start=1):
-        sp = DualCausalSplitter(
+        sp = DualContextSplitter(
             num_parent_leaves=num_parent, d_model=32, n_heads=4, n_layers=2, d_ff=64
         )
         sp.eval()
@@ -78,7 +74,6 @@ def test_multidepth_tree_plus_predictor_has_zero_self_leakage() -> None:
                 z_score=10.0,
                 left_fraction=0.5,
                 right_fraction=0.5,
-                fwd_bwd_agreement=1.0,
                 accepted=True,
                 reason="accepted",
                 splitter=sp,
@@ -86,26 +81,29 @@ def test_multidepth_tree_plus_predictor_has_zero_self_leakage() -> None:
         )
         tree.num_leaves += 1
 
-    predictor = DualCausalCrossPredictor(num_leaves=3)
+    predictor = LeafCrossPredictor(num_leaves=3)
+    with torch.no_grad():
+        predictor.unigram.normal_(0.0, 0.3)
+        predictor.w_hist.normal_(0.0, 0.3)
     predictor.eval()
 
     with torch.no_grad():
-        fwd_base, bwd_base = tree.assign_dual_leaf_probs(
-            batch.input_ids, batch.lengths, hard=False
-        )
-        logits_base, _, _ = predictor(
-            batch.input_ids, fwd_base, bwd_base, batch.lengths
-        )
+        probs_base = tree.assign_leaf_probs(batch.input_ids, batch.lengths, hard=False)
+        logits_base, _, _ = predictor(batch, probs_base)
 
         # Mutate token t = 5 in sequence 0.
-        mutated = batch.input_ids.clone()
-        mutated[0, 5] = (int(mutated[0, 5].item()) + 13) % 200
-        fwd_mut, bwd_mut = tree.assign_dual_leaf_probs(
-            mutated, batch.lengths, hard=False
+        mutated_ids = batch.input_ids.clone()
+        mutated_ids[0, 5] = (int(mutated_ids[0, 5].item()) + 13) % 200
+        mutated_batch = type(batch)(
+            input_ids=mutated_ids,
+            lengths=batch.lengths,
+            true_labels=batch.true_labels,
         )
-        logits_mut, _, _ = predictor(mutated, fwd_mut, bwd_mut, batch.lengths)
+        probs_mut = tree.assign_leaf_probs(mutated_ids, batch.lengths, hard=False)
+        logits_mut, _, _ = predictor(mutated_batch, probs_mut)
 
-    # Sequence 0 starts at flat index 0, so position t = 5 is flat index 5.
+    # Position t = 5's leaf probabilities AND byte logits must be strictly blind to x_5.
+    assert torch.allclose(probs_base[0, 5], probs_mut[0, 5], atol=1e-6)
     assert torch.allclose(logits_base[5], logits_mut[5], atol=1e-5)
 
 
@@ -141,7 +139,7 @@ def test_grow_mdl_tree_stops_at_root_on_white_noise() -> None:
         d_ff=64,
         split_steps=30,
         batch_size=32,
-        predictor_eval_steps=80,
+        predictor_eval_steps=100,
         min_z_score=3.0,
         seed=0,
     )
@@ -155,30 +153,27 @@ def test_grow_mdl_tree_stops_at_root_on_white_noise() -> None:
     assert "Leaves: 1" in report
 
 
-def test_grow_mdl_tree_discovers_interleaved_structure() -> None:
-    train_ex = sample_dataset(DatasetName.INTERLEAVED, 150, seed=50)
-    val_ex = sample_dataset(DatasetName.INTERLEAVED, 150, seed=51)
+def test_grow_mdl_tree_discovers_exact_interleaved_alternation() -> None:
+    train_ex = sample_dataset(DatasetName.INTERLEAVED, 200, seed=50)
+    val_ex = sample_dataset(DatasetName.INTERLEAVED, 200, seed=51)
     config = TreeGrowthConfig(
         d_model=32,
         n_heads=4,
         n_layers=2,
         d_ff=64,
-        split_steps=80,
+        split_steps=120,
         batch_size=32,
-        predictor_eval_steps=80,
+        predictor_eval_steps=120,
         min_z_score=3.0,
         max_depth=2,
         max_leaves=4,
         seed=0,
     )
     tree = grow_mdl_tree(train_ex, val_ex, config=config, device="cpu")
-    assert tree.num_leaves >= 2
-    assert tree.final_bits < tree.root_bits - 0.3
+    assert tree.num_leaves == 2
+    assert tree.final_bits < tree.root_bits - 0.4
 
-    pred_seqs = tree.predict_leaf_ids(val_ex[:30], device="cpu")
-    assert len(pred_seqs) == 30
-    assert all(
-        len(p) == len(ex.tokens) for p, ex in zip(pred_seqs, val_ex[:30], strict=True)
-    )
-    report = format_tree_report(tree, val_ex[:30], device="cpu")
-    assert "Post-hoc eval:" in report
+    pred_seqs = tree.predict_leaf_ids(val_ex[:50], device="cpu")
+    flat_true = [g for ex in val_ex[:50] for g in ex.group_labels]
+    flat_pred = [p for seq in pred_seqs for p in seq]
+    assert adjusted_rand_index(flat_true, flat_pred) > 0.95

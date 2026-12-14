@@ -1,15 +1,20 @@
-"""Two-way causal (`fwd` + `bwd`) bottlenecked cross-predictor for structure discovery.
+"""Linear per-leaf cross-predictor conditioned on raw leave-one-out left/right histograms.
 
-Predicts every token `x_t` (`t = 0 .. T - 1`) in an unmasked sequence simultaneously
-using strictly leak-free left-of-`t` (`fwd`) and right-of-`t` (`bwd`) leaf assignments:
-  - `q_left[t]   = fwd_leaf_probs[t - 1]`  (or `<START>` at `t == 0`),
-  - `q_right[t]  = bwd_leaf_probs[t + 1]`  (or `<END>` at `t == length - 1`),
-  - `N_m^{(-t)}  = sum_{j < t} fwd_q[j, m]              + sum_{j > t} bwd_q[j, m]`,
-  - `C_m^{(-t)}  = sum_{j < t} fwd_q[j, m] * one_hot(j) + sum_{j > t} bwd_q[j, m] * one_hot(j)`.
+Given a unified leaf assignment `q_t` (`(B, T, M)`) that is strictly blind to `x_t`,
+`LeafCrossPredictor` predicts byte logits `(N_valid, 256)` for every token `x_t` via:
 
-Because no `[MASK]` token exists and `fwd` only sees `<= j` while `bwd` only sees `>= j`,
-`x_t` is mathematically absent from its own predictor inputs, guaranteeing `0.0` expected
-held-out bit gain on pure white noise and exact train/eval input parity.
+    logits[t, v] = sum_m q[t, m] * (
+        U[m, v]
+        + w_lp[m] * c_left_pres[t, v]
+        + w_lf[m] * c_left_freq[t, v]
+        + w_rp[m] * c_right_pres[t, v]
+        + w_rf[m] * c_right_freq[t, v]
+    )
+
+where `c_left` summarises strictly `x_{<t}` and `c_right` summarises strictly `x_{>t}`.
+Because neither `q_t`, `c_left[t]`, nor `c_right[t]` ever observes `x_t`, self-leakage
+is mathematically impossible (`0.0` expected held-out bit gain on white noise), and
+for fixed `q_t` the predictor is a tiny convex model (`260 * M` parameters).
 """
 
 from __future__ import annotations
@@ -99,148 +104,110 @@ def one_hot_leaf_probs(
 
 
 @dataclass(frozen=True)
-class CausalPredictorFeatures:
-    """Flattened bottleneck features across all valid token positions `N_valid`."""
+class RawContextHistograms:
+    """Precomputed strictly leave-one-out (`< t` and `> t`) byte histograms for valid positions."""
 
-    ctx: torch.Tensor  # (N_valid, 4*M + 2)
-    c_present: torch.Tensor  # (N_valid, M, 256)
-    c_freq: torch.Tensor  # (N_valid, M, 256)
+    c_left_pres: torch.Tensor  # (N_valid, 256)
+    c_left_freq: torch.Tensor  # (N_valid, 256)
+    c_right_pres: torch.Tensor  # (N_valid, 256)
+    c_right_freq: torch.Tensor  # (N_valid, 256)
     targets: torch.Tensor  # (N_valid,) long
-    seq_indices: (
-        torch.Tensor
-    )  # (N_valid,) long, maps each valid token back to sequence b
+    seq_indices: torch.Tensor  # (N_valid,) long
 
 
-class DualCausalCrossPredictor(nn.Module):
-    """Predicts every token `x_t` strictly from `< t` (`fwd`) and `> t` (`bwd`) leaf assignments."""
+def extract_raw_histograms(batch: SequenceBatch) -> RawContextHistograms:
+    """Compute leave-one-out left (`< t`) and right (`> t`) byte histograms across all valid positions."""
+    input_ids = batch.input_ids
+    lengths = batch.lengths
+    batch_size, max_len = input_ids.shape
+    device = input_ids.device
 
-    def __init__(self, num_leaves: int, *, hidden_dim: int = 32) -> None:
+    positions = torch.arange(max_len, device=device).unsqueeze(0)  # (1, T)
+    valid_mask = positions < lengths.unsqueeze(1)  # (B, T)
+    valid_f = valid_mask.unsqueeze(-1).to(dtype=torch.float32)
+
+    safe_ids = input_ids.clamp(min=0, max=VOCAB_SIZE - 1)
+    one_hot_x = F.one_hot(safe_ids, num_classes=VOCAB_SIZE).to(dtype=torch.float32)
+    one_hot_x = one_hot_x * valid_f  # Zero out padded positions
+
+    left_count = torch.zeros_like(one_hot_x)
+    right_count = torch.zeros_like(one_hot_x)
+    if max_len > 1:
+        left_count[:, 1:, :] = one_hot_x[:, :-1, :].cumsum(dim=1)
+        right_count[:, :-1, :] = one_hot_x[:, 1:, :].flip(1).cumsum(dim=1).flip(1)
+
+    left_len = positions.expand(batch_size, -1).to(dtype=torch.float32).unsqueeze(-1)
+    right_len = (
+        (lengths.unsqueeze(1) - 1 - positions)
+        .clamp(min=0)
+        .to(dtype=torch.float32)
+        .unsqueeze(-1)
+    )
+
+    c_left_pres = 1.0 - torch.exp(-2.0 * left_count)
+    c_left_freq = left_count / (left_len + 1e-6)
+    c_right_pres = 1.0 - torch.exp(-2.0 * right_count)
+    c_right_freq = right_count / (right_len + 1e-6)
+
+    seq_ids = (
+        torch.arange(batch_size, device=device).unsqueeze(1).expand(batch_size, max_len)
+    )
+    return RawContextHistograms(
+        c_left_pres=c_left_pres[valid_mask],
+        c_left_freq=c_left_freq[valid_mask],
+        c_right_pres=c_right_pres[valid_mask],
+        c_right_freq=c_right_freq[valid_mask],
+        targets=safe_ids[valid_mask],
+        seq_indices=seq_ids[valid_mask],
+    )
+
+
+class LeafCrossPredictor(nn.Module):
+    """Linear per-leaf predictor (`260 * M` params) combining per-leaf unigrams with raw `< t` / `> t` histograms."""
+
+    def __init__(self, num_leaves: int) -> None:
         super().__init__()
         if num_leaves < 1:
             raise ValueError(f"num_leaves must be >= 1, got {num_leaves}")
-        if hidden_dim < 1:
-            raise ValueError(f"hidden_dim must be >= 1, got {hidden_dim}")
-
         self.num_leaves = num_leaves
-        self.hidden_dim = hidden_dim
-        # q_left (M + 1) + q_right (M + 1) + count_frac (M) + count_log1p (M) = 4*M + 2
-        ctx_dim = 4 * num_leaves + 2
+        self.unigram = nn.Parameter(torch.zeros(num_leaves, VOCAB_SIZE))
+        # Columns: [w_left_pres, w_left_freq, w_right_pres, w_right_freq]
+        self.w_hist = nn.Parameter(torch.zeros(num_leaves, 4))
 
-        self.ctx_proj = nn.Linear(ctx_dim, hidden_dim)
-        self.global_head = nn.Linear(hidden_dim, VOCAB_SIZE)
-        self.in_context_head = nn.Linear(hidden_dim, 2 * num_leaves)
-
-    def extract_valid_features(
+    def predict_from_histograms(
         self,
-        input_ids: torch.Tensor,
-        fwd_leaf_probs: torch.Tensor,
-        bwd_leaf_probs: torch.Tensor,
-        lengths: torch.Tensor,
-    ) -> CausalPredictorFeatures:
-        """Build strictly leave-one-out `(fwd < t, bwd > t)` features for all valid positions."""
-        batch_size, max_len = input_ids.shape
-        expected_shape = (batch_size, max_len, self.num_leaves)
-        if (
-            fwd_leaf_probs.shape != expected_shape
-            or bwd_leaf_probs.shape != expected_shape
-        ):
-            raise ValueError(
-                f"expected fwd/bwd leaf_probs shape {expected_shape}, "
-                f"got {tuple(fwd_leaf_probs.shape)} and {tuple(bwd_leaf_probs.shape)}"
-            )
-
-        device = input_ids.device
-        dtype = fwd_leaf_probs.dtype
-        positions = torch.arange(max_len, device=device).unsqueeze(0)  # (1, T)
-        valid_mask = positions < lengths.unsqueeze(1)  # (B, T)
-        valid_f = valid_mask.unsqueeze(-1).to(dtype=dtype)
-
-        fwd_q = fwd_leaf_probs * valid_f  # (B, T, M)
-        bwd_q = bwd_leaf_probs * valid_f  # (B, T, M)
-
-        # Left neighbour leaf q_left[t] = fwd_q[t - 1], with slot M = <START> at t == 0.
-        q_left_leaf = torch.zeros_like(fwd_q)
-        if max_len > 1:
-            q_left_leaf[:, 1:, :] = fwd_q[:, :-1, :]
-        is_start = (positions == 0).expand(batch_size, -1).unsqueeze(-1).to(dtype=dtype)
-        q_left = torch.cat((q_left_leaf, is_start), dim=-1)  # (B, T, M + 1)
-
-        # Right neighbour leaf q_right[t] = bwd_q[t + 1], with slot M = <END> at t == L - 1.
-        q_right_leaf = torch.zeros_like(bwd_q)
-        if max_len > 1:
-            q_right_leaf[:, :-1, :] = bwd_q[:, 1:, :]
-        is_end = (positions == (lengths.unsqueeze(1) - 1)).unsqueeze(-1).to(dtype=dtype)
-        q_right = torch.cat((q_right_leaf, is_end), dim=-1)  # (B, T, M + 1)
-
-        # Leave-one-out leaf counts: prefix (< t) from fwd_q + suffix (> t) from bwd_q.
-        prefix_n = torch.zeros_like(fwd_q)
-        suffix_n = torch.zeros_like(bwd_q)
-        if max_len > 1:
-            prefix_n[:, 1:, :] = fwd_q[:, :-1, :].cumsum(dim=1)
-            suffix_n[:, :-1, :] = bwd_q[:, 1:, :].flip(1).cumsum(dim=1).flip(1)
-        counts = prefix_n + suffix_n  # (B, T, M)
-        denom_len = (lengths - 1).clamp(min=1).view(batch_size, 1, 1).to(dtype=dtype)
-        count_frac = counts / denom_len
-        count_log = torch.log1p(counts)
-
-        # Leave-one-out leaf symbol histograms: prefix (< t) from fwd + suffix (> t) from bwd.
-        safe_ids = input_ids.clamp(min=0, max=VOCAB_SIZE - 1)
-        one_hot_x = F.one_hot(safe_ids, num_classes=VOCAB_SIZE).to(
-            dtype=dtype
-        )  # (B, T, 256)
-        fwd_tok = fwd_q.unsqueeze(-1) * one_hot_x.unsqueeze(2)  # (B, T, M, 256)
-        bwd_tok = bwd_q.unsqueeze(-1) * one_hot_x.unsqueeze(2)  # (B, T, M, 256)
-
-        prefix_c = torch.zeros_like(fwd_tok)
-        suffix_c = torch.zeros_like(bwd_tok)
-        if max_len > 1:
-            prefix_c[:, 1:, :, :] = fwd_tok[:, :-1, :, :].cumsum(dim=1)
-            suffix_c[:, :-1, :, :] = bwd_tok[:, 1:, :, :].flip(1).cumsum(dim=1).flip(1)
-        c_count = prefix_c + suffix_c  # (B, T, M, 256)
-        c_present = 1.0 - torch.exp(-2.0 * c_count)
-        c_freq = c_count / (counts.unsqueeze(-1) + 1e-6)
-
-        ctx = torch.cat(
-            (q_left, q_right, count_frac, count_log), dim=-1
-        )  # (B, T, 4M+2)
-        seq_ids = (
-            torch.arange(batch_size, device=device)
-            .unsqueeze(1)
-            .expand(batch_size, max_len)
+        flat_leaf_probs: torch.Tensor,
+        hists: RawContextHistograms,
+    ) -> torch.Tensor:
+        """Compute `(N_valid, 256)` byte logits from flattened `(N_valid, M)` leaf probabilities."""
+        logits_global = flat_leaf_probs @ self.unigram  # (N_valid, 256)
+        w = flat_leaf_probs @ self.w_hist  # (N_valid, 4)
+        logits_hist = (
+            w[:, 0:1] * hists.c_left_pres
+            + w[:, 1:2] * hists.c_left_freq
+            + w[:, 2:3] * hists.c_right_pres
+            + w[:, 3:4] * hists.c_right_freq
         )
-
-        return CausalPredictorFeatures(
-            ctx=ctx[valid_mask],
-            c_present=c_present[valid_mask],
-            c_freq=c_freq[valid_mask],
-            targets=safe_ids[valid_mask],
-            seq_indices=seq_ids[valid_mask],
-        )
-
-    def predict_from_features(self, features: CausalPredictorFeatures) -> torch.Tensor:
-        """Compute `(N_valid, 256)` byte logits from extracted `CausalPredictorFeatures`."""
-        hidden = F.silu(self.ctx_proj(features.ctx))
-        logits_global = self.global_head(hidden)
-        w_in_ctx = self.in_context_head(hidden)
-        w_present, w_freq = w_in_ctx.chunk(2, dim=-1)
-        logits_in_ctx = torch.bmm(w_present.unsqueeze(1), features.c_present).squeeze(
-            1
-        ) + torch.bmm(w_freq.unsqueeze(1), features.c_freq).squeeze(1)
-        return logits_global + logits_in_ctx
+        return logits_global + logits_hist
 
     def forward(
         self,
-        input_ids: torch.Tensor,
-        fwd_leaf_probs: torch.Tensor,
-        bwd_leaf_probs: torch.Tensor,
-        lengths: torch.Tensor,
+        batch: SequenceBatch,
+        leaf_probs: torch.Tensor,
+        *,
+        hists: RawContextHistograms | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Return `(logits, targets, seq_indices)` across all valid token positions."""
-        features = self.extract_valid_features(
-            input_ids, fwd_leaf_probs, bwd_leaf_probs, lengths
-        )
-        logits = self.predict_from_features(features)
-        return logits, features.targets, features.seq_indices
+        batch_size, max_len = batch.input_ids.shape
+        expected = (batch_size, max_len, self.num_leaves)
+        if leaf_probs.shape != expected:
+            raise ValueError(
+                f"expected leaf_probs shape {expected}, got {tuple(leaf_probs.shape)}"
+            )
+        raw_hists = hists if hists is not None else extract_raw_histograms(batch)
+        flat_q = leaf_probs[batch.valid_mask]
+        logits = self.predict_from_histograms(flat_q, raw_hists)
+        return logits, raw_hists.targets, raw_hists.seq_indices
 
 
 def nll_bits(logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
@@ -271,123 +238,53 @@ class PredictorEvalResult:
     per_sequence_bits: torch.Tensor  # (num_sequences,) on CPU
 
 
-def _extract_features_chunked(
-    predictor: DualCausalCrossPredictor,
-    batch: SequenceBatch,
-    fwd_probs: torch.Tensor,
-    bwd_probs: torch.Tensor,
-    *,
-    chunk_size: int = 128,
-) -> CausalPredictorFeatures:
-    """Extract features in sequence chunks to bound peak memory on large batches."""
-    num_seq = int(batch.input_ids.size(0))
-    ctx_list: list[torch.Tensor] = []
-    present_list: list[torch.Tensor] = []
-    freq_list: list[torch.Tensor] = []
-    target_list: list[torch.Tensor] = []
-    seq_idx_list: list[torch.Tensor] = []
-
-    for start in range(0, num_seq, chunk_size):
-        end = min(start + chunk_size, num_seq)
-        feats = predictor.extract_valid_features(
-            batch.input_ids[start:end],
-            fwd_probs[start:end],
-            bwd_probs[start:end],
-            batch.lengths[start:end],
-        )
-        ctx_list.append(feats.ctx)
-        present_list.append(feats.c_present)
-        freq_list.append(feats.c_freq)
-        target_list.append(feats.targets)
-        seq_idx_list.append(feats.seq_indices + start)
-
-    return CausalPredictorFeatures(
-        ctx=torch.cat(ctx_list, dim=0),
-        c_present=torch.cat(present_list, dim=0),
-        c_freq=torch.cat(freq_list, dim=0),
-        targets=torch.cat(target_list, dim=0),
-        seq_indices=torch.cat(seq_idx_list, dim=0),
-    )
-
-
 def fit_predictor_on_fixed_leaves(
     train_batch: SequenceBatch,
-    train_fwd_probs: torch.Tensor,
-    train_bwd_probs: torch.Tensor,
+    train_leaf_probs: torch.Tensor,
     val_batch: SequenceBatch,
-    val_fwd_probs: torch.Tensor,
-    val_bwd_probs: torch.Tensor,
+    val_leaf_probs: torch.Tensor,
     *,
     num_leaves: int,
-    hidden_dim: int = 32,
+    train_hists: RawContextHistograms | None = None,
+    val_hists: RawContextHistograms | None = None,
     steps: int = 200,
-    token_batch_size: int = 4096,
-    lr: float = 2e-2,
-    weight_decay: float = 1e-3,
+    lr: float = 1e-1,
+    weight_decay: float = 1e-4,
     seed: int = 0,
-) -> tuple[DualCausalCrossPredictor, PredictorEvalResult]:
-    """Fit a fresh `DualCausalCrossPredictor` on fixed `(fwd, bwd)` leaves and evaluate held-out bits."""
+) -> tuple[LeafCrossPredictor, PredictorEvalResult]:
+    """Fit a fresh `LeafCrossPredictor` on fixed leaf probabilities and evaluate held-out bits."""
     torch.manual_seed(seed)
     device = train_batch.input_ids.device
-    predictor = DualCausalCrossPredictor(
-        num_leaves=num_leaves, hidden_dim=hidden_dim
-    ).to(device)
+    predictor = LeafCrossPredictor(num_leaves=num_leaves).to(device)
     optimizer = torch.optim.AdamW(
         predictor.parameters(), lr=lr, weight_decay=weight_decay
     )
 
     with torch.no_grad():
-        train_feats = _extract_features_chunked(
-            predictor, train_batch, train_fwd_probs, train_bwd_probs
+        tr_h = (
+            train_hists
+            if train_hists is not None
+            else extract_raw_histograms(train_batch)
         )
-        val_feats = _extract_features_chunked(
-            predictor, val_batch, val_fwd_probs, val_bwd_probs
-        )
-
-    n_train_tokens = int(train_feats.targets.size(0))
-    gen = torch.Generator(device="cpu").manual_seed(seed + 1)
+        va_h = val_hists if val_hists is not None else extract_raw_histograms(val_batch)
+        tr_q = train_leaf_probs[train_batch.valid_mask].detach()
+        va_q = val_leaf_probs[val_batch.valid_mask].detach()
 
     predictor.train()
     for _ in range(steps):
         optimizer.zero_grad(set_to_none=True)
-        if n_train_tokens <= token_batch_size:
-            sub_feats = train_feats
-        else:
-            idx = torch.randint(
-                0, n_train_tokens, (token_batch_size,), generator=gen
-            ).to(device)
-            sub_feats = CausalPredictorFeatures(
-                ctx=train_feats.ctx[idx],
-                c_present=train_feats.c_present[idx],
-                c_freq=train_feats.c_freq[idx],
-                targets=train_feats.targets[idx],
-                seq_indices=train_feats.seq_indices[idx],
-            )
-        logits = predictor.predict_from_features(sub_feats)
-        loss = nll_bits(logits, sub_feats.targets).mean()
+        logits = predictor.predict_from_histograms(tr_q, tr_h)
+        loss = nll_bits(logits, tr_h.targets).mean()
         loss.backward()
         optimizer.step()
 
     predictor.eval()
     num_val_seq = int(val_batch.input_ids.size(0))
     with torch.no_grad():
-        val_token_bits_parts: list[torch.Tensor] = []
-        n_val_tokens = int(val_feats.targets.size(0))
-        for start in range(0, n_val_tokens, token_batch_size):
-            end = min(start + token_batch_size, n_val_tokens)
-            sub = CausalPredictorFeatures(
-                ctx=val_feats.ctx[start:end],
-                c_present=val_feats.c_present[start:end],
-                c_freq=val_feats.c_freq[start:end],
-                targets=val_feats.targets[start:end],
-                seq_indices=val_feats.seq_indices[start:end],
-            )
-            val_token_bits_parts.append(
-                nll_bits(predictor.predict_from_features(sub), sub.targets)
-            )
-        val_token_bits = torch.cat(val_token_bits_parts, dim=0)
+        val_logits = predictor.predict_from_histograms(va_q, va_h)
+        val_token_bits = nll_bits(val_logits, va_h.targets)
         seq_bits = (
-            per_sequence_mean_bits(val_token_bits, val_feats.seq_indices, num_val_seq)
+            per_sequence_mean_bits(val_token_bits, va_h.seq_indices, num_val_seq)
             .detach()
             .cpu()
         )
