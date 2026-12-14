@@ -1,9 +1,9 @@
 {
   "experiment": "successor",
   "variant": "ar",
-  "device": "auto",
-  "dtype": "auto",
-  "started_at": "2026-12-14T20:09:13.893024Z",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "started_at": "2026-12-14T20:14:36.918131Z",
   "git_commit_sha": "60f00e388d036d1852c328ef6a6acb05b01ec113",
   "git_short_sha": "60f00e3",
   "git_commit_date": "2026-12-14",

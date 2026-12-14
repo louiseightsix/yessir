@@ -1,0 +1,14 @@
+{
+  "exact_match": 0.0,
+  "step_accuracy": 0.12125,
+  "halt_accuracy": 1.0,
+  "wrap_around_accuracy": 0.056338028169014086,
+  "ood_alphabet_size_exact_match": 0.0,
+  "ood_alphabet_size_step_accuracy": 0.09854166666666667,
+  "ood_alphabet_size_halt_accuracy": 0.6666666666666666,
+  "ood_alphabet_size_wrap_around_accuracy": 0.03827751196172249,
+  "ood_offset_exact_match": 0.0,
+  "ood_offset_step_accuracy": 0.09375,
+  "ood_offset_halt_accuracy": 1.0,
+  "ood_offset_wrap_around_accuracy": 0.0607661822985469
+}
