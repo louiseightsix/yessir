@@ -16,6 +16,7 @@ from experiments.structure_discovery.datasets import (
     DatasetName,
     iter_dataset,
     sample_dataset,
+    sample_ood_dataset,
 )
 from experiments.structure_discovery.tree import (
     TreeGrowthConfig,
@@ -84,7 +85,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             device=device,
             verbose=True,
         )
-        print(format_tree_report(tree, val_ex, device=device))
+        print(format_tree_report(tree, val_ex, device=device, split_label="ID"))
+        ood_ex = sample_ood_dataset(ds, args.val_examples, seed=args.seed + 3)
+        if ood_ex is not None:
+            print(format_tree_report(tree, ood_ex, device=device, split_label="OOD"))
         print(f"Elapsed: {time.perf_counter() - t0:.2f}s")
 
 

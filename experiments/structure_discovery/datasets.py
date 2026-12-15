@@ -365,3 +365,63 @@ def sample_dataset(
     if num_examples < 1:
         raise ValueError(f"num_examples must be >= 1, got {num_examples}")
     return list(itertools.islice(iter_dataset(name, seed=seed), num_examples))
+
+
+def sample_ood_dataset(
+    name: DatasetName | str,
+    num_examples: int,
+    *,
+    seed: int = 0,
+) -> list[StructureExample] | None:
+    """Sample unseen OOD length/size evaluation examples for a named dataset (or `None` for `white_noise`)."""
+    if num_examples < 1:
+        raise ValueError(f"num_examples must be >= 1, got {num_examples}")
+    dataset_name = DatasetName(name)
+    stream: Iterator[StructureExample]
+    if dataset_name == DatasetName.WHITE_NOISE:
+        return None
+    if dataset_name == DatasetName.SHUFFLED_BAG:
+        # Unseen larger bag size (7 per group instead of 5; total length 14 vs 10).
+        stream = iter_shuffled_bag(
+            seed=seed, num_groups=2, group_vocab_size=10, items_per_group=7
+        )
+    elif dataset_name == DatasetName.SHUFFLED_BAG_3:
+        # Unseen larger 3-group bag size (7 per group instead of 5; total length 21 vs 15).
+        stream = iter_shuffled_bag(
+            seed=seed, num_groups=3, group_vocab_size=10, items_per_group=7
+        )
+    elif dataset_name == DatasetName.INTERLEAVED:
+        # 2x unseen sequence length (16 pairs = length 32 vs 16).
+        stream = iter_interleaved(seed=seed, n_pairs=16, vocab_a=10, vocab_b=2)
+    elif dataset_name == DatasetName.REGIME_BLOCKS:
+        # Strictly longer unseen block lengths (12..18 each vs 4..10).
+        stream = iter_regime_blocks(
+            seed=seed,
+            num_groups=2,
+            min_block_len=12,
+            max_block_len=18,
+            subset_size=4,
+            pool_size=24,
+        )
+    elif dataset_name == DatasetName.SUCCESSOR:
+        # Unseen alphabet sizes (7, 9, 14) AND unseen longer x_length (12 vs 8).
+        stream = iter_successor_streams(
+            seed=seed,
+            alphabet_sizes=(7, 9, 14),
+            offsets=(0, 1, 2, 4, 5, 6),
+            x_length=12,
+            symbol_pool_size=14,
+            resample_alphabet=True,
+        )
+    elif dataset_name == DatasetName.ADDITION:
+        # Unseen bases (5, 7, 12) AND unseen longer operands (9..12 vs 3..8).
+        stream = iter_addition_streams(
+            seed=seed,
+            bases=(5, 7, 12),
+            min_length=9,
+            max_length=12,
+            symbol_pool_size=14,
+        )
+    else:
+        raise ValueError(f"unsupported dataset: {dataset_name}")
+    return list(itertools.islice(stream, num_examples))

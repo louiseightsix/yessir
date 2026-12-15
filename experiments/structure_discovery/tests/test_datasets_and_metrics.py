@@ -14,6 +14,7 @@ from experiments.structure_discovery.datasets import (
     iter_successor_streams,
     iter_white_noise,
     sample_dataset,
+    sample_ood_dataset,
 )
 from experiments.structure_discovery.metrics import (
     adjusted_rand_index,
@@ -156,6 +157,21 @@ def test_addition_stream_matches_reference() -> None:
         assert trace_labels == tuple(6 if i % 2 == 0 else 7 for i in range(len(trace)))
         carries = trace[1::2]
         assert all(c in alphabet[:2] for c in carries)
+
+
+def test_sample_ood_dataset_splits() -> None:
+    assert sample_ood_dataset(DatasetName.WHITE_NOISE, 4, seed=1) is None
+    for name, min_expected_len in [
+        (DatasetName.SHUFFLED_BAG, 14),
+        (DatasetName.SHUFFLED_BAG_3, 21),
+        (DatasetName.INTERLEAVED, 32),
+        (DatasetName.REGIME_BLOCKS, 24),
+        (DatasetName.SUCCESSOR, 36),
+        (DatasetName.ADDITION, 26),
+    ]:
+        ood = sample_ood_dataset(name, 5, seed=2)
+        assert ood is not None and len(ood) == 5
+        assert all(len(ex.tokens) >= min_expected_len for ex in ood)
 
 
 def test_clustering_metrics_permutation_invariance_and_edge_cases() -> None:

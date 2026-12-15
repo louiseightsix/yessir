@@ -301,12 +301,31 @@ class SplitRecord:
     parent_bits: float
     child_bits: float
     gain_bits: float
+    bic_cost_bits: float
+    net_gain_bits: float
     z_score: float
     left_fraction: float
     right_fraction: float
     accepted: bool
     reason: str
     splitter: DualContextSplitter | None = None
+
+
+def leaf_bic_cost_bits(active_vocab_size: int, num_eval_tokens: int) -> float:
+    """Exact Schwarz BIC description cost (in bits/token) for adding one `LeafCrossPredictor` leaf.
+
+    One added leaf introduces `(active_vocab_size - 1)` free unigram parameters
+    (softmax shift-invariance removes 1 degree of freedom; unobserved bytes have 0)
+    plus `4` histogram weights (`w_lp, w_lf, w_rp, w_rf`), giving
+    `k_leaf = active_vocab_size + 3` effective parameters and
+    `(k_leaf / 2) * log2(N) / N` bits per token.
+    """
+    if active_vocab_size < 2:
+        raise ValueError(f"active_vocab_size must be >= 2, got {active_vocab_size}")
+    if num_eval_tokens < 2:
+        raise ValueError(f"num_eval_tokens must be >= 2, got {num_eval_tokens}")
+    k_leaf = (active_vocab_size - 1) + 4
+    return 0.5 * k_leaf * math.log2(num_eval_tokens) / num_eval_tokens
 
 
 @dataclass(frozen=True)
@@ -552,12 +571,20 @@ def grow_mdl_tree(
     tree.root_bits = curr_eval.mean_bits
     tree.final_bits = curr_eval.mean_bits
 
+    val_valid_tokens = int(val_batch.valid_mask.sum().item())
+    active_vocab_size = int(
+        torch.unique(train_batch.input_ids[train_batch.valid_mask]).numel()
+    )
+    bic_cost_bits = leaf_bic_cost_bits(
+        max(active_vocab_size, 2), max(val_valid_tokens, 2)
+    )
+
     if verbose:
         print(
-            f"[root] M=1 | val_bits={curr_eval.mean_bits:.4f} +/- {curr_eval.stderr_bits:.4f}"
+            f"[root] M=1 | val_bits={curr_eval.mean_bits:.4f} +/- {curr_eval.stderr_bits:.4f} "
+            f"| active_vocab={active_vocab_size}, bic_cost={bic_cost_bits:.4f} bits/tok"
         )
 
-    val_valid_tokens = float(val_batch.valid_mask.sum().item())
     queue: deque[int] = deque([0])
     attempt_idx = 0
 
@@ -626,6 +653,8 @@ def grow_mdl_tree(
                 parent_bits=curr_eval.mean_bits,
                 child_bits=curr_eval.mean_bits,
                 gain_bits=0.0,
+                bic_cost_bits=bic_cost_bits,
+                net_gain_bits=-bic_cost_bits,
                 z_score=0.0,
                 left_fraction=left_frac,
                 right_fraction=right_frac,
@@ -655,14 +684,20 @@ def grow_mdl_tree(
 
         paired_diff = curr_eval.per_sequence_bits - cand_eval.per_sequence_bits
         gain_bits = float(paired_diff.mean().item())
+        net_gain_bits = gain_bits - bic_cost_bits
         paired_se = (
             float(paired_diff.std(unbiased=True).item() / math.sqrt(len(paired_diff)))
             if len(paired_diff) > 1
             else 0.0
         )
-        z_score = gain_bits / paired_se if paired_se > 0.0 else 0.0
-        accepted = gain_bits > 0.0 and z_score >= cfg.min_z_score
-        reason = "accepted" if accepted else f"z={z_score:.2f}<{cfg.min_z_score:.1f}"
+        z_score = net_gain_bits / paired_se if paired_se > 0.0 else 0.0
+        accepted = net_gain_bits > 0.0 and z_score >= cfg.min_z_score
+        if accepted:
+            reason = "accepted"
+        elif net_gain_bits <= 0.0:
+            reason = f"gain={gain_bits:+.4f}<=bic={bic_cost_bits:.4f}"
+        else:
+            reason = f"net_z={z_score:.2f}<{cfg.min_z_score:.1f}"
 
         record = SplitRecord(
             parent_leaf=leaf,
@@ -672,6 +707,8 @@ def grow_mdl_tree(
             parent_bits=curr_eval.mean_bits,
             child_bits=cand_eval.mean_bits,
             gain_bits=gain_bits,
+            bic_cost_bits=bic_cost_bits,
+            net_gain_bits=net_gain_bits,
             z_score=z_score,
             left_fraction=left_frac,
             right_fraction=right_frac,
@@ -686,7 +723,8 @@ def grow_mdl_tree(
             print(
                 f"[depth {depth + 1}] leaf {leaf} -> ({leaf}, {right_leaf}): {status} | "
                 f"{curr_eval.mean_bits:.4f} -> {cand_eval.mean_bits:.4f} bits "
-                f"(gain={gain_bits:+.4f}, z={z_score:+.2f}, L={left_frac:.1%}, R={right_frac:.1%})"
+                f"(gain={gain_bits:+.4f}, net={net_gain_bits:+.4f}, net_z={z_score:+.2f}, "
+                f"L={left_frac:.1%}, R={right_frac:.1%})"
             )
 
         if accepted:
@@ -710,6 +748,7 @@ def format_tree_report(
     eval_examples: Sequence[StructureExample],
     *,
     device: torch.device | str = "cpu",
+    split_label: str = "ID",
 ) -> str:
     """Evaluate a grown `MDLStructureTree` post-hoc on examples and format a summary."""
     pred_seqs = tree.predict_leaf_ids(eval_examples, device=device)
@@ -721,17 +760,21 @@ def format_tree_report(
     hom, comp, v = v_measure(flat_true, flat_pred)
     purity = leaf_purity(flat_true, flat_pred)
 
-    lines = [
-        (
+    lines: list[str] = []
+    if split_label == "ID":
+        lines.append(
             f"Leaves: {tree.num_leaves} | bits: {tree.root_bits:.4f} -> {tree.final_bits:.4f} "
             f"(total gain: {tree.root_bits - tree.final_bits:+.4f} bits)"
-        ),
-        (
-            f"Post-hoc eval: ARI={ari:.4f} | V={v:.4f} (hom={hom:.4f}, comp={comp:.4f}) | "
-            f"purity={purity:.1%}"
-        ),
-        format_cluster_table(flat_true, flat_pred, true_names),
-    ]
+        )
+    lines.extend(
+        [
+            (
+                f"Post-hoc eval ({split_label}): ARI={ari:.4f} | V={v:.4f} "
+                f"(hom={hom:.4f}, comp={comp:.4f}) | purity={purity:.1%}"
+            ),
+            format_cluster_table(flat_true, flat_pred, true_names),
+        ]
+    )
 
     sample_ex = eval_examples[0]
     sample_pred = pred_seqs[0]
@@ -744,5 +787,5 @@ def format_tree_report(
     )
     if len(sample_ex.tokens) > 24:
         preview += " ..."
-    lines.append(f"Sample (hex:Leaf#rank): {preview}")
+    lines.append(f"Sample ({split_label}, hex:Leaf#rank): {preview}")
     return "\n".join(lines)

@@ -23,6 +23,7 @@ from experiments.structure_discovery.tree import (
     apply_binary_split,
     format_tree_report,
     grow_mdl_tree,
+    leaf_bic_cost_bits,
 )
 
 
@@ -75,6 +76,8 @@ def test_multidepth_tree_plus_predictor_has_zero_self_leakage() -> None:
                 parent_bits=3.0,
                 child_bits=2.0,
                 gain_bits=1.0,
+                bic_cost_bits=0.01,
+                net_gain_bits=0.99,
                 z_score=10.0,
                 left_fraction=0.5,
                 right_fraction=0.5,
@@ -193,3 +196,11 @@ def test_grow_mdl_tree_discovers_exact_interleaved_alternation() -> None:
     flat_true = [g for ex in val_ex[:50] for g in ex.group_labels]
     flat_pred = [p for seq in pred_seqs for p in seq]
     assert adjusted_rand_index(flat_true, flat_pred) > 0.95
+
+
+def test_leaf_bic_cost_bits_scales_as_expected() -> None:
+    # Larger active vocabulary costs more; more tokens amortises the cost downward.
+    c_small = leaf_bic_cost_bits(active_vocab_size=10, num_eval_tokens=10_000)
+    c_large_vocab = leaf_bic_cost_bits(active_vocab_size=30, num_eval_tokens=10_000)
+    c_more_tokens = leaf_bic_cost_bits(active_vocab_size=10, num_eval_tokens=40_000)
+    assert 0.0 < c_more_tokens < c_small < c_large_vocab
