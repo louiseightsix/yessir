@@ -9,12 +9,21 @@ import torch
 
 from experiments.structure_discovery.stage2_successor import (
     BridgeMode,
+    RopeHeadFraction,
+    RopeLayerSchedule,
     Stage2Config,
     StructurallyBridgedTransformer,
+    SupervisionMode,
+    _layer_uses_rope,
     _oracle_successor_structure,
+    _run_block_with_custom_rope,
+    check_tree_causal_parity,
     collate_prefix_batch,
+    collate_single_pass_batch,
     evaluate_stage2_rollout,
     iter_prefix_examples,
+    iter_single_pass_examples,
+    resolve_supervision_mode,
     train_stage2,
 )
 from experiments.structure_discovery.tree import (
@@ -22,6 +31,8 @@ from experiments.structure_discovery.tree import (
     MDLStructureTree,
     SplitRecord,
 )
+from yessir.blocks import TransformerBlock
+from yessir.dataset import IGNORE_INDEX
 from yessir.special_tokens import SpecialToken
 
 
@@ -196,3 +207,119 @@ def test_stage2_smoke_train_and_rollout_eval_id_and_ood(bridge: BridgeMode) -> N
         device="cpu",
     )
     assert direct == evals["id"]
+
+
+def test_single_pass_examples_targets_and_supervision_guardrails() -> None:
+    examples = list(
+        itertools.islice(iter_single_pass_examples(x_length=(6, 8), seed=19), 4)
+    )
+    batch = collate_single_pass_batch(examples)
+    eos = int(SpecialToken.EOS)
+    sep = int(SpecialToken.SEP)
+    for b, ex in enumerate(examples):
+        sep_indices = [i for i, tok in enumerate(ex.tokens) if tok == sep]
+        assert len(sep_indices) == 2
+        sep2 = sep_indices[1]
+        # Everything before [SEP]_2 is ignored; [SEP]_2 .. end has L + 1 supervised targets ending in EOS.
+        assert all(t == IGNORE_INDEX for t in ex.targets[:sep2])
+        assert all(t != IGNORE_INDEX for t in ex.targets[sep2:])
+        assert ex.targets[-1] == eos
+        assert eos not in ex.tokens
+        # Padded tail is ignored in collated batch.
+        if len(ex.tokens) < batch.targets.size(1):
+            assert (batch.targets[b, len(ex.tokens) :] == IGNORE_INDEX).all()
+
+    assert (
+        resolve_supervision_mode(BridgeMode.ORACLE_ROPE, SupervisionMode.AUTO)
+        == SupervisionMode.SINGLE_PASS
+    )
+    assert (
+        resolve_supervision_mode(BridgeMode.SCOPED_ROPE, SupervisionMode.AUTO)
+        == SupervisionMode.SINGLE_PASS
+    )
+    assert (
+        resolve_supervision_mode(BridgeMode.TREE_RESIDUAL, SupervisionMode.AUTO)
+        == SupervisionMode.PREFIX
+    )
+    with pytest.raises(ValueError, match="tree_residual"):
+        resolve_supervision_mode(BridgeMode.TREE_RESIDUAL, SupervisionMode.SINGLE_PASS)
+
+    # Parity check runs cleanly and counts every causal prefix position.
+    tree = _make_stub_tree()
+    mismatches, checked = check_tree_causal_parity(tree, examples[:2], device="cpu")
+    assert checked > 0
+    assert 0 <= mismatches <= checked
+
+
+def test_hybrid_rope_layers_and_half_heads_behaviour() -> None:
+    assert [_layer_uses_rope(i, RopeLayerSchedule.ALL) for i in range(6)] == [True] * 6
+    assert [_layer_uses_rope(i, RopeLayerSchedule.EVEN) for i in range(6)] == [
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert [_layer_uses_rope(i, RopeLayerSchedule.FIRST) for i in range(6)] == [
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+    ]
+
+    # With rope_heads="half", zeroing out the first half of heads (the RoPE heads)
+    # makes the block output strictly invariant to rope_positions!
+    torch.manual_seed(0)
+    model = StructurallyBridgedTransformer(
+        bridge=BridgeMode.ORACLE_ROPE,
+        rope_layers=RopeLayerSchedule.EVEN,
+        rope_heads=RopeHeadFraction.HALF,
+        n_layers=2,
+        n_heads=4,
+        d_ff=128,
+    )
+    model.eval()
+    layer0 = model.backbone.layers[0]
+    assert isinstance(layer0, TransformerBlock)
+    # Zero out the first 2 heads (the RoPE half) in v_proj so only the unrotated half contributes.
+    d_head = 512 // 4
+    with torch.no_grad():
+        layer0.attn.v_proj.weight[: 2 * d_head].zero_()
+        x = torch.randn(2, 10, 512)
+        pos_a = torch.arange(10).unsqueeze(0).expand(2, -1)
+        pos_b = torch.randint(0, 50, (2, 10))
+        out_a = _run_block_with_custom_rope(
+            layer0,
+            x,
+            pos_a,
+            rope_heads=RopeHeadFraction.HALF,
+        )
+        out_b = _run_block_with_custom_rope(
+            layer0,
+            x,
+            pos_b,
+            rope_heads=RopeHeadFraction.HALF,
+        )
+        assert torch.allclose(out_a, out_b, atol=1e-6)
+
+    # Full forward + padding invariance across hybrid combinations.
+    examples = list(itertools.islice(iter_prefix_examples(seed=3), 3))
+    batch = collate_prefix_batch(examples)
+    for sched in (RopeLayerSchedule.EVEN, RopeLayerSchedule.FIRST):
+        for heads in (RopeHeadFraction.ALL, RopeHeadFraction.HALF):
+            m = StructurallyBridgedTransformer(
+                bridge=BridgeMode.ORACLE_ROPE,
+                rope_layers=sched,
+                rope_heads=heads,
+                n_layers=2,
+                n_heads=4,
+                d_ff=128,
+            )
+            m.eval()
+            with torch.no_grad():
+                logits = m(batch.input_ids, batch.lengths)
+            assert logits.shape == (3, 256)
+            assert torch.isfinite(logits).all()

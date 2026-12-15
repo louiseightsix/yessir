@@ -55,6 +55,7 @@ from experiments.successor.inputs import (
 from experiments.successor.reference import reference_step
 from yessir.alphabet import SymbolSet
 from yessir.blocks import TransformerBlock, apply_rope
+from yessir.dataset import IGNORE_INDEX
 from yessir.heads import HeadType, SubspaceLMHead
 from yessir.model import Transformer
 from yessir.special_tokens import SpecialToken
@@ -85,11 +86,37 @@ _TREE_BRIDGES = frozenset(
 )
 
 
+class SupervisionMode(StrEnum):
+    """Whether training supervises all `L + 1` output positions per sequence or 1 random prefix step."""
+
+    AUTO = "auto"
+    SINGLE_PASS = "single_pass"
+    PREFIX = "prefix"
+
+
+class RopeLayerSchedule(StrEnum):
+    """Which Transformer layers apply custom within-group RoPE (hybrid RoPE + NoPE)."""
+
+    ALL = "all"  # Every layer (0 .. n_layers - 1)
+    EVEN = "even"  # Alternating even layers (0, 2, 4, ...); odd layers are pure NoPE
+    FIRST = "first"  # Layer 0 only; Layers 1 .. n_layers - 1 are pure NoPE
+
+
+class RopeHeadFraction(StrEnum):
+    """Which attention heads within a RoPE layer apply custom within-group RoPE."""
+
+    ALL = "all"  # All attention heads rotated
+    HALF = "half"  # First half of heads rotated; second half are pure unrotated NoPE
+
+
 @dataclass(frozen=True)
 class Stage2Config:
     """Configuration for the Stage 2 `equipped-crawdad` controlled bridge experiment."""
 
     bridge: BridgeMode = BridgeMode.SCOPED_ROPE
+    supervision: SupervisionMode = SupervisionMode.AUTO
+    rope_layers: RopeLayerSchedule = RopeLayerSchedule.ALL
+    rope_heads: RopeHeadFraction = RopeHeadFraction.ALL
     tree_ckpt: str | None = None
     delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS
     alphabet_size: int = 10
@@ -214,12 +241,197 @@ def collate_prefix_batch(examples: Sequence[PrefixExample]) -> PrefixBatch:
     return PrefixBatch(input_ids=input_ids, lengths=lengths, targets=targets)
 
 
+@dataclass(frozen=True)
+class SinglePassExample:
+    """One full `[BOS] alphabet [SEP] x [SEP] o_0'..o_{L-1}'` trace with per-position targets."""
+
+    tokens: tuple[int, ...]
+    targets: tuple[
+        int, ...
+    ]  # IGNORE_INDEX on prompt; clean o_0..o_{L-1}, [EOS] on output steps
+
+
+@dataclass(frozen=True)
+class SinglePassBatch:
+    """Right-padded batch of `SinglePassExample`s."""
+
+    input_ids: torch.Tensor  # (B, T) long
+    lengths: torch.Tensor  # (B,) long
+    targets: torch.Tensor  # (B, T) long (IGNORE_INDEX on prompt and padding)
+
+    def to(self, device: torch.device | str) -> SinglePassBatch:
+        return SinglePassBatch(
+            input_ids=self.input_ids.to(device),
+            lengths=self.lengths.to(device),
+            targets=self.targets.to(device),
+        )
+
+
+def iter_single_pass_examples(
+    *,
+    alphabet_size: int = 10,
+    offset: int = 2,
+    x_length: int | Sequence[int] = 8,
+    symbol_pool_size: int = 10,
+    resample_alphabet: bool = True,
+    output_corruption_rate: float = 0.9,
+    output_corruption_type: OutputCorruptionType = (
+        OutputCorruptionType.WRONG_IN_ALPHABET
+    ),
+    seed: int = 123,
+) -> Iterator[SinglePassExample]:
+    """Yield full-sequence traces supervising all `L + 1` output steps in parallel.
+
+    Matches `equipped-crawdad` / `novel-mink` (`single_pass`): at `[SEP]_2` predicts `o_0`,
+    at `o_0'` predicts `o_1`, ..., at `o_{L-1}'` predicts `[EOS]`, with `IGNORE_INDEX`
+    on `[BOS] .. x_{L-1}`. Input stops at `o_{L-1}'` (no `[EOS]` token in input).
+    """
+    symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
+    x_lengths = (x_length,) if isinstance(x_length, int) else tuple(x_length)
+    max_x_len = max(x_lengths)
+    bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
+    len_rng = random.Random(f"{seed}:stage2_sp_len")
+    corrupt_rng = random.Random(f"{seed}:stage2_sp_corrupt")
+
+    for problem in iter_problems(
+        alphabet_sizes=(alphabet_size,),
+        offsets=(offset,),
+        x_length=max_x_len,
+        symbol_pool=symbol_pool,
+        seed=seed,
+        resample_alphabet=resample_alphabet,
+    ):
+        chosen_len = x_lengths[0] if len(x_lengths) == 1 else len_rng.choice(x_lengths)
+        x = problem.x[:chosen_len]
+        clean_out = tuple(
+            reference_step(problem.alphabet, x, j, offset=problem.offset)[0]
+            for j in range(chosen_len)
+        )
+        if output_corruption_rate > 0.0 and chosen_len >= 2:
+            corrupted_out = corrupt_output_tokens(
+                clean_out,
+                problem.alphabet,
+                corruption_type=output_corruption_type,
+                symbol_pool=symbol_pool,
+                rate=output_corruption_rate,
+                rng=corrupt_rng,
+            )
+        else:
+            corrupted_out = clean_out
+
+        prompt_before_sep2 = (bos,) + problem.alphabet + (sep,) + x
+        tokens = prompt_before_sep2 + (sep,) + corrupted_out
+        targets = (IGNORE_INDEX,) * len(prompt_before_sep2) + clean_out + (eos,)
+        yield SinglePassExample(tokens=tokens, targets=targets)
+
+
+def collate_single_pass_batch(examples: Sequence[SinglePassExample]) -> SinglePassBatch:
+    """Right-pad `SinglePassExample`s with `PAD` inputs and `IGNORE_INDEX` targets."""
+    if not examples:
+        raise ValueError("examples must be non-empty")
+    max_len = max(len(ex.tokens) for ex in examples)
+    pad = int(SpecialToken.PAD)
+    input_ids = torch.full((len(examples), max_len), pad, dtype=torch.long)
+    lengths = torch.empty(len(examples), dtype=torch.long)
+    targets = torch.full((len(examples), max_len), IGNORE_INDEX, dtype=torch.long)
+    for idx, ex in enumerate(examples):
+        seq_len = len(ex.tokens)
+        input_ids[idx, :seq_len] = torch.tensor(ex.tokens, dtype=torch.long)
+        lengths[idx] = seq_len
+        targets[idx, :seq_len] = torch.tensor(ex.targets, dtype=torch.long)
+    return SinglePassBatch(input_ids=input_ids, lengths=lengths, targets=targets)
+
+
+def resolve_supervision_mode(
+    bridge: BridgeMode, supervision: SupervisionMode
+) -> SupervisionMode:
+    """Resolve `AUTO` supervision and reject leaky `tree_residual` + `single_pass`."""
+    if supervision == SupervisionMode.AUTO:
+        return (
+            SupervisionMode.PREFIX
+            if bridge == BridgeMode.TREE_RESIDUAL
+            else SupervisionMode.SINGLE_PASS
+        )
+    if (
+        bridge == BridgeMode.TREE_RESIDUAL
+        and supervision == SupervisionMode.SINGLE_PASS
+    ):
+        raise ValueError(
+            "single_pass supervision is not allowed with bridge='tree_residual' because "
+            "continuous bwd_enc features see future tokens; use --supervision prefix"
+        )
+    return supervision
+
+
+@torch.no_grad()
+def check_tree_causal_parity(
+    tree: MDLStructureTree,
+    examples: Sequence[SinglePassExample],
+    *,
+    delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS,
+    device: torch.device | str = "cpu",
+) -> tuple[int, int]:
+    """Compare full-sequence vs. prefix-by-prefix `(scoped_group_id, within_group_position)`.
+
+    Returns `(mismatches, total_checked)` across every supervised position `t` and every
+    key `0..t` visible to causal attention from `t`. Zero mismatches confirms empirically
+    that `single_pass` produces the exact same structural annotations as autoregressive rollout.
+    """
+    dev = torch.device(device)
+    mismatches = 0
+    total = 0
+    for ex in examples:
+        full_ids = torch.tensor([ex.tokens], dtype=torch.long, device=dev)
+        full_len = torch.tensor([len(ex.tokens)], dtype=torch.long, device=dev)
+        full_enc = tree.encode_structure(
+            full_ids, full_len, delimiter_max_bits=delimiter_max_bits
+        )
+        supervised_positions = [
+            idx for idx, tgt in enumerate(ex.targets) if tgt != IGNORE_INDEX
+        ]
+        for pos in supervised_positions:
+            pref_ids = full_ids[:, : pos + 1]
+            pref_len = torch.tensor([pos + 1], dtype=torch.long, device=dev)
+            pref_enc = tree.encode_structure(
+                pref_ids, pref_len, delimiter_max_bits=delimiter_max_bits
+            )
+            g_match = (
+                full_enc.scoped_group_ids[0, : pos + 1]
+                == pref_enc.scoped_group_ids[0, : pos + 1]
+            )
+            p_match = (
+                full_enc.within_group_positions[0, : pos + 1]
+                == pref_enc.within_group_positions[0, : pos + 1]
+            )
+            both_match = g_match & p_match
+            total += pos + 1
+            mismatches += int((~both_match).sum().item())
+    return mismatches, total
+
+
+def _layer_uses_rope(layer_idx: int, schedule: RopeLayerSchedule) -> bool:
+    """Return True if layer `layer_idx` applies custom within-group RoPE under `schedule`."""
+    if schedule == RopeLayerSchedule.ALL:
+        return True
+    if schedule == RopeLayerSchedule.EVEN:
+        return layer_idx % 2 == 0
+    if schedule == RopeLayerSchedule.FIRST:
+        return layer_idx == 0
+    raise ValueError(f"unsupported rope_layers schedule: {schedule}")
+
+
 def _run_block_with_custom_rope(
     layer: TransformerBlock,
     x: torch.Tensor,
     rope_positions: torch.Tensor,
+    *,
+    rope_heads: RopeHeadFraction = RopeHeadFraction.ALL,
 ) -> torch.Tensor:
-    """Run a `TransformerBlock` causally while applying RoPE with custom `(B, T)` positions."""
+    """Run a `TransformerBlock` causally while applying RoPE with custom `(B, T)` positions.
+
+    When `rope_heads=RopeHeadFraction.HALF`, only the first `n_heads // 2` heads are
+    rotated; the remaining heads stay completely unrotated for pure content matching.
+    """
     batch_size, seq_len, d_model = x.shape
     attn = layer.attn
     h = layer.attn_norm(x)
@@ -227,7 +439,19 @@ def _run_block_with_custom_rope(
     q = attn.q_proj(h).view(head_shape).transpose(1, 2)
     k = attn.k_proj(h).view(head_shape).transpose(1, 2)
     v = attn.v_proj(h).view(head_shape).transpose(1, 2)
-    q, k = apply_rope(q, k, rope_positions)
+    if rope_heads == RopeHeadFraction.ALL:
+        q, k = apply_rope(q, k, rope_positions)
+    elif rope_heads == RopeHeadFraction.HALF:
+        n_rope = attn._n_heads // 2
+        if n_rope < 1:
+            raise ValueError(
+                f"rope_heads='half' requires n_heads >= 2, got {attn._n_heads}"
+            )
+        q_rot, k_rot = apply_rope(q[:, :n_rope], k[:, :n_rope], rope_positions)
+        q = torch.cat((q_rot, q[:, n_rope:]), dim=1)
+        k = torch.cat((k_rot, k[:, n_rope:]), dim=1)
+    else:
+        raise ValueError(f"unsupported rope_heads mode: {rope_heads}")
     attn_out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
     merged = attn_out.transpose(1, 2).contiguous().view(batch_size, seq_len, d_model)
     x = x + attn.out_proj(merged)
@@ -283,6 +507,8 @@ class StructurallyBridgedTransformer(nn.Module):
         bridge: BridgeMode,
         tree: MDLStructureTree | None = None,
         delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS,
+        rope_layers: RopeLayerSchedule = RopeLayerSchedule.ALL,
+        rope_heads: RopeHeadFraction = RopeHeadFraction.ALL,
         n_layers: int = 6,
         n_heads: int = 8,
         d_ff: int = 1376,
@@ -290,6 +516,8 @@ class StructurallyBridgedTransformer(nn.Module):
         super().__init__()
         self.bridge = BridgeMode(bridge)
         self.delimiter_max_bits = delimiter_max_bits
+        self.rope_layers = RopeLayerSchedule(rope_layers)
+        self.rope_heads = RopeHeadFraction(rope_heads)
         if self.bridge in _TREE_BRIDGES and tree is None:
             raise ValueError(f"bridge={self.bridge.value!r} requires a loaded tree")
         if self.bridge == BridgeMode.TREE_RESIDUAL:
@@ -389,19 +617,42 @@ class StructurallyBridgedTransformer(nn.Module):
         x0 = self.backbone.embedding(input_ids, token_type_ids=clamped_groups)
         return x0, enc.within_group_positions
 
+    def _forward_hidden(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """Run the bridge and all Transformer layers, returning `(B, T, d_model)` hidden states."""
+        x, rope_positions = self._build_initial_residual(input_ids, lengths)
+        for layer_idx, layer in enumerate(self.backbone.layers):
+            assert isinstance(layer, TransformerBlock)
+            if rope_positions is not None and _layer_uses_rope(
+                layer_idx, self.rope_layers
+            ):
+                x = _run_block_with_custom_rope(
+                    layer, x, rope_positions, rope_heads=self.rope_heads
+                )
+            else:
+                x = layer(x)
+        return x
+
+    def forward_all_positions(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return `(B, T, 256)` next-token logits at every sequence position."""
+        x = self._forward_hidden(input_ids, lengths)
+        assert isinstance(self.backbone.head, SubspaceLMHead)
+        return self.backbone.head(x)
+
     def forward(
         self,
         input_ids: torch.Tensor,
         lengths: torch.Tensor,
     ) -> torch.Tensor:
         """Return `(B, 256)` next-token logits at each sequence's final valid position `lengths - 1`."""
-        x, rope_positions = self._build_initial_residual(input_ids, lengths)
-        for layer in self.backbone.layers:
-            assert isinstance(layer, TransformerBlock)
-            if rope_positions is not None:
-                x = _run_block_with_custom_rope(layer, x, rope_positions)
-            else:
-                x = layer(x)
+        x = self._forward_hidden(input_ids, lengths)
         assert isinstance(self.backbone.head, SubspaceLMHead)
         last_indices = lengths - 1
         batch_indices = torch.arange(input_ids.size(0), device=input_ids.device)
@@ -532,6 +783,7 @@ def train_stage2(
     dev = resolve_device(device)
     compute_dtype = resolve_dtype(dev, dtype)
     seed_everything(config.seed)
+    supervision = resolve_supervision_mode(config.bridge, config.supervision)
 
     loaded_tree = tree
     if config.bridge in _TREE_BRIDGES and loaded_tree is None:
@@ -545,6 +797,8 @@ def train_stage2(
         bridge=config.bridge,
         tree=loaded_tree,
         delimiter_max_bits=config.delimiter_max_bits,
+        rope_layers=config.rope_layers,
+        rope_heads=config.rope_heads,
         n_layers=config.n_layers,
         n_heads=config.n_heads,
         d_ff=config.d_ff,
@@ -564,21 +818,69 @@ def train_stage2(
             if loaded_tree is not None
             else "none"
         )
+        rope_info = (
+            f" | rope=(layers={config.rope_layers.value}, heads={config.rope_heads.value})"
+            if config.bridge in (BridgeMode.SCOPED_ROPE, BridgeMode.ORACLE_ROPE)
+            else ""
+        )
         print(
-            f"Stage 2 successor | bridge={config.bridge.value} | x_lengths={config.x_lengths} | "
+            f"Stage 2 successor | bridge={config.bridge.value}{rope_info} | "
+            f"supervision={supervision.value} | x_lengths={config.x_lengths} | "
             f"device={dev} | dtype={compute_dtype} | trainable_params={n_params:,} | tree=({tree_info})"
         )
 
-    stream = iter_prefix_examples(
-        alphabet_size=config.alphabet_size,
-        offset=config.offset,
-        x_length=config.x_lengths,
-        symbol_pool_size=config.symbol_pool_size,
-        resample_alphabet=config.resample_alphabet,
-        output_corruption_rate=config.output_corruption_rate,
-        output_corruption_type=config.output_corruption_type,
-        seed=config.seed,
-    )
+    prefix_stream: Iterator[PrefixExample] | None = None
+    single_pass_stream: Iterator[SinglePassExample] | None = None
+    if supervision == SupervisionMode.SINGLE_PASS:
+        single_pass_stream = iter_single_pass_examples(
+            alphabet_size=config.alphabet_size,
+            offset=config.offset,
+            x_length=config.x_lengths,
+            symbol_pool_size=config.symbol_pool_size,
+            resample_alphabet=config.resample_alphabet,
+            output_corruption_rate=config.output_corruption_rate,
+            output_corruption_type=config.output_corruption_type,
+            seed=config.seed,
+        )
+        if loaded_tree is not None and verbose:
+            probe_examples = list(
+                itertools.islice(
+                    iter_single_pass_examples(
+                        alphabet_size=config.alphabet_size,
+                        offset=config.offset,
+                        x_length=config.x_lengths,
+                        symbol_pool_size=config.symbol_pool_size,
+                        resample_alphabet=config.resample_alphabet,
+                        output_corruption_rate=config.output_corruption_rate,
+                        output_corruption_type=config.output_corruption_type,
+                        seed=config.seed + 777,
+                    ),
+                    8,
+                )
+            )
+            mismatches, checked = check_tree_causal_parity(
+                loaded_tree,
+                probe_examples,
+                delimiter_max_bits=config.delimiter_max_bits,
+                device=dev,
+            )
+            status = (
+                "OK (0 mismatches)"
+                if mismatches == 0
+                else f"WARNING ({mismatches}/{checked} mismatches — consider --supervision prefix)"
+            )
+            print(f"  [parity check] full-sequence vs prefix-by-prefix: {status}")
+    else:
+        prefix_stream = iter_prefix_examples(
+            alphabet_size=config.alphabet_size,
+            offset=config.offset,
+            x_length=config.x_lengths,
+            symbol_pool_size=config.symbol_pool_size,
+            resample_alphabet=config.resample_alphabet,
+            output_corruption_rate=config.output_corruption_rate,
+            output_corruption_type=config.output_corruption_type,
+            seed=config.seed,
+        )
 
     id_eval_len = 8 if 8 in config.x_lengths else config.x_lengths[0]
 
@@ -638,13 +940,29 @@ def train_stage2(
     last_evals: dict[str, EvalMetrics] = {}
 
     for step in range(1, config.max_steps + 1):
-        batch = collate_prefix_batch(
-            list(itertools.islice(stream, config.batch_size))
-        ).to(dev)
         optimizer.zero_grad(set_to_none=True)
-        with autocast_context(dev, compute_dtype):
-            logits = model(batch.input_ids, batch.lengths)
-            loss = F.cross_entropy(logits, batch.targets)
+        if supervision == SupervisionMode.SINGLE_PASS:
+            assert single_pass_stream is not None
+            sp_batch = collate_single_pass_batch(
+                list(itertools.islice(single_pass_stream, config.batch_size))
+            ).to(dev)
+            with autocast_context(dev, compute_dtype):
+                all_logits = model.forward_all_positions(
+                    sp_batch.input_ids, sp_batch.lengths
+                )
+                loss = F.cross_entropy(
+                    all_logits.reshape(-1, VOCAB_SIZE),
+                    sp_batch.targets.reshape(-1),
+                    ignore_index=IGNORE_INDEX,
+                )
+        else:
+            assert prefix_stream is not None
+            p_batch = collate_prefix_batch(
+                list(itertools.islice(prefix_stream, config.batch_size))
+            ).to(dev)
+            with autocast_context(dev, compute_dtype):
+                logits = model(p_batch.input_ids, p_batch.lengths)
+                loss = F.cross_entropy(logits, p_batch.targets)
         loss.backward()
         if config.max_grad_norm > 0.0:
             nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
@@ -676,6 +994,24 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=BridgeMode.SCOPED_ROPE.value,
         choices=[m.value for m in BridgeMode],
         help="Bridge mode connecting the frozen structural encoder to the backbone.",
+    )
+    parser.add_argument(
+        "--supervision",
+        default=SupervisionMode.AUTO.value,
+        choices=[m.value for m in SupervisionMode],
+        help="Training supervision: 'auto' uses 'single_pass' (all L+1 outputs per sequence) for discrete/oracle/none bridges and 'prefix' for tree_residual.",
+    )
+    parser.add_argument(
+        "--rope-layers",
+        default=RopeLayerSchedule.ALL.value,
+        choices=[m.value for m in RopeLayerSchedule],
+        help="Which layers apply within-group RoPE (for scoped_rope/oracle_rope): all, even (0,2,4), or first (Layer 0 only).",
+    )
+    parser.add_argument(
+        "--rope-heads",
+        default=RopeHeadFraction.ALL.value,
+        choices=[m.value for m in RopeHeadFraction],
+        help="Which heads within each RoPE layer apply within-group RoPE: all or half (first half RoPE, second half NoPE).",
     )
     parser.add_argument(
         "--tree-ckpt",
@@ -711,6 +1047,9 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     config = Stage2Config(
         bridge=BridgeMode(args.bridge),
+        supervision=SupervisionMode(args.supervision),
+        rope_layers=RopeLayerSchedule(args.rope_layers),
+        rope_heads=RopeHeadFraction(args.rope_heads),
         tree_ckpt=args.tree_ckpt,
         delimiter_max_bits=args.delimiter_max_bits,
         x_lengths=x_lengths,
