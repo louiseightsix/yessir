@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 
 def _validate_label_pair(true_labels: Sequence[int], pred_labels: Sequence[int]) -> int:
@@ -143,6 +143,34 @@ def contiguous_run_ids_and_ranks(
         run_ids.append(curr_run)
         run_ranks.append(curr_rank)
     return tuple(run_ids), tuple(run_ranks)
+
+
+def delimiter_scoped_positions(
+    labels: Sequence[int],
+    delimiter_labels: Collection[int],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Scope `labels` by low-entropy `delimiter_labels`, returning `(chunk_ids, within_group_positions)`.
+
+    `chunk_id` starts at `0` and increments by `1` at every position whose label is in
+    `delimiter_labels`. Within each `(chunk_id, label)` pair, tokens are indexed
+    `0, 1, 2, ...` in original sequence order—squashing both contiguous and sparse
+    interleaved occurrences cleanly.
+    """
+    if not labels:
+        return (), ()
+    delims = set(delimiter_labels)
+    chunk_ids: list[int] = []
+    positions: list[int] = []
+    seen: Counter[tuple[int, int]] = Counter()
+    curr_chunk = 0
+    for label in labels:
+        if label in delims:
+            curr_chunk += 1
+        chunk_ids.append(curr_chunk)
+        key = (curr_chunk, label)
+        positions.append(seen[key])
+        seen[key] += 1
+    return tuple(chunk_ids), tuple(positions)
 
 
 def format_cluster_table(

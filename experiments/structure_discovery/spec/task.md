@@ -46,7 +46,8 @@ For fixed `q_t`, the predictor has only `260 * M` parameters and is convex. Held
 - **`adjusted_rand_index`**: Hubert–Arabie Adjusted Rand Index (`1.0` for identical partitions up to relabelling; `0.0` at chance).
 - **`v_measure`**: returns `(homogeneity, completeness, v_measure)` (Rosenberg & Hirschberg, 2007).
 - **`leaf_purity`**: token-weighted majority-class fraction across discovered clusters.
-- **`within_group_ranks`**: cumulative count `rank(t) = count_{j < t}(label[j] == label[t])` within each discovered group.
+- **`within_group_ranks`**: cumulative count `pos(t) = count_{j < t}(label[j] == label[t])` within each discovered group.
+- **`delimiter_scoped_positions` / `delimiter_scoped_structure_from_leaf_ids` / `MDLStructureTree.encode_structure`**: records each leaf's held-out validation entropy (`leaf_bits`), identifies near-zero-entropy leaves (`leaf_bits < 0.1` bits) as structural delimiters without hardcoding special tokens, partitions sequences into delimiter-scoped chunks (`chunk_ids = cumsum(is_delimiter)`), assigns canonical `(chunk_id, leaf_id)` group ids (`scoped_group_ids = chunk_id * num_leaves + leaf_id`), and squashes each `(chunk_id, leaf_id)` group's sparse or contiguous occurrences into `within_group_positions` (`0, 1, 2, ...` in original sequence order).
 - **`contiguous_run_ids_and_ranks` / `contiguous_runs_from_leaf_ids`**: segments any leaf sequence into contiguous runs (incrementing `run_id` and resetting `run_rank = 0` whenever consecutive tokens change leaf).
-- **`save_tree` / `load_tree`**: persists and reloads frozen `MDLStructureTree` checkpoints for downstream Stage 2 use.
+- **`save_tree` / `load_tree`**: persists and reloads frozen `MDLStructureTree` checkpoints (including `leaf_bits`) for downstream Stage 2 use.
 - **`format_cluster_table`**: human-readable breakdown of every discovered cluster showing size, purity, and ground-truth group composition.

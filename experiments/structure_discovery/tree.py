@@ -22,7 +22,7 @@ import itertools
 import math
 import random
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,7 @@ from torch import nn
 from experiments.structure_discovery.datasets import StructureExample
 from experiments.structure_discovery.metrics import (
     adjusted_rand_index,
-    contiguous_run_ids_and_ranks,
+    delimiter_scoped_positions,
     format_cluster_table,
     leaf_purity,
     v_measure,
@@ -358,16 +358,48 @@ class TreeGrowthConfig:
     seed: int = 0
 
 
+DEFAULT_DELIMITER_MAX_BITS: float = 0.1
+
+
+@dataclass(frozen=True)
+class StructuredEncoding:
+    """Structural encoder output for a batch of raw token sequences.
+
+    All tensors have shape `(B, T)` and dtype `torch.long`, with padded positions zeroed:
+    - `leaf_ids`: MDL-discovered distributional type (`0 .. num_leaves - 1`).
+    - `chunk_ids`: cumulative count of low-entropy delimiter leaves (`0, 1, 2, ...`).
+    - `scoped_group_ids`: canonical `(chunk_id, leaf_id)` id (`chunk_id * num_leaves + leaf_id`).
+    - `within_group_positions`: squashed `0, 1, 2, ...` ordinal position within each
+      `(chunk_id, leaf_id)` in original sequence order.
+    """
+
+    leaf_ids: torch.Tensor
+    chunk_ids: torch.Tensor
+    scoped_group_ids: torch.Tensor
+    within_group_positions: torch.Tensor
+
+
 class MDLStructureTree:
     """Frozen hierarchy of accepted `DualContextSplitter`s mapping raw sequences to unified leaves."""
 
     def __init__(self) -> None:
         self.num_leaves: int = 1
         self.leaf_depths: dict[int, int] = {0: 0}
+        self.leaf_bits: dict[int, float] = {}
         self.accepted_splits: list[SplitRecord] = []
         self.history: list[SplitRecord] = []
         self.root_bits: float = float("nan")
         self.final_bits: float = float("nan")
+
+    def delimiter_leaves(
+        self, *, max_bits: float = DEFAULT_DELIMITER_MAX_BITS
+    ) -> frozenset[int]:
+        """Return leaves whose held-out validation entropy is below `max_bits` (constant markers)."""
+        return frozenset(
+            leaf
+            for leaf, bits in self.leaf_bits.items()
+            if math.isfinite(bits) and bits < max_bits
+        )
 
     def assign_leaf_probs(
         self,
@@ -396,6 +428,24 @@ class MDLStructureTree:
                 hard=hard,
             )
         return probs
+
+    @torch.no_grad()
+    def encode_structure(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor,
+        *,
+        delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS,
+    ) -> StructuredEncoding:
+        """Run the frozen structural encoder to produce leaves, chunks, and within-group positions."""
+        probs = self.assign_leaf_probs(input_ids, lengths, hard=True)
+        leaf_ids = probs.argmax(dim=-1)
+        return delimiter_scoped_structure_from_leaf_ids(
+            leaf_ids,
+            lengths,
+            delimiter_leaves=self.delimiter_leaves(max_bits=delimiter_max_bits),
+            num_leaves=self.num_leaves,
+        )
 
     @torch.no_grad()
     def predict_leaf_ids(
@@ -746,7 +796,32 @@ def grow_mdl_tree(
             queue.append(leaf)
             queue.append(right_leaf)
 
+    tree.leaf_bits = _compute_leaf_val_bits(
+        curr_predictor, val_batch, curr_val_probs, val_hists
+    )
     return tree
+
+
+@torch.no_grad()
+def _compute_leaf_val_bits(
+    predictor: LeafCrossPredictor,
+    val_batch: SequenceBatch,
+    val_probs: torch.Tensor,
+    val_hists: RawContextHistograms,
+) -> dict[int, float]:
+    """Compute mean held-out validation NLL (in bits/token) per leaf."""
+    predictor.eval()
+    byte_logits, targets, _ = predictor(val_batch, val_probs, hists=val_hists)
+    token_bits = nll_bits(byte_logits, targets)
+    valid_leaves = val_probs[val_batch.valid_mask].argmax(dim=-1)
+    num_leaves = int(val_probs.size(-1))
+    leaf_bits: dict[int, float] = {}
+    for leaf in range(num_leaves):
+        mask = valid_leaves == leaf
+        leaf_bits[leaf] = (
+            float(token_bits[mask].mean().item()) if bool(mask.any()) else float("nan")
+        )
+    return leaf_bits
 
 
 def format_tree_report(
@@ -755,6 +830,7 @@ def format_tree_report(
     *,
     device: torch.device | str = "cpu",
     split_label: str = "ID",
+    delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS,
 ) -> str:
     """Evaluate a grown `MDLStructureTree` post-hoc on examples and format a summary."""
     pred_seqs = tree.predict_leaf_ids(eval_examples, device=device)
@@ -765,6 +841,7 @@ def format_tree_report(
     ari = adjusted_rand_index(flat_true, flat_pred)
     hom, comp, v = v_measure(flat_true, flat_pred)
     purity = leaf_purity(flat_true, flat_pred)
+    delims = tree.delimiter_leaves(max_bits=delimiter_max_bits)
 
     lines: list[str] = []
     if split_label == "ID":
@@ -772,6 +849,14 @@ def format_tree_report(
             f"Leaves: {tree.num_leaves} | bits: {tree.root_bits:.4f} -> {tree.final_bits:.4f} "
             f"(total gain: {tree.root_bits - tree.final_bits:+.4f} bits)"
         )
+        if tree.leaf_bits:
+            bits_summary = ", ".join(
+                f"L{leaf}={tree.leaf_bits[leaf]:.2f}{'*' if leaf in delims else ''}"
+                for leaf in sorted(tree.leaf_bits)
+            )
+            lines.append(
+                f"Leaf val bits: {bits_summary} (* delimiter < {delimiter_max_bits:.2f} bits)"
+            )
     lines.extend(
         [
             (
@@ -793,28 +878,91 @@ def format_tree_report(
     )
     if len(sample_ex.tokens) > 24:
         preview += " ..."
-    lines.append(f"Sample ({split_label}, hex:Leaf#rank): {preview}")
+    lines.append(f"Sample ({split_label}, hex:Leaf#pos): {preview}")
 
-    sample_runs, sample_run_ranks = contiguous_run_ids_and_ranks(sample_pred)
-    run_preview = " ".join(
-        f"{tok:02x}:R{run}#{rank}"
-        for tok, run, rank in zip(
+    sample_chunks, sample_scoped_pos = delimiter_scoped_positions(sample_pred, delims)
+    scoped_preview = " ".join(
+        f"{tok:02x}:C{chunk}.L{leaf}#{pos}"
+        for tok, chunk, leaf, pos in zip(
             sample_ex.tokens[:24],
-            sample_runs[:24],
-            sample_run_ranks[:24],
+            sample_chunks[:24],
+            sample_pred[:24],
+            sample_scoped_pos[:24],
             strict=True,
         )
     )
     if len(sample_ex.tokens) > 24:
-        run_preview += " ..."
-    max_runs = max(
-        (contiguous_run_ids_and_ranks(seq)[0][-1] + 1 for seq in pred_seqs if seq),
+        scoped_preview += " ..."
+    max_chunks = max(
+        (
+            delimiter_scoped_positions(seq, delims)[0][-1] + 1
+            for seq in pred_seqs
+            if seq
+        ),
         default=0,
     )
     lines.append(
-        f"Sample ({split_label}, hex:Run#rank, max_runs={max_runs}): {run_preview}"
+        f"Sample ({split_label}, hex:Chunk.Leaf#pos, max_chunks={max_chunks}): {scoped_preview}"
     )
     return "\n".join(lines)
+
+
+def delimiter_scoped_structure_from_leaf_ids(
+    leaf_ids: torch.Tensor,
+    lengths: torch.Tensor,
+    *,
+    delimiter_leaves: Collection[int],
+    num_leaves: int,
+) -> StructuredEncoding:
+    """Compute batched delimiter-scoped chunks, canonical group ids, and squashed within-group positions.
+
+    Every token whose leaf belongs to `delimiter_leaves` starts a new chunk (`chunk_id = cumsum(is_delim)`).
+    Within each canonical `(chunk_id, leaf_id)` group, tokens are indexed `0, 1, 2, ...` in original
+    sequence order via a single cumulative sum—handling contiguous spans and sparse interleaved
+    streams uniformly. Padded positions (`j >= lengths[b]`) are set to `0`.
+    """
+    if num_leaves < 1:
+        raise ValueError(f"num_leaves must be >= 1, got {num_leaves}")
+    batch_size, max_len = leaf_ids.shape
+    device = leaf_ids.device
+    zeros = torch.zeros((batch_size, max_len), dtype=torch.long, device=device)
+    if max_len == 0:
+        return StructuredEncoding(
+            leaf_ids=zeros,
+            chunk_ids=zeros.clone(),
+            scoped_group_ids=zeros.clone(),
+            within_group_positions=zeros.clone(),
+        )
+
+    valid = torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
+    valid_long = valid.long()
+    clean_leaf_ids = leaf_ids.long() * valid_long
+
+    if delimiter_leaves:
+        delim_mask = torch.zeros((num_leaves,), dtype=torch.bool, device=device)
+        for leaf in delimiter_leaves:
+            if 0 <= leaf < num_leaves:
+                delim_mask[leaf] = True
+        is_delim = delim_mask[clean_leaf_ids] & valid
+        chunk_ids = torch.cumsum(is_delim.long(), dim=1) * valid_long
+    else:
+        chunk_ids = zeros.clone()
+
+    scoped_group_ids = (chunk_ids * num_leaves + clean_leaf_ids) * valid_long
+    num_scoped = int(scoped_group_ids.max().item()) + 1
+    one_hot = F.one_hot(scoped_group_ids, num_classes=num_scoped).to(
+        dtype=torch.long
+    ) * valid_long.unsqueeze(-1)
+    cum_counts = torch.cumsum(one_hot, dim=1)
+    within_group_positions = (
+        cum_counts.gather(dim=2, index=scoped_group_ids.unsqueeze(-1)).squeeze(-1) - 1
+    ) * valid_long
+    return StructuredEncoding(
+        leaf_ids=clean_leaf_ids,
+        chunk_ids=chunk_ids,
+        scoped_group_ids=scoped_group_ids,
+        within_group_positions=within_group_positions,
+    )
 
 
 def contiguous_runs_from_leaf_ids(
@@ -887,6 +1035,7 @@ def save_tree(tree: MDLStructureTree, path: Path | str) -> Path:
     payload = {
         "num_leaves": tree.num_leaves,
         "leaf_depths": dict(tree.leaf_depths),
+        "leaf_bits": {int(k): float(v) for k, v in tree.leaf_bits.items()},
         "root_bits": tree.root_bits,
         "final_bits": tree.final_bits,
         "accepted_splits": splits_payload,
@@ -905,6 +1054,7 @@ def load_tree(
     tree = MDLStructureTree()
     tree.num_leaves = int(payload["num_leaves"])
     tree.leaf_depths = {int(k): int(v) for k, v in payload["leaf_depths"].items()}
+    tree.leaf_bits = {int(k): float(v) for k, v in payload.get("leaf_bits", {}).items()}
     tree.root_bits = float(payload["root_bits"])
     tree.final_bits = float(payload["final_bits"])
     for item in payload["accepted_splits"]:
