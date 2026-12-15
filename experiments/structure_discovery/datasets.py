@@ -38,6 +38,7 @@ class DatasetName(StrEnum):
     REGIME_BLOCKS = "regime_blocks"
     SUCCESSOR = "successor"
     SUCCESSOR_PREFIX = "successor_prefix"
+    SUCCESSOR_PREFIX_OFFSET = "successor_prefix_offset"
     ADDITION = "addition"
 
 
@@ -507,6 +508,15 @@ def iter_dataset(
             seed=seed,
             x_length=(4, 6, 8, 10) if variable_lengths else 8,
         )
+    if dataset_name == DatasetName.SUCCESSOR_PREFIX_OFFSET:
+        return iter_successor_prefix_streams(
+            seed=seed,
+            alphabet_sizes=(8, 10, 12),
+            offsets=(0, 1, 2, 4, 5, 7),
+            include_offset=True,
+            x_length=(4, 6, 8, 10) if variable_lengths else 8,
+            symbol_pool_size=20,
+        )
     if dataset_name == DatasetName.ADDITION:
         return iter_addition_streams(seed=seed)
     raise ValueError(f"unsupported dataset: {dataset_name}")
@@ -647,6 +657,35 @@ def sample_ood_splits(
                     seed=seed + 100,
                     x_length=12,
                     symbol_pool_size=10,
+                    output_corruption_rate=0.0,
+                ),
+                num_examples,
+            )
+        )
+    elif dataset_name == DatasetName.SUCCESSOR_PREFIX_OFFSET:
+        splits["clean-prefix"] = list(
+            itertools.islice(
+                iter_successor_prefix_streams(
+                    seed=seed,
+                    alphabet_sizes=(8, 10, 12),
+                    offsets=(0, 1, 2, 4, 5, 7),
+                    include_offset=True,
+                    x_length=(5, 7, 9) if variable_lengths else 8,
+                    symbol_pool_size=14,
+                    output_corruption_rate=0.0,
+                ),
+                num_examples,
+            )
+        )
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_successor_prefix_streams(
+                    seed=seed + 100,
+                    alphabet_sizes=(9, 11, 14),
+                    offsets=(3, 6),
+                    include_offset=True,
+                    x_length=12,
+                    symbol_pool_size=14,
                     output_corruption_rate=0.0,
                 ),
                 num_examples,

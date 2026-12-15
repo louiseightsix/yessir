@@ -48,9 +48,12 @@ from experiments.structure_discovery.tree import (
 )
 from experiments.successor.evaluation import EvalMetrics, MetricAccumulator
 from experiments.successor.inputs import (
+    OffsetSpec,
     OutputCorruptionType,
     corrupt_output_tokens,
     iter_problems,
+    parse_alphabet_sizes_csv,
+    parse_offsets_spec,
 )
 from experiments.successor.reference import reference_step
 from yessir.alphabet import SymbolSet
@@ -118,18 +121,30 @@ class HeadMode(StrEnum):
     CLS = "cls"  # Learned ParallelClassificationHead((256, 2)) matching `novel-mink`
 
 
+class PositionScope(StrEnum):
+    """How `scoped_rope` / `scoped_pe` group tokens and count within-group positions."""
+
+    SCOPED_LEAF = (
+        "scoped_leaf"  # Reset per (chunk_id, leaf_id) (handles interleaved leaves)
+    )
+    CHUNK = "chunk"  # Continuous 0, 1, 2, ... per delimiter-delimited chunk (unifies split chunks)
+
+
 class AttentionMaskMode(StrEnum):
     """Attention masking inside the Stage 2 Transformer backbone."""
 
     CAUSAL = "causal"  # Standard strictly causal mask across all tokens
-    PREFIX_LM = "prefix_lm"  # Bidirectional across `[BOS] alpha [SEP] x [SEP]`, causal on outputs
+    PREFIX_LM = (
+        "prefix_lm"  # Bidirectional across prompt up to final [SEP], causal on outputs
+    )
 
 
 @dataclass(frozen=True)
 class Stage2Config:
-    """Configuration for the Stage 2 `equipped-crawdad` controlled bridge experiment."""
+    """Configuration for the Stage 2 `successor` controlled bridge experiment."""
 
     bridge: BridgeMode = BridgeMode.SCOPED_ROPE
+    position_scope: PositionScope = PositionScope.SCOPED_LEAF
     supervision: SupervisionMode = SupervisionMode.AUTO
     head: HeadMode = HeadMode.SUBSPACE_LM
     attention_mask: AttentionMaskMode = AttentionMaskMode.CAUSAL
@@ -138,10 +153,13 @@ class Stage2Config:
     rope_heads: RopeHeadFraction = RopeHeadFraction.ALL
     tree_ckpt: str | None = None
     delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS
-    alphabet_size: int = 10
-    offset: int = 2
+    alphabet_sizes: tuple[int, ...] = (10,)
+    offsets: OffsetSpec = (2,)
+    include_offset: bool = False
     x_lengths: tuple[int, ...] = (8,)
     ood_x_length: int = 12
+    ood_alphabet_sizes: tuple[int, ...] | None = None
+    ood_offsets: OffsetSpec | None = None
     symbol_pool_size: int = 10
     resample_alphabet: bool = True
     output_corruption_rate: float = 0.9
@@ -195,8 +213,9 @@ class PrefixBatch:
 
 def iter_prefix_examples(
     *,
-    alphabet_size: int = 10,
-    offset: int = 2,
+    alphabet_sizes: Sequence[int] = (10,),
+    offsets: OffsetSpec = (2,),
+    include_offset: bool = False,
     x_length: int | Sequence[int] = 8,
     symbol_pool_size: int = 10,
     resample_alphabet: bool = True,
@@ -217,8 +236,8 @@ def iter_prefix_examples(
     is_cls = HeadMode(head) == HeadMode.CLS
 
     for problem in iter_problems(
-        alphabet_sizes=(alphabet_size,),
-        offsets=(offset,),
+        alphabet_sizes=alphabet_sizes,
+        offsets=offsets,
         x_length=max_x_len,
         symbol_pool=symbol_pool,
         seed=seed,
@@ -244,7 +263,12 @@ def iter_prefix_examples(
 
         max_k = chosen_len - 1 if is_cls else chosen_len
         k = step_rng.randint(0, max_k)
-        prefix = (bos,) + problem.alphabet + (sep,) + x + (sep,) + corrupted_out[:k]
+        if include_offset:
+            offset_sym = problem.alphabet[problem.offset]
+            prompt = (bos,) + problem.alphabet + (sep, offset_sym, sep) + x + (sep,)
+        else:
+            prompt = (bos,) + problem.alphabet + (sep,) + x + (sep,)
+        prefix = prompt + corrupted_out[:k]
         if is_cls:
             target = clean_out[k]
             flag_target = 1 if k == chosen_len - 1 else 0
@@ -309,8 +333,9 @@ class SinglePassBatch:
 
 def iter_single_pass_examples(
     *,
-    alphabet_size: int = 10,
-    offset: int = 2,
+    alphabet_sizes: Sequence[int] = (10,),
+    offsets: OffsetSpec = (2,),
+    include_offset: bool = False,
     x_length: int | Sequence[int] = 8,
     symbol_pool_size: int = 10,
     resample_alphabet: bool = True,
@@ -323,8 +348,8 @@ def iter_single_pass_examples(
 ) -> Iterator[SinglePassExample]:
     """Yield full-sequence traces supervising all output steps in parallel.
 
-    - `subspace_lm`: `[BOS] alpha [SEP] x [SEP] o_0'..o_{L-1}'` (`L + 1` targets: `o_0..o_{L-1}, [EOS]`).
-    - `cls`: `[BOS] alpha [SEP] x [SEP] o_0'..o_{L-2}'` (`L` targets: `o_0..o_{L-1}` + flags `0..0, 1`,
+    - `subspace_lm`: `[BOS] alpha [SEP] [s_n [SEP]] x [SEP] o_0'..o_{L-1}'` (`L + 1` targets: `o_0..o_{L-1}, [EOS]`).
+    - `cls`: `[BOS] alpha [SEP] [s_n [SEP]] x [SEP] o_0'..o_{L-2}'` (`L` targets: `o_0..o_{L-1}` + flags `0..0, 1`,
       matching `experiments/successor/variants/cls/inputs.py`).
     """
     symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
@@ -336,8 +361,8 @@ def iter_single_pass_examples(
     is_cls = HeadMode(head) == HeadMode.CLS
 
     for problem in iter_problems(
-        alphabet_sizes=(alphabet_size,),
-        offsets=(offset,),
+        alphabet_sizes=alphabet_sizes,
+        offsets=offsets,
         x_length=max_x_len,
         symbol_pool=symbol_pool,
         seed=seed,
@@ -362,9 +387,15 @@ def iter_single_pass_examples(
         else:
             corrupted_out = input_out
 
-        prompt_before_sep2 = (bos,) + problem.alphabet + (sep,) + x
-        tokens = prompt_before_sep2 + (sep,) + corrupted_out
-        ignored = (IGNORE_INDEX,) * len(prompt_before_sep2)
+        if include_offset:
+            offset_sym = problem.alphabet[problem.offset]
+            prompt_before_final_sep = (
+                (bos,) + problem.alphabet + (sep, offset_sym, sep) + x
+            )
+        else:
+            prompt_before_final_sep = (bos,) + problem.alphabet + (sep,) + x
+        tokens = prompt_before_final_sep + (sep,) + corrupted_out
+        ignored = (IGNORE_INDEX,) * len(prompt_before_final_sep)
         if is_cls:
             targets = ignored + clean_out
             flag_targets = ignored + (0,) * (chosen_len - 1) + (1,)
@@ -427,15 +458,17 @@ def check_tree_causal_parity(
     examples: Sequence[SinglePassExample],
     *,
     delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS,
+    position_scope: PositionScope = PositionScope.SCOPED_LEAF,
     device: torch.device | str = "cpu",
 ) -> tuple[int, int]:
-    """Compare full-sequence vs. prefix-by-prefix `(scoped_group_id, within_group_position)`.
+    """Compare full-sequence vs. prefix-by-prefix `(group_id, position)` under `position_scope`.
 
     Returns `(mismatches, total_checked)` across every supervised position `t` and every
     key `0..t` visible to causal attention from `t`. Zero mismatches confirms empirically
     that `single_pass` produces the exact same structural annotations as autoregressive rollout.
     """
     dev = torch.device(device)
+    scope = PositionScope(position_scope)
     mismatches = 0
     total = 0
     for ex in examples:
@@ -443,6 +476,16 @@ def check_tree_causal_parity(
         full_len = torch.tensor([len(ex.tokens)], dtype=torch.long, device=dev)
         full_enc = tree.encode_structure(
             full_ids, full_len, delimiter_max_bits=delimiter_max_bits
+        )
+        full_groups = (
+            full_enc.chunk_group_ids
+            if scope == PositionScope.CHUNK
+            else full_enc.scoped_group_ids
+        )
+        full_pos = (
+            full_enc.within_chunk_positions
+            if scope == PositionScope.CHUNK
+            else full_enc.within_group_positions
         )
         supervised_positions = [
             idx for idx, tgt in enumerate(ex.targets) if tgt != IGNORE_INDEX
@@ -453,14 +496,18 @@ def check_tree_causal_parity(
             pref_enc = tree.encode_structure(
                 pref_ids, pref_len, delimiter_max_bits=delimiter_max_bits
             )
-            g_match = (
-                full_enc.scoped_group_ids[0, : pos + 1]
-                == pref_enc.scoped_group_ids[0, : pos + 1]
+            pref_groups = (
+                pref_enc.chunk_group_ids
+                if scope == PositionScope.CHUNK
+                else pref_enc.scoped_group_ids
             )
-            p_match = (
-                full_enc.within_group_positions[0, : pos + 1]
-                == pref_enc.within_group_positions[0, : pos + 1]
+            pref_pos = (
+                pref_enc.within_chunk_positions
+                if scope == PositionScope.CHUNK
+                else pref_enc.within_group_positions
             )
+            g_match = full_groups[0, : pos + 1] == pref_groups[0, : pos + 1]
+            p_match = full_pos[0, : pos + 1] == pref_pos[0, : pos + 1]
             both_match = g_match & p_match
             total += pos + 1
             mismatches += int((~both_match).sum().item())
@@ -481,8 +528,10 @@ def _layer_uses_rope(layer_idx: int, schedule: RopeLayerSchedule) -> bool:
 def _build_prefix_lm_attention_mask(
     input_ids: torch.Tensor,
     lengths: torch.Tensor,
+    *,
+    prompt_sep_index: int = 2,
 ) -> torch.Tensor:
-    """Build `(B, 1, T, T)` bool Prefix-LM mask: bidirectional on prompt (`<= [SEP]_2`), causal on outputs.
+    """Build `(B, 1, T, T)` bool Prefix-LM mask: bidirectional on prompt (`<= [SEP]_{prompt_sep_index}`), causal on outputs.
 
     Prompt tokens (`0 .. prompt_end`) attend bidirectionally to each other and never to
     output tokens (`> prompt_end`). Output tokens attend causally (`k <= q`). Padded keys
@@ -495,11 +544,11 @@ def _build_prefix_lm_attention_mask(
     valid = pos.unsqueeze(0) < lengths.unsqueeze(1)
     is_sep = (input_ids == int(SpecialToken.SEP)) & valid
     sep_count = torch.cumsum(is_sep.long(), dim=1)
-    is_sep2 = is_sep & (sep_count == 2)
-    has_sep2 = is_sep2.any(dim=1)
+    is_prompt_end = is_sep & (sep_count == prompt_sep_index)
+    has_prompt_end = is_prompt_end.any(dim=1)
     prompt_end = torch.where(
-        has_sep2,
-        is_sep2.long().argmax(dim=1),
+        has_prompt_end,
+        is_prompt_end.long().argmax(dim=1),
         torch.zeros_like(lengths),
     )
 
@@ -563,8 +612,9 @@ def _oracle_successor_structure(
     lengths: torch.Tensor,
     *,
     output_pos_start: int = 0,
+    include_offset: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Ground-truth `(section_ids, within_section_positions)` for `[BOS] alpha [SEP] x [SEP] o`."""
+    """Ground-truth `(section_ids, within_section_positions)` for `[BOS] alpha [SEP] [s_n [SEP]] x [SEP] o`."""
     if output_pos_start not in (0, 1):
         raise ValueError(f"output_pos_start must be 0 or 1, got {output_pos_start}")
     _, max_len = input_ids.shape
@@ -576,7 +626,8 @@ def _oracle_successor_structure(
     is_sep = (input_ids == int(SpecialToken.SEP)) & valid
     chunk_ids = torch.cumsum(is_sep.long(), dim=1) * valid_long
 
-    # Assign 6 canonical section IDs: 0=BOS, 1=alphabet, 2=[SEP]_1, 3=input, 4=[SEP]_2, 5=output.
+    # Without offset: 0=BOS, 1=alphabet, 2=[SEP]_1, 3=input, 4=[SEP]_2, 5=output.
+    # With offset:    0=BOS, 1=alphabet, 2=[SEP]_1, 3=offset, 4=[SEP]_2, 5=input, 6=[SEP]_3, 7=output.
     section_ids = (
         torch.where(
             is_bos,
@@ -594,7 +645,8 @@ def _oracle_successor_structure(
         cum.gather(dim=2, index=section_ids.unsqueeze(-1)).squeeze(-1) - 1
     ) * valid_long
     if output_pos_start == 1:
-        positions = positions + ((section_ids == 5) & valid).long()
+        output_section_id = 7 if include_offset else 5
+        positions = positions + ((section_ids == output_section_id) & valid).long()
     return section_ids, positions
 
 
@@ -611,10 +663,12 @@ class StructurallyBridgedTransformer(nn.Module):
         *,
         bridge: BridgeMode,
         tree: MDLStructureTree | None = None,
+        position_scope: PositionScope = PositionScope.SCOPED_LEAF,
         delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS,
         head: HeadMode = HeadMode.SUBSPACE_LM,
         attention_mask: AttentionMaskMode = AttentionMaskMode.CAUSAL,
         output_pos_start: int = 0,
+        include_offset: bool = False,
         rope_layers: RopeLayerSchedule = RopeLayerSchedule.ALL,
         rope_heads: RopeHeadFraction = RopeHeadFraction.ALL,
         n_layers: int = 6,
@@ -623,12 +677,14 @@ class StructurallyBridgedTransformer(nn.Module):
     ) -> None:
         super().__init__()
         self.bridge = BridgeMode(bridge)
+        self.position_scope = PositionScope(position_scope)
         self.delimiter_max_bits = delimiter_max_bits
         self.head_mode = HeadMode(head)
         self.attention_mask_mode = AttentionMaskMode(attention_mask)
         if output_pos_start not in (0, 1):
             raise ValueError(f"output_pos_start must be 0 or 1, got {output_pos_start}")
         self.output_pos_start = output_pos_start
+        self.include_offset = include_offset
         self.rope_layers = RopeLayerSchedule(rope_layers)
         self.rope_heads = RopeHeadFraction(rope_heads)
         if self.bridge in _TREE_BRIDGES and tree is None:
@@ -681,7 +737,10 @@ class StructurallyBridgedTransformer(nn.Module):
 
         if self.bridge in (BridgeMode.ORACLE_PE, BridgeMode.ORACLE_ROPE):
             groups, positions = _oracle_successor_structure(
-                input_ids, lengths, output_pos_start=self.output_pos_start
+                input_ids,
+                lengths,
+                output_pos_start=self.output_pos_start,
+                include_offset=self.include_offset,
             )
             clamped_groups = groups.clamp(0, MAX_TOKEN_TYPES - 1)
             if self.bridge == BridgeMode.ORACLE_PE:
@@ -727,7 +786,12 @@ class StructurallyBridgedTransformer(nn.Module):
             enc = self._frozen_tree.encode_structure(
                 input_ids, lengths, delimiter_max_bits=self.delimiter_max_bits
             )
-        positions = enc.within_group_positions
+        if self.position_scope == PositionScope.CHUNK:
+            raw_groups = enc.chunk_group_ids
+            positions = enc.within_chunk_positions
+        else:
+            raw_groups = enc.scoped_group_ids
+            positions = enc.within_group_positions
         if self.output_pos_start == 1:
             valid = torch.arange(input_ids.size(1), device=input_ids.device).unsqueeze(
                 0
@@ -750,7 +814,7 @@ class StructurallyBridgedTransformer(nn.Module):
             is_output = (enc.chunk_ids == last_chunk) & (~is_delim) & valid
             positions = positions + is_output.long()
 
-        clamped_groups = enc.scoped_group_ids.clamp(0, MAX_TOKEN_TYPES - 1)
+        clamped_groups = raw_groups.clamp(0, MAX_TOKEN_TYPES - 1)
         if self.bridge == BridgeMode.SCOPED_PE:
             x0 = self.backbone.embedding(
                 input_ids,
@@ -771,7 +835,11 @@ class StructurallyBridgedTransformer(nn.Module):
         """Run the bridge and all Transformer layers, returning `(B, T, d_model)` hidden states."""
         x, rope_positions = self._build_initial_residual(input_ids, lengths)
         attn_mask = (
-            _build_prefix_lm_attention_mask(input_ids, lengths)
+            _build_prefix_lm_attention_mask(
+                input_ids,
+                lengths,
+                prompt_sep_index=3 if self.include_offset else 2,
+            )
             if self.attention_mask_mode == AttentionMaskMode.PREFIX_LM
             else None
         )
@@ -841,8 +909,9 @@ class StructurallyBridgedTransformer(nn.Module):
 def evaluate_stage2_rollout(
     model: StructurallyBridgedTransformer,
     *,
-    alphabet_size: int,
-    offset: int,
+    alphabet_sizes: Sequence[int] = (10,),
+    offsets: OffsetSpec = (2,),
+    include_offset: bool = False,
     x_length: int,
     symbol_pool_size: int,
     resample_alphabet: bool = True,
@@ -856,13 +925,18 @@ def evaluate_stage2_rollout(
     was_training = model.training
     model.eval()
     dev = torch.device(device)
-    bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
+    bos, sep, eos, pad = (
+        int(SpecialToken.BOS),
+        int(SpecialToken.SEP),
+        int(SpecialToken.EOS),
+        int(SpecialToken.PAD),
+    )
     symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
     problems = list(
         itertools.islice(
             iter_problems(
-                alphabet_sizes=(alphabet_size,),
-                offsets=(offset,),
+                alphabet_sizes=alphabet_sizes,
+                offsets=offsets,
                 x_length=x_length,
                 symbol_pool=symbol_pool,
                 seed=seed,
@@ -878,8 +952,12 @@ def evaluate_stage2_rollout(
 
     for batch_start in range(0, len(problems), eval_batch_size):
         chunk = problems[batch_start : batch_start + eval_batch_size]
-        # Every problem in this split has identical prefix length (B + x_length + 3).
-        prefixes: list[list[int]] = [[bos, *p.alphabet, sep, *p.x, sep] for p in chunk]
+        prefixes: list[list[int]] = [
+            [bos, *p.alphabet, sep, p.alphabet[p.offset], sep, *p.x, sep]
+            if include_offset
+            else [bos, *p.alphabet, sep, *p.x, sep]
+            for p in chunk
+        ]
         generated: list[list[int]] = [[] for _ in chunk]
         generated_flags: list[list[int]] = [[] for _ in chunk]
         active: list[int] = list(range(len(chunk)))
@@ -887,11 +965,15 @@ def evaluate_stage2_rollout(
         for _ in range(max_gen_steps):
             if not active:
                 break
-            seq_len = len(prefixes[active[0]])
-            input_ids = torch.tensor(
-                [prefixes[i] for i in active], dtype=torch.long, device=dev
-            )
-            lengths = torch.full((len(active),), seq_len, dtype=torch.long, device=dev)
+            max_len = max(len(prefixes[i]) for i in active)
+            input_ids = torch.full((len(active), max_len), pad, dtype=torch.long)
+            lengths_list: list[int] = []
+            for row, i in enumerate(active):
+                seq = prefixes[i]
+                input_ids[row, : len(seq)] = torch.tensor(seq, dtype=torch.long)
+                lengths_list.append(len(seq))
+            input_ids = input_ids.to(dev)
+            lengths = torch.tensor(lengths_list, dtype=torch.long, device=dev)
             if is_cls:
                 with autocast_context(dev, compute_dtype):
                     sym_logits, flag_logits = model.forward_cls(input_ids, lengths)
@@ -926,14 +1008,15 @@ def evaluate_stage2_rollout(
                 reference_step(problem.alphabet, problem.x, j, offset=problem.offset)[0]
                 for j in range(x_length)
             ]
+            base = len(problem.alphabet)
             step_ok = 0
             wrap_steps = 0
             wrap_ok = 0
             premature_halt = False
             for j in range(x_length):
                 is_wrap = (
-                    problem.alphabet.index(problem.x[j]) + offset
-                ) >= alphabet_size
+                    problem.alphabet.index(problem.x[j]) + problem.offset
+                ) >= base
                 if is_wrap:
                     wrap_steps += 1
                 if j >= len(gen_tokens):
@@ -1000,10 +1083,12 @@ def train_stage2(
     model = StructurallyBridgedTransformer(
         bridge=config.bridge,
         tree=loaded_tree,
+        position_scope=config.position_scope,
         delimiter_max_bits=config.delimiter_max_bits,
         head=config.head,
         attention_mask=config.attention_mask,
         output_pos_start=config.output_pos_start,
+        include_offset=config.include_offset,
         rope_layers=config.rope_layers,
         rope_heads=config.rope_heads,
         n_layers=config.n_layers,
@@ -1030,10 +1115,17 @@ def train_stage2(
             if config.bridge in (BridgeMode.SCOPED_ROPE, BridgeMode.ORACLE_ROPE)
             else ""
         )
+        scope_info = (
+            f" | scope={config.position_scope.value}"
+            if config.bridge in (BridgeMode.SCOPED_ROPE, BridgeMode.SCOPED_PE)
+            else ""
+        )
         print(
-            f"Stage 2 successor | bridge={config.bridge.value}{rope_info} | "
+            f"Stage 2 successor | bridge={config.bridge.value}{scope_info}{rope_info} | "
             f"head={config.head.value} | mask={config.attention_mask.value} | "
             f"out_pos_start={config.output_pos_start} | supervision={supervision.value} | "
+            f"bases={config.alphabet_sizes} | offsets={config.offsets} | "
+            f"include_offset={config.include_offset} | pool={config.symbol_pool_size} | "
             f"x_lengths={config.x_lengths} | min_lr_ratio={config.min_lr_ratio} | "
             f"device={dev} | dtype={compute_dtype} | trainable_params={n_params:,} | tree=({tree_info})"
         )
@@ -1042,8 +1134,9 @@ def train_stage2(
     single_pass_stream: Iterator[SinglePassExample] | None = None
     if supervision == SupervisionMode.SINGLE_PASS:
         single_pass_stream = iter_single_pass_examples(
-            alphabet_size=config.alphabet_size,
-            offset=config.offset,
+            alphabet_sizes=config.alphabet_sizes,
+            offsets=config.offsets,
+            include_offset=config.include_offset,
             x_length=config.x_lengths,
             symbol_pool_size=config.symbol_pool_size,
             resample_alphabet=config.resample_alphabet,
@@ -1056,8 +1149,9 @@ def train_stage2(
             probe_examples = list(
                 itertools.islice(
                     iter_single_pass_examples(
-                        alphabet_size=config.alphabet_size,
-                        offset=config.offset,
+                        alphabet_sizes=config.alphabet_sizes,
+                        offsets=config.offsets,
+                        include_offset=config.include_offset,
                         x_length=config.x_lengths,
                         symbol_pool_size=config.symbol_pool_size,
                         resample_alphabet=config.resample_alphabet,
@@ -1073,6 +1167,7 @@ def train_stage2(
                 loaded_tree,
                 probe_examples,
                 delimiter_max_bits=config.delimiter_max_bits,
+                position_scope=config.position_scope,
                 device=dev,
             )
             status = (
@@ -1083,8 +1178,9 @@ def train_stage2(
             print(f"  [parity check] full-sequence vs prefix-by-prefix: {status}")
     else:
         prefix_stream = iter_prefix_examples(
-            alphabet_size=config.alphabet_size,
-            offset=config.offset,
+            alphabet_sizes=config.alphabet_sizes,
+            offsets=config.offsets,
+            include_offset=config.include_offset,
             x_length=config.x_lengths,
             symbol_pool_size=config.symbol_pool_size,
             resample_alphabet=config.resample_alphabet,
@@ -1096,12 +1192,24 @@ def train_stage2(
 
     id_eval_len = 8 if 8 in config.x_lengths else config.x_lengths[0]
 
+    def _fmt_metrics(label: str, metrics: EvalMetrics) -> str:
+        wrap = (
+            f"{metrics.wrap_around_accuracy:.1%}"
+            if metrics.wrap_around_accuracy is not None
+            else "n/a"
+        )
+        return (
+            f"{label}: EM={metrics.exact_match:.1%} step={metrics.step_accuracy:.1%} "
+            f"halt={metrics.halt_accuracy:.1%} wrap={wrap}"
+        )
+
     def _run_evals(step_label: str) -> dict[str, EvalMetrics]:
         results: dict[str, EvalMetrics] = {}
         id_metrics = evaluate_stage2_rollout(
             model,
-            alphabet_size=config.alphabet_size,
-            offset=config.offset,
+            alphabet_sizes=config.alphabet_sizes,
+            offsets=config.offsets,
+            include_offset=config.include_offset,
             x_length=id_eval_len,
             symbol_pool_size=config.symbol_pool_size,
             resample_alphabet=config.resample_alphabet,
@@ -1114,8 +1222,9 @@ def train_stage2(
         results["id"] = id_metrics
         ood_metrics = evaluate_stage2_rollout(
             model,
-            alphabet_size=config.alphabet_size,
-            offset=config.offset,
+            alphabet_sizes=config.alphabet_sizes,
+            offsets=config.offsets,
+            include_offset=config.include_offset,
             x_length=config.ood_x_length,
             symbol_pool_size=config.symbol_pool_size,
             resample_alphabet=config.resample_alphabet,
@@ -1126,25 +1235,50 @@ def train_stage2(
             compute_dtype=compute_dtype,
         )
         results[f"ood_len_{config.ood_x_length}"] = ood_metrics
+        parts = [
+            _fmt_metrics(f"ID(L={id_eval_len})", id_metrics),
+            _fmt_metrics(f"OOD(L={config.ood_x_length})", ood_metrics),
+        ]
+        if config.ood_alphabet_sizes is not None:
+            ood_base_metrics = evaluate_stage2_rollout(
+                model,
+                alphabet_sizes=config.ood_alphabet_sizes,
+                offsets=config.offsets,
+                include_offset=config.include_offset,
+                x_length=id_eval_len,
+                symbol_pool_size=config.symbol_pool_size,
+                resample_alphabet=config.resample_alphabet,
+                num_problems=config.num_eval_problems,
+                eval_batch_size=config.eval_batch_size,
+                seed=config.eval_seed + 2,
+                device=dev,
+                compute_dtype=compute_dtype,
+            )
+            results["ood_bases"] = ood_base_metrics
+            parts.append(
+                _fmt_metrics(f"OOD(B={config.ood_alphabet_sizes})", ood_base_metrics)
+            )
+        if config.ood_offsets is not None:
+            ood_off_metrics = evaluate_stage2_rollout(
+                model,
+                alphabet_sizes=config.alphabet_sizes,
+                offsets=config.ood_offsets,
+                include_offset=config.include_offset,
+                x_length=id_eval_len,
+                symbol_pool_size=config.symbol_pool_size,
+                resample_alphabet=config.resample_alphabet,
+                num_problems=config.num_eval_problems,
+                eval_batch_size=config.eval_batch_size,
+                seed=config.eval_seed + 3,
+                device=dev,
+                compute_dtype=compute_dtype,
+            )
+            results["ood_offsets"] = ood_off_metrics
+            parts.append(
+                _fmt_metrics(f"OOD(off={config.ood_offsets})", ood_off_metrics)
+            )
         if verbose:
-            id_wrap = (
-                f"{id_metrics.wrap_around_accuracy:.1%}"
-                if id_metrics.wrap_around_accuracy is not None
-                else "n/a"
-            )
-            ood_wrap = (
-                f"{ood_metrics.wrap_around_accuracy:.1%}"
-                if ood_metrics.wrap_around_accuracy is not None
-                else "n/a"
-            )
-            print(
-                f"  [eval {step_label}] ID(L={id_eval_len}): "
-                f"EM={id_metrics.exact_match:.1%} step={id_metrics.step_accuracy:.1%} "
-                f"halt={id_metrics.halt_accuracy:.1%} wrap={id_wrap} | "
-                f"OOD(L={config.ood_x_length}): "
-                f"EM={ood_metrics.exact_match:.1%} step={ood_metrics.step_accuracy:.1%} "
-                f"halt={ood_metrics.halt_accuracy:.1%} wrap={ood_wrap}"
-            )
+            print(f"  [eval {step_label}] " + " | ".join(parts))
         return results
 
     t0 = time.perf_counter()
@@ -1234,6 +1368,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Bridge mode connecting the frozen structural encoder to the backbone.",
     )
     parser.add_argument(
+        "--position-scope",
+        default=PositionScope.SCOPED_LEAF.value,
+        choices=[m.value for m in PositionScope],
+        help="Position/group scope for scoped_rope/scoped_pe: 'scoped_leaf' (per chunk+leaf) or 'chunk' (continuous per delimiter-delimited chunk).",
+    )
+    parser.add_argument(
         "--supervision",
         default=SupervisionMode.AUTO.value,
         choices=[m.value for m in SupervisionMode],
@@ -1291,11 +1431,43 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument("--weight-decay", type=float, default=0.1)
     parser.add_argument(
+        "--alphabet-sizes",
+        default="10",
+        help="Comma-separated training alphabet sizes >= 2 (default: '10'; e.g. '8,10,12' for fluent-baboon).",
+    )
+    parser.add_argument(
+        "--offsets",
+        default="2",
+        help="Training offsets: comma-separated non-negative ints, 'all', or 'nonzero' (default: '2'; e.g. '0,1,2,4,5,7').",
+    )
+    parser.add_argument(
+        "--include-offset",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Include [SEP] s_n [SEP] in-context offset section in the prompt (default: False).",
+    )
+    parser.add_argument(
+        "--symbol-pool-size",
+        type=int,
+        default=10,
+        help="Symbol pool size drawn from SymbolSet.ALL (default: 10; use 14 for fluent-baboon).",
+    )
+    parser.add_argument(
         "--x-lengths",
         default="8",
-        help="Comma-separated training x_lengths (default: '8'; e.g. '6,8,10' for variable-length training).",
+        help="Comma-separated training x_lengths (default: '8'; e.g. '4,6,8,10' for variable-length training).",
     )
     parser.add_argument("--ood-x-length", type=int, default=12)
+    parser.add_argument(
+        "--ood-alphabet-sizes",
+        default=None,
+        help="Optional comma-separated OOD alphabet sizes to evaluate (e.g. '9,11,14').",
+    )
+    parser.add_argument(
+        "--ood-offsets",
+        default=None,
+        help="Optional OOD offsets to evaluate (e.g. '3,6').",
+    )
     parser.add_argument("--num-eval-problems", type=int, default=200)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--device", default="auto")
@@ -1304,12 +1476,34 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.tree_ckpt is not None and not Path(args.tree_ckpt).exists():
         parser.error(f"--tree-ckpt not found: {args.tree_ckpt}")
+    alphabet_sizes = parse_alphabet_sizes_csv(
+        args.alphabet_sizes, field_name="--alphabet-sizes"
+    )
+    offsets = parse_offsets_spec(args.offsets, field_name="--offsets")
+    ood_alphabet_sizes = (
+        parse_alphabet_sizes_csv(
+            args.ood_alphabet_sizes, field_name="--ood-alphabet-sizes"
+        )
+        if args.ood_alphabet_sizes is not None
+        else None
+    )
+    ood_offsets = (
+        parse_offsets_spec(args.ood_offsets, field_name="--ood-offsets")
+        if args.ood_offsets is not None
+        else None
+    )
+    all_sizes = alphabet_sizes + (ood_alphabet_sizes or ())
+    if args.symbol_pool_size < max(all_sizes):
+        parser.error(
+            f"--symbol-pool-size ({args.symbol_pool_size}) must be >= max alphabet size ({max(all_sizes)})"
+        )
     x_lengths = tuple(int(p.strip()) for p in args.x_lengths.split(",") if p.strip())
     if not x_lengths or any(v < 1 for v in x_lengths):
         parser.error(f"invalid --x-lengths: {args.x_lengths!r}")
 
     config = Stage2Config(
         bridge=BridgeMode(args.bridge),
+        position_scope=PositionScope(args.position_scope),
         supervision=SupervisionMode(args.supervision),
         head=HeadMode(args.head),
         attention_mask=AttentionMaskMode(args.attention_mask),
@@ -1318,8 +1512,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         rope_heads=RopeHeadFraction(args.rope_heads),
         tree_ckpt=args.tree_ckpt,
         delimiter_max_bits=args.delimiter_max_bits,
+        alphabet_sizes=alphabet_sizes,
+        offsets=offsets,
+        include_offset=args.include_offset,
         x_lengths=x_lengths,
         ood_x_length=args.ood_x_length,
+        ood_alphabet_sizes=ood_alphabet_sizes,
+        ood_offsets=ood_offsets,
+        symbol_pool_size=args.symbol_pool_size,
         batch_size=args.batch_size,
         lr=args.lr,
         min_lr_ratio=args.min_lr_ratio,

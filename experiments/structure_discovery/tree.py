@@ -50,7 +50,7 @@ from experiments.structure_discovery.predictor import (
     fit_predictor_on_fixed_leaves,
     nll_bits,
 )
-from yessir.blocks import RMSNorm, SwiGLUFeedForward, apply_rope
+from yessir.blocks import SSMAX_INIT, RMSNorm, SwiGLUFeedForward, apply_rope
 from yessir.vocab import VOCAB_SIZE
 
 
@@ -75,9 +75,16 @@ def _build_directional_causal_mask(
 
 
 class _CausalRoPEBlock(nn.Module):
-    """Pre-LN causal Transformer block with 1D RoPE and SwiGLU FFN."""
+    """Pre-LN causal Transformer block with 1D RoPE, optional SSMax, and SwiGLU FFN."""
 
-    def __init__(self, d_model: int, n_heads: int, d_ff: int) -> None:
+    def __init__(
+        self,
+        d_model: int,
+        n_heads: int,
+        d_ff: int,
+        *,
+        use_ssmax: bool = False,
+    ) -> None:
         super().__init__()
         if d_model % n_heads != 0:
             raise ValueError(
@@ -93,6 +100,11 @@ class _CausalRoPEBlock(nn.Module):
         self.k_proj = nn.Linear(d_model, d_model, bias=False)
         self.v_proj = nn.Linear(d_model, d_model, bias=False)
         self.out_proj = nn.Linear(d_model, d_model, bias=False)
+        self.ssmax_scale: nn.Parameter | None
+        if use_ssmax:
+            self.ssmax_scale = nn.Parameter(torch.full((n_heads,), SSMAX_INIT))
+        else:
+            self.register_parameter("ssmax_scale", None)
 
         self.ffn_norm = RMSNorm(d_model)
         self.ffn = SwiGLUFeedForward(d_model, d_ff)
@@ -121,6 +133,12 @@ class _CausalRoPEBlock(nn.Module):
             .transpose(1, 2)
         )
         q, k = apply_rope(q, k, positions)
+        if self.ssmax_scale is not None:
+            n_visible = attn_mask.sum(dim=-1, keepdim=True).to(torch.float32)
+            scale = self.ssmax_scale.float().view(1, self.n_heads, 1, 1) * torch.log(
+                n_visible
+            )
+            q = (q.float() * scale).to(dtype=q.dtype)
         attn_out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
         attn_out = (
             attn_out.transpose(1, 2).contiguous().view(batch_size, seq_len, d_model)
@@ -141,12 +159,17 @@ class _CausalContextEncoder(nn.Module):
         n_heads: int = 4,
         n_layers: int = 2,
         d_ff: int = 176,
+        use_ssmax: bool = False,
     ) -> None:
         super().__init__()
         self.reverse = reverse
+        self.use_ssmax = use_ssmax
         self.token_emb = nn.Embedding(VOCAB_SIZE, d_model)
         self.layers = nn.ModuleList(
-            [_CausalRoPEBlock(d_model, n_heads, d_ff) for _ in range(n_layers)]
+            [
+                _CausalRoPEBlock(d_model, n_heads, d_ff, use_ssmax=use_ssmax)
+                for _ in range(n_layers)
+            ]
         )
         self.out_norm = RMSNorm(d_model)
         self._reset_parameters()
@@ -194,6 +217,7 @@ class DualContextSplitter(nn.Module):
         n_heads: int = 4,
         n_layers: int = 2,
         d_ff: int = 176,
+        use_ssmax: bool = False,
     ) -> None:
         super().__init__()
         if num_parent_leaves < 1:
@@ -203,6 +227,7 @@ class DualContextSplitter(nn.Module):
         self.n_heads = n_heads
         self.n_layers = n_layers
         self.d_ff = d_ff
+        self.use_ssmax = use_ssmax
 
         self.fwd_enc = _CausalContextEncoder(
             reverse=False,
@@ -210,6 +235,7 @@ class DualContextSplitter(nn.Module):
             n_heads=n_heads,
             n_layers=n_layers,
             d_ff=d_ff,
+            use_ssmax=use_ssmax,
         )
         self.bwd_enc = _CausalContextEncoder(
             reverse=True,
@@ -217,6 +243,7 @@ class DualContextSplitter(nn.Module):
             n_heads=n_heads,
             n_layers=n_layers,
             d_ff=d_ff,
+            use_ssmax=use_ssmax,
         )
         # Boundary tokens when t == 0 (no left context) or t == length - 1 (no right context).
         self.start_vec = nn.Parameter(torch.randn(d_model) * 0.2)
@@ -358,6 +385,7 @@ class TreeGrowthConfig:
     n_heads: int = 4
     n_layers: int = 2
     d_ff: int = 176
+    use_ssmax: bool = False
     split_steps: int = 400
     batch_size: int = 64
     split_lr: float = 3e-3
@@ -387,12 +415,19 @@ class StructuredEncoding:
     - `scoped_group_ids`: canonical `(chunk_id, leaf_id)` id (`chunk_id * num_leaves + leaf_id`).
     - `within_group_positions`: squashed `0, 1, 2, ...` ordinal position within each
       `(chunk_id, leaf_id)` in original sequence order.
+    - `chunk_group_ids`: compact per-chunk delimiter/body id (`chunk_id * 2` on delimiters,
+      `chunk_id * 2 + 1` on non-delimiter tokens), keeping contiguous chunks unified even
+      when MDL subdivides a chunk's interior into multiple leaves.
+    - `within_chunk_positions`: `0` on delimiters and continuous `0, 1, 2, ...` across all
+      non-delimiter tokens within each chunk.
     """
 
     leaf_ids: torch.Tensor
     chunk_ids: torch.Tensor
     scoped_group_ids: torch.Tensor
     within_group_positions: torch.Tensor
+    chunk_group_ids: torch.Tensor
+    within_chunk_positions: torch.Tensor
 
 
 class MDLStructureTree:
@@ -554,6 +589,7 @@ def _train_candidate_splitter(
         n_heads=config.n_heads,
         n_layers=config.n_layers,
         d_ff=config.d_ff,
+        use_ssmax=config.use_ssmax,
     ).to(device)
     predictor = LeafCrossPredictor(num_leaves=num_parent + 1).to(device)
     # Linde-Buzo-Gray warm-start: copy all parent leaf parameters and perturb the
@@ -999,6 +1035,8 @@ def delimiter_scoped_structure_from_leaf_ids(
             chunk_ids=zeros.clone(),
             scoped_group_ids=zeros.clone(),
             within_group_positions=zeros.clone(),
+            chunk_group_ids=zeros.clone(),
+            within_chunk_positions=zeros.clone(),
         )
 
     valid = torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
@@ -1013,6 +1051,7 @@ def delimiter_scoped_structure_from_leaf_ids(
         is_delim = delim_mask[clean_leaf_ids] & valid
         chunk_ids = torch.cumsum(is_delim.long(), dim=1) * valid_long
     else:
+        is_delim = torch.zeros((batch_size, max_len), dtype=torch.bool, device=device)
         chunk_ids = zeros.clone()
 
     scoped_group_ids = (chunk_ids * num_leaves + clean_leaf_ids) * valid_long
@@ -1024,11 +1063,25 @@ def delimiter_scoped_structure_from_leaf_ids(
     within_group_positions = (
         cum_counts.gather(dim=2, index=scoped_group_ids.unsqueeze(-1)).squeeze(-1) - 1
     ) * valid_long
+
+    non_delim = (~is_delim) & valid
+    non_delim_long = non_delim.long()
+    chunk_group_ids = (chunk_ids * 2 + non_delim_long) * valid_long
+    num_chunks = int(chunk_ids.max().item()) + 1
+    chunk_one_hot = F.one_hot(chunk_ids, num_classes=num_chunks).to(
+        dtype=torch.long
+    ) * non_delim_long.unsqueeze(-1)
+    chunk_cum_counts = torch.cumsum(chunk_one_hot, dim=1)
+    within_chunk_positions = (
+        chunk_cum_counts.gather(dim=2, index=chunk_ids.unsqueeze(-1)).squeeze(-1) - 1
+    ) * non_delim_long
     return StructuredEncoding(
         leaf_ids=clean_leaf_ids,
         chunk_ids=chunk_ids,
         scoped_group_ids=scoped_group_ids,
         within_group_positions=within_group_positions,
+        chunk_group_ids=chunk_group_ids,
+        within_chunk_positions=within_chunk_positions,
     )
 
 
@@ -1093,6 +1146,7 @@ def save_tree(tree: MDLStructureTree, path: Path | str) -> Path:
                     "n_heads": rec.splitter.n_heads,
                     "n_layers": rec.splitter.n_layers,
                     "d_ff": rec.splitter.d_ff,
+                    "use_ssmax": rec.splitter.use_ssmax,
                 },
                 "splitter_state": {
                     k: v.detach().cpu() for k, v in rec.splitter.state_dict().items()
@@ -1132,6 +1186,7 @@ def load_tree(
             n_heads=int(scfg["n_heads"]),
             n_layers=int(scfg["n_layers"]),
             d_ff=int(scfg["d_ff"]),
+            use_ssmax=bool(scfg.get("use_ssmax", False)),
         ).to(device)
         splitter.load_state_dict(item["splitter_state"])
         splitter.eval()

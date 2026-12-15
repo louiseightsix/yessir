@@ -54,6 +54,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--max-leaves", type=int, default=16)
     parser.add_argument("--min-z-score", type=float, default=3.0)
     parser.add_argument(
+        "--use-ssmax",
+        action="store_true",
+        help="Enable learned per-head Scalable Softmax (s * log(n)) in the splitter encoders.",
+    )
+    parser.add_argument(
         "--variable-lengths",
         action="store_true",
         help="Vary bag sizes (`3,4,6`) and successor `x_length` (`4,6,8,10`) during training to separate fixed-length memorisation from extrapolation.",
@@ -80,6 +85,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         list(DatasetName) if args.dataset == "all" else [DatasetName(args.dataset)]
     )
     config = TreeGrowthConfig(
+        use_ssmax=args.use_ssmax,
         split_steps=args.split_steps,
         batch_size=args.batch_size,
         max_depth=args.max_depth,

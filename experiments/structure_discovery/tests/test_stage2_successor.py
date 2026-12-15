@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import itertools
+from pathlib import Path
 
 import pytest
 import torch
 
+from experiments.structure_discovery.datasets import (
+    DatasetName,
+    sample_dataset,
+    sample_ood_splits,
+)
 from experiments.structure_discovery.stage2_successor import (
     AttentionMaskMode,
     BridgeMode,
     HeadMode,
+    PositionScope,
     RopeHeadFraction,
     RopeLayerSchedule,
     Stage2Config,
@@ -33,6 +40,9 @@ from experiments.structure_discovery.tree import (
     DualContextSplitter,
     MDLStructureTree,
     SplitRecord,
+    delimiter_scoped_structure_from_leaf_ids,
+    load_tree,
+    save_tree,
 )
 from yessir.blocks import TransformerBlock
 from yessir.dataset import IGNORE_INDEX
@@ -200,8 +210,9 @@ def test_stage2_smoke_train_and_rollout_eval_id_and_ood(bridge: BridgeMode) -> N
     # Direct rollout call matches deterministic eval.
     direct = evaluate_stage2_rollout(
         model,
-        alphabet_size=config.alphabet_size,
-        offset=config.offset,
+        alphabet_sizes=config.alphabet_sizes,
+        offsets=config.offsets,
+        include_offset=config.include_offset,
         x_length=8,
         symbol_pool_size=config.symbol_pool_size,
         num_problems=4,
@@ -418,3 +429,160 @@ def test_output_pos_start_coupling_and_cls_head_smoke() -> None:
             verbose=False,
         )
         assert set(evals) == {"id", "ood_len_10"}
+
+
+def test_chunk_position_scope_unifies_split_chunks_and_avoids_type_overflow() -> None:
+    # Uncapped 6-leaf pattern: L4/L1/L3 split the alphabet, L5=[SEP]_1, L2={x, o}, L0=[SEP]_2.
+    # Delimiters = {0, 5}. Under CHUNK scope, alphabet gets continuous 0..4, x gets 0..2, o gets 0..1.
+    leaf_ids = torch.tensor([[4, 4, 1, 1, 3, 5, 2, 2, 2, 0, 2, 2, 0]], dtype=torch.long)
+    lengths = torch.tensor([12], dtype=torch.long)
+    enc = delimiter_scoped_structure_from_leaf_ids(
+        leaf_ids, lengths, delimiter_leaves={0, 5}, num_leaves=6
+    )
+    assert enc.chunk_ids[0, :12].tolist() == [0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2]
+    assert enc.chunk_group_ids[0, :12].tolist() == [1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5]
+    assert enc.within_chunk_positions[0, :12].tolist() == [
+        0,
+        1,
+        2,
+        3,
+        4,
+        0,
+        0,
+        1,
+        2,
+        0,
+        0,
+        1,
+    ]
+    assert enc.chunk_group_ids[0, 12].item() == 0
+    assert enc.within_chunk_positions[0, 12].item() == 0
+    # Contrast: scoped_leaf resets within alphabet across L4, L1, L3.
+    assert enc.within_group_positions[0, :5].tolist() == [0, 1, 0, 1, 0]
+
+    # Verify PositionScope.CHUNK works end-to-end in StructurallyBridgedTransformer + parity check.
+    tree = _make_stub_tree()
+    examples = list(itertools.islice(iter_single_pass_examples(seed=21), 2))
+    mismatches, checked = check_tree_causal_parity(
+        tree, examples, position_scope=PositionScope.CHUNK, device="cpu"
+    )
+    assert checked > 0
+    assert 0 <= mismatches <= checked
+
+
+def test_fluent_baboon_multi_base_include_offset_and_ood_evals() -> None:
+    bos, sep = int(SpecialToken.BOS), int(SpecialToken.SEP)
+    # [BOS] s0 s1 s2 [SEP]_1 s_n [SEP]_2 x0 x1 [SEP]_3 o0 o1
+    seq = [bos, 1, 2, 3, sep, 2, sep, 3, 1, sep, 1, 2]
+    input_ids = torch.tensor([seq], dtype=torch.long)
+    lengths = torch.tensor([len(seq)], dtype=torch.long)
+    sec, pos0 = _oracle_successor_structure(
+        input_ids, lengths, output_pos_start=0, include_offset=True
+    )
+    _, pos1 = _oracle_successor_structure(
+        input_ids, lengths, output_pos_start=1, include_offset=True
+    )
+    assert sec[0].tolist() == [0, 1, 1, 1, 2, 3, 4, 5, 5, 6, 7, 7]
+    assert pos0[0].tolist() == [0, 0, 1, 2, 0, 0, 0, 0, 1, 0, 0, 1]
+    assert pos1[0].tolist() == [0, 0, 1, 2, 0, 0, 0, 0, 1, 0, 1, 2]
+
+    # Prefix-LM mask with prompt_sep_index=3 makes indices 0..9 bidirectional, 10..11 causal.
+    mask = _build_prefix_lm_attention_mask(input_ids, lengths, prompt_sep_index=3)[0, 0]
+    assert mask[:10, :10].all()
+    assert (~mask[:10, 10:]).all()
+    assert mask[10, :11].all() and (~mask[10, 11:]).all()
+
+    # Smoke train + variable-base rollout eval with all 4 splits (ID, OOD len, OOD bases, OOD offsets).
+    cfg = Stage2Config(
+        bridge=BridgeMode.ORACLE_ROPE,
+        rope_layers=RopeLayerSchedule.EVEN,
+        head=HeadMode.CLS,
+        output_pos_start=1,
+        alphabet_sizes=(8, 10, 12),
+        offsets=(0, 1, 2, 4, 5, 7),
+        include_offset=True,
+        symbol_pool_size=14,
+        x_lengths=(4, 6),
+        ood_x_length=8,
+        ood_alphabet_sizes=(9, 11, 14),
+        ood_offsets=(3, 6),
+        n_layers=2,
+        n_heads=4,
+        d_ff=128,
+        batch_size=4,
+        max_steps=2,
+        eval_every=2,
+        log_every=2,
+        num_eval_problems=4,
+        eval_batch_size=4,
+        seed=9,
+    )
+    _, evals = train_stage2(cfg, device="cpu", dtype="float32", verbose=False)
+    assert set(evals) == {"id", "ood_len_8", "ood_bases", "ood_offsets"}
+
+
+def test_ssmax_splitter_save_load_roundtrip_and_prefix_offset_dataset(
+    tmp_path: Path,
+) -> None:
+    torch.manual_seed(0)
+    splitter = DualContextSplitter(
+        num_parent_leaves=1,
+        d_model=32,
+        n_heads=4,
+        n_layers=1,
+        d_ff=64,
+        use_ssmax=True,
+    )
+    tree = MDLStructureTree()
+    tree.root_bits = 3.0
+    tree.final_bits = 2.0
+    tree.leaf_bits = {0: 2.0, 1: 0.01}
+    tree.num_leaves = 2
+    tree.leaf_depths = {0: 1, 1: 1}
+    tree.accepted_splits.append(
+        SplitRecord(
+            parent_leaf=0,
+            left_leaf=0,
+            right_leaf=1,
+            depth=1,
+            parent_bits=3.0,
+            child_bits=2.0,
+            gain_bits=1.0,
+            bic_cost_bits=0.01,
+            net_gain_bits=0.99,
+            z_score=10.0,
+            left_fraction=0.5,
+            right_fraction=0.5,
+            accepted=True,
+            reason="accepted",
+            splitter=splitter,
+        )
+    )
+    ckpt = tmp_path / "ssmax_tree.pt"
+    save_tree(tree, ckpt)
+    loaded = load_tree(ckpt, device="cpu")
+    assert loaded.accepted_splits[0].splitter is not None
+    assert loaded.accepted_splits[0].splitter.use_ssmax is True
+
+    ids = torch.tensor([[1, 2, 3, 4, 5]], dtype=torch.long)
+    lens = torch.tensor([5], dtype=torch.long)
+    with torch.no_grad():
+        assert torch.allclose(
+            tree.assign_leaf_probs(ids, lens, hard=False),
+            loaded.assign_leaf_probs(ids, lens, hard=False),
+            atol=1e-6,
+        )
+
+    # Verify SUCCESSOR_PREFIX_OFFSET dataset + OOD splits construct valid sequences.
+    id_ex = sample_dataset(DatasetName.SUCCESSOR_PREFIX_OFFSET, 4, seed=1)
+    assert len(id_ex) == 4
+    assert id_ex[0].group_names == (
+        "bos",
+        "sep",
+        "alphabet",
+        "offset",
+        "input",
+        "output",
+    )
+    ood = sample_ood_splits(DatasetName.SUCCESSOR_PREFIX_OFFSET, 4, seed=2)
+    assert set(ood) == {"clean-prefix", "OOD-extrap"}
