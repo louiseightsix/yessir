@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import torch
 
-from experiments.structure_discovery.datasets import DatasetName, sample_dataset
+from experiments.structure_discovery.datasets import (
+    DatasetName,
+    iter_dataset,
+    sample_dataset,
+)
 from experiments.structure_discovery.metrics import adjusted_rand_index
 from experiments.structure_discovery.predictor import (
     LeafCrossPredictor,
@@ -143,7 +147,13 @@ def test_grow_mdl_tree_stops_at_root_on_white_noise() -> None:
         min_z_score=3.0,
         seed=0,
     )
-    tree = grow_mdl_tree(train_ex, val_ex, config=config, device="cpu")
+    tree = grow_mdl_tree(
+        train_ex,
+        val_ex,
+        train_stream=iter_dataset(DatasetName.WHITE_NOISE, seed=42),
+        config=config,
+        device="cpu",
+    )
     assert tree.num_leaves == 1
     assert len(tree.accepted_splits) == 0
     assert len(tree.history) == 1
@@ -169,7 +179,13 @@ def test_grow_mdl_tree_discovers_exact_interleaved_alternation() -> None:
         max_leaves=4,
         seed=0,
     )
-    tree = grow_mdl_tree(train_ex, val_ex, config=config, device="cpu")
+    tree = grow_mdl_tree(
+        train_ex,
+        val_ex,
+        train_stream=iter_dataset(DatasetName.INTERLEAVED, seed=52),
+        config=config,
+        device="cpu",
+    )
     assert tree.num_leaves == 2
     assert tree.final_bits < tree.root_bits - 0.4
 

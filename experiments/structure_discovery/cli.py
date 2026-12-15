@@ -12,7 +12,11 @@ from collections.abc import Sequence
 
 import torch
 
-from experiments.structure_discovery.datasets import DatasetName, sample_dataset
+from experiments.structure_discovery.datasets import (
+    DatasetName,
+    iter_dataset,
+    sample_dataset,
+)
 from experiments.structure_discovery.tree import (
     TreeGrowthConfig,
     format_tree_report,
@@ -71,8 +75,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         print(f"\n=== {ds.value} ===")
         train_ex = sample_dataset(ds, args.train_examples, seed=args.seed + 1)
         val_ex = sample_dataset(ds, args.val_examples, seed=args.seed + 2)
+        stream = iter_dataset(ds, seed=args.seed + 10_000)
         tree = grow_mdl_tree(
-            train_ex, val_ex, config=config, device=device, verbose=True
+            train_ex,
+            val_ex,
+            train_stream=stream,
+            config=config,
+            device=device,
+            verbose=True,
         )
         print(format_tree_report(tree, val_ex, device=device))
         print(f"Elapsed: {time.perf_counter() - t0:.2f}s")

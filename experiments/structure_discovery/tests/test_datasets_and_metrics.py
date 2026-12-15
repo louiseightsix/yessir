@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from experiments.addition.reference import reference_add
 from experiments.structure_discovery.datasets import (
     DatasetName,
+    iter_addition_streams,
     iter_interleaved,
     iter_regime_blocks,
     iter_shuffled_bag,
@@ -128,6 +130,32 @@ def test_successor_stream_matches_reference() -> None:
             reference_step(alphabet, x, k, offset=offset)[0] for k in range(len(x))
         )
         assert out == expected_out
+
+
+def test_addition_stream_matches_reference() -> None:
+    stream = iter_addition_streams(seed=17)
+    bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
+    for _ in range(10):
+        ex = next(stream)
+        assert ex.tokens[0] == bos and ex.group_labels[0] == 0
+        assert ex.tokens[-1] == eos and ex.group_labels[-1] == 2
+        sep_positions = [i for i, tok in enumerate(ex.tokens) if tok == sep]
+        assert len(sep_positions) == 3
+        s1, s2, s3 = sep_positions
+        alphabet = ex.tokens[1:s1]
+        a = ex.tokens[s1 + 1 : s2]
+        b = ex.tokens[s2 + 1 : s3]
+        trace = ex.tokens[s3 + 1 : -1]
+        steps = reference_add(alphabet, a, b)
+        expected_trace = tuple(
+            tok for step in steps for tok in (step.sum_digit, step.carry_out)
+        )
+        assert trace == expected_trace
+        # Verify alternating sum_digit (6) / carry (7) labels and binary carry values in {s_0, s_1}.
+        trace_labels = ex.group_labels[s3 + 1 : -1]
+        assert trace_labels == tuple(6 if i % 2 == 0 else 7 for i in range(len(trace)))
+        carries = trace[1::2]
+        assert all(c in alphabet[:2] for c in carries)
 
 
 def test_clustering_metrics_permutation_invariance_and_edge_cases() -> None:

@@ -9,10 +9,12 @@ Each dataset yields `StructureExample(tokens, group_labels, group_names)` where 
 | Dataset (`DatasetName`) | Organising cue | Delimiters | Sequence structure | Ground-truth eval groups |
 | :--- | :--- | :--- | :--- | :--- |
 | `white_noise` | None (negative control) | None | Length `T` (default `16`) i.i.d. uniform draws from `pool_size` bytes (`0..19`) | `noise` (`1` group) |
-| `shuffled_bag` | Unordered co-occurrence / slot competition | None | `num_groups` (default `2`) disjoint byte sets of size `group_vocab_size` (`10`); draw `items_per_group` (`5`) distinct symbols from each and randomly shuffle all items | `group_0`, `group_1`, … |
+| `shuffled_bag` | Unordered co-occurrence / slot competition | None | `2` disjoint byte sets of size `10`; draw `5` distinct symbols from each and randomly shuffle all `10` items | `group_0`, `group_1` |
+| `shuffled_bag_3` | Multi-group unordered co-occurrence | None | `3` disjoint byte sets of size `10` (`0..9`, `10..19`, `20..29`); draw `5` distinct symbols from each and randomly shuffle all `15` items | `group_0`, `group_1`, `group_2` |
 | `interleaved` | Periodic alternation + overlapping distributions | None | `n_pairs` (`8`) alternating pairs `[a_0, b_0, a_1, b_1, …]` where `a_k ~ Uniform(0..9)` and `b_k ~ Uniform(0..1)` (overlapping byte vocabularies, non-contiguous groups) | `stream_a`, `stream_b` |
 | `regime_blocks` | Local in-context distributional coherence | None | `num_groups` (`2`) contiguous blocks of variable lengths (`4..10` each), each drawn from a freshly resampled disjoint `4`-symbol subset of `0..23` per example | `regime_0`, `regime_1`, … |
 | `successor` | Delimiters + resampled alphabet + section transitions | `[BOS]`, `[SEP]`, `[EOS]` | Full `successor` traces `[BOS] s_0..s_{B-1} [SEP] s_n [SEP] x_0..x_{L-1} [SEP] o_0..o_{L-1} [EOS]` with `B in {8, 10, 12}`, `offsets in {0, 1, 2, 4, 5, 7}`, `L = 8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `offset`, `input`, `output` |
+| `addition` | Delimiters + resampled alphabet + interleaved `(sum, carry)` trace | `[BOS]`, `[SEP]`, `[EOS]` | Full `addition` `ar` traces `[BOS] s_0..s_{B-1} [SEP] a [SEP] b [SEP] o_0 c_1 o_1 c_2 … [EOS]` with `B in {4, 6, 8, 10}`, operand lengths `3..8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `operand_a`, `operand_b`, `sum_digit`, `carry` |
 
 ## 2. Linear Per-Leaf Cross-Predictor (`predictor.py`)
 

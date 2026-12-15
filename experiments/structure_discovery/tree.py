@@ -18,10 +18,11 @@ segmentation (no `fwd` vs. `bwd` disagreement).
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 import torch
@@ -396,6 +397,7 @@ def _train_candidate_splitter(
     parent_predictor: LeafCrossPredictor,
     train_examples: Sequence[StructureExample],
     *,
+    train_stream: Iterator[StructureExample] | None = None,
     config: TreeGrowthConfig,
     device: torch.device,
     seed: int,
@@ -436,7 +438,11 @@ def _train_candidate_splitter(
     )
 
     n_train = len(train_examples)
-    batch_size = min(config.batch_size, n_train)
+    batch_size = (
+        config.batch_size
+        if train_stream is not None
+        else min(config.batch_size, n_train)
+    )
 
     splitter.train()
     predictor.train()
@@ -444,9 +450,12 @@ def _train_candidate_splitter(
         frac = step / max(config.split_steps - 1, 1)
         tau = config.tau_start * ((config.tau_end / config.tau_start) ** frac)
 
-        mini_examples = [
-            train_examples[rng.randrange(n_train)] for _ in range(batch_size)
-        ]
+        if train_stream is not None:
+            mini_examples = list(itertools.islice(train_stream, batch_size))
+        else:
+            mini_examples = [
+                train_examples[rng.randrange(n_train)] for _ in range(batch_size)
+            ]
         batch = collate_examples(mini_examples).to(device)
 
         with torch.no_grad():
@@ -507,6 +516,7 @@ def grow_mdl_tree(
     train_examples: Sequence[StructureExample],
     val_examples: Sequence[StructureExample],
     *,
+    train_stream: Iterator[StructureExample] | None = None,
     config: TreeGrowthConfig | None = None,
     device: torch.device | str = "cpu",
     verbose: bool = False,
@@ -568,6 +578,7 @@ def grow_mdl_tree(
             leaf,
             curr_predictor,
             train_examples,
+            train_stream=train_stream,
             config=cfg,
             device=dev,
             seed=split_seed,

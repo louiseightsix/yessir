@@ -13,6 +13,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum, unique
 
+from experiments.addition.inputs import StepOrder as AdditionStepOrder
+from experiments.addition.inputs import iter_problems as iter_addition_problems
+from experiments.addition.reference import _reference_add_trusted
+from experiments.addition.variants.ar.inputs import build_ar_trace_tokens
 from experiments.successor.inputs import iter_problems
 from experiments.successor.reference import reference_step
 from yessir.alphabet import SymbolSet
@@ -25,9 +29,11 @@ class DatasetName(StrEnum):
 
     WHITE_NOISE = "white_noise"
     SHUFFLED_BAG = "shuffled_bag"
+    SHUFFLED_BAG_3 = "shuffled_bag_3"
     INTERLEAVED = "interleaved"
     REGIME_BLOCKS = "regime_blocks"
     SUCCESSOR = "successor"
+    ADDITION = "addition"
 
 
 @dataclass(frozen=True)
@@ -262,6 +268,93 @@ def iter_successor_streams(
         yield StructureExample(tokens=tokens, group_labels=labels, group_names=names)
 
 
+def iter_addition_streams(
+    *,
+    seed: int = 0,
+    bases: Sequence[int] = (4, 6, 8, 10),
+    min_length: int = 3,
+    max_length: int = 8,
+    symbol_pool_size: int = 14,
+) -> Iterator[StructureExample]:
+    """Unlabelled full `addition` `ar` traces `[BOS] alphabet [SEP] a [SEP] b [SEP] o_0 c_1 ... [EOS]`."""
+    symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
+    names = (
+        "bos",
+        "sep",
+        "eos",
+        "alphabet",
+        "operand_a",
+        "operand_b",
+        "sum_digit",
+        "carry",
+    )
+    bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
+
+    for problem in iter_addition_problems(
+        bases=bases,
+        min_length=min_length,
+        max_length=max_length,
+        symbols=symbol_pool,
+        p_prior=0.0,
+        seed=seed,
+    ):
+        steps = _reference_add_trusted(problem.alphabet, problem.a, problem.b)
+        trace = build_ar_trace_tokens(
+            steps, step_order=AdditionStepOrder.SUM_FIRST, use_query_tokens=False
+        )
+        tokens = (
+            (bos,)
+            + problem.alphabet
+            + (sep,)
+            + problem.a
+            + (sep,)
+            + problem.b
+            + (sep,)
+            + trace
+            + (eos,)
+        )
+        # In SUM_FIRST without query tokens, trace alternates (sum_digit, carry) pairs.
+        trace_labels = tuple(6 if i % 2 == 0 else 7 for i in range(len(trace)))
+        labels = (
+            (0,)
+            + (3,) * len(problem.alphabet)
+            + (1,)
+            + (4,) * len(problem.a)
+            + (1,)
+            + (5,) * len(problem.b)
+            + (1,)
+            + trace_labels
+            + (2,)
+        )
+        yield StructureExample(tokens=tokens, group_labels=labels, group_names=names)
+
+
+def iter_dataset(
+    name: DatasetName | str,
+    *,
+    seed: int = 0,
+) -> Iterator[StructureExample]:
+    """Return an infinite deterministic stream for a named dataset."""
+    dataset_name = DatasetName(name)
+    if dataset_name == DatasetName.WHITE_NOISE:
+        return iter_white_noise(seed=seed)
+    if dataset_name == DatasetName.SHUFFLED_BAG:
+        return iter_shuffled_bag(seed=seed)
+    if dataset_name == DatasetName.SHUFFLED_BAG_3:
+        return iter_shuffled_bag(
+            seed=seed, num_groups=3, group_vocab_size=10, items_per_group=5
+        )
+    if dataset_name == DatasetName.INTERLEAVED:
+        return iter_interleaved(seed=seed)
+    if dataset_name == DatasetName.REGIME_BLOCKS:
+        return iter_regime_blocks(seed=seed)
+    if dataset_name == DatasetName.SUCCESSOR:
+        return iter_successor_streams(seed=seed)
+    if dataset_name == DatasetName.ADDITION:
+        return iter_addition_streams(seed=seed)
+    raise ValueError(f"unsupported dataset: {dataset_name}")
+
+
 def sample_dataset(
     name: DatasetName | str,
     num_examples: int,
@@ -271,17 +364,4 @@ def sample_dataset(
     """Sample a deterministic list of `num_examples` examples from a named dataset."""
     if num_examples < 1:
         raise ValueError(f"num_examples must be >= 1, got {num_examples}")
-    dataset_name = DatasetName(name)
-    if dataset_name == DatasetName.WHITE_NOISE:
-        stream = iter_white_noise(seed=seed)
-    elif dataset_name == DatasetName.SHUFFLED_BAG:
-        stream = iter_shuffled_bag(seed=seed)
-    elif dataset_name == DatasetName.INTERLEAVED:
-        stream = iter_interleaved(seed=seed)
-    elif dataset_name == DatasetName.REGIME_BLOCKS:
-        stream = iter_regime_blocks(seed=seed)
-    elif dataset_name == DatasetName.SUCCESSOR:
-        stream = iter_successor_streams(seed=seed)
-    else:
-        raise ValueError(f"unsupported dataset: {dataset_name}")
-    return list(itertools.islice(stream, num_examples))
+    return list(itertools.islice(iter_dataset(name, seed=seed), num_examples))
