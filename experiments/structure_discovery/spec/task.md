@@ -14,7 +14,7 @@ Each dataset yields `StructureExample(tokens, group_labels, group_names)` where 
 | `interleaved` | Periodic alternation + overlapping distributions | None | `n_pairs` (`8`) alternating pairs `[a_0, b_0, a_1, b_1, …]` where `a_k ~ Uniform(0..9)` and `b_k ~ Uniform(0..1)` (overlapping byte vocabularies, non-contiguous groups) | `stream_a`, `stream_b` |
 | `regime_blocks` | Local in-context distributional coherence | None | `num_groups` (`2`) contiguous blocks of variable lengths (`4..10` each), each drawn from a freshly resampled disjoint `4`-symbol subset of `0..23` per example | `regime_0`, `regime_1`, … |
 | `successor` | Delimiters + resampled alphabet + section transitions | `[BOS]`, `[SEP]`, `[EOS]` | Full `successor` traces `[BOS] s_0..s_{B-1} [SEP] s_n [SEP] x_0..x_{L-1} [SEP] o_0..o_{L-1} [EOS]` with `B in {8, 10, 12}`, `offsets in {0, 1, 2, 4, 5, 7}`, `L = 8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `offset`, `input`, `output` |
-| `successor_prefix` | Autoregressive prefix stream (`equipped-crawdad` config) | `[BOS]`, `[SEP]` | Random generation prefixes `[BOS] s_0..s_9 [SEP] x_0..x_7 [SEP] o_0..o_{k-1}` (`k ~ Uniform(0..8)`, `B = 10`, `offset = 2`, `pool = 10`, `corrupt = 0.9`, no `[EOS]`) matching every step of `ar` rollout | `bos`, `sep`, `alphabet`, `input`, `output` |
+| `successor_prefix` | Autoregressive prefix stream (`equipped-crawdad` layout) | `[BOS]`, `[SEP]` | Random generation prefixes `[BOS] s_0..s_9 [SEP] x_0..x_7 [SEP] o_0..o_{k-1}` (`k ~ Uniform(0..8)`, `B = 10`, `offset = 2`, `pool = 20` so `pool > B`, `corrupt = 0.9`, no `[EOS]`), evaluated zero-shot on clean `pool = 10` prefixes (`L = 8` and `OOD-extrap L = 12`) | `bos`, `sep`, `alphabet`, `input`, `output` |
 | `addition` | Delimiters + resampled alphabet + interleaved `(sum, carry)` trace | `[BOS]`, `[SEP]`, `[EOS]` | Full `addition` `ar` traces `[BOS] s_0..s_{B-1} [SEP] a [SEP] b [SEP] o_0 c_1 o_1 c_2 … [EOS]` with `B in {4, 6, 8, 10}`, operand lengths `3..8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `operand_a`, `operand_b`, `sum_digit`, `carry` |
 
 ## 2. Linear Per-Leaf Cross-Predictor (`predictor.py`)
@@ -51,3 +51,14 @@ For fixed `q_t`, the predictor has only `260 * M` parameters and is convex. Held
 - **`contiguous_run_ids_and_ranks` / `contiguous_runs_from_leaf_ids`**: segments any leaf sequence into contiguous runs (incrementing `run_id` and resetting `run_rank = 0` whenever consecutive tokens change leaf).
 - **`save_tree` / `load_tree`**: persists and reloads frozen `MDLStructureTree` checkpoints (including `leaf_bits`) for downstream Stage 2 use.
 - **`format_cluster_table`**: human-readable breakdown of every discovered cluster showing size, purity, and ground-truth group composition.
+
+## 5. Stage 2 Bridge Into `successor` (`stage2_successor.py`)
+
+`stage2_successor.py` runs a controlled A/B on the exact `equipped-crawdad` task (`B = 10`, `offset = 2`, `x_length = 8`, `pool = 10`, `corrupt = 0.9`, 6-layer `d_model = 512` `SubspaceLMHead` causal `Transformer`, `18,978,816` backbone parameters) comparing four `--bridge` modes:
+
+- **`scoped_rope`**: frozen structural encoder's `scoped_group_ids` in `SubspaceEmbedding` (`token_type_ids`) + `within_group_positions` passed directly into per-layer RoPE (`apply_rope`), making `o_{k-1} -> x_k` a constant `-1` relative rotation at every sequence length.
+- **`scoped_pe`**: frozen structural encoder's `(scoped_group_ids, within_group_positions)` passed directly into `SubspaceEmbedding` (unsupervised drop-in for `token_type_pe`).
+- **`tree_residual`**: frozen tree's raw concatenated penultimate hidden states (`MDLStructureTree.encode_tree_residual`, unit-normalised) packed directly alongside `0..255` one-hot bytes with zero adapter and no explicit counting/position encoding.
+- **`none`**: plain `ar NoPE` baseline.
+
+Training samples random prefixes (`k ~ Uniform(0..L)`) and takes next-token cross-entropy strictly at the final prefix token `lengths[b] - 1` (zero future-token leakage through `bwd_enc`, 100% train/rollout parity), evaluating free-running greedy rollouts on both ID (`L = 8`) and OOD length (`L = 12`) via `experiments.successor.evaluation.MetricAccumulator`.

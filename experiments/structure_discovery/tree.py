@@ -227,13 +227,17 @@ class DualContextSplitter(nn.Module):
         self.seg_fc2 = nn.Linear(d_model, 1)
         nn.init.zeros_(self.seg_fc2.bias)
 
-    def forward(
+    def forward_with_hidden(
         self,
         input_ids: torch.Tensor,
         parent_leaf_probs: torch.Tensor,
         lengths: torch.Tensor,
-    ) -> torch.Tensor:
-        """Return `(B, T)` unified split logits strictly blind to `input_ids[b, t]`."""
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return `(logits, seg_hidden)` strictly blind to `input_ids[b, t]`.
+
+        `logits` has shape `(B, T)` and `seg_hidden = silu(seg_fc1([h_left, h_right, parent_q]))`
+        has shape `(B, T, d_model)`.
+        """
         batch_size, max_len = input_ids.shape
         device = input_ids.device
 
@@ -256,7 +260,19 @@ class DualContextSplitter(nn.Module):
             h_right = torch.where(has_right.unsqueeze(-1), shifted_bwd, h_right)
 
         fused = torch.cat((h_left, h_right, parent_leaf_probs), dim=-1)
-        return self.seg_fc2(F.silu(self.seg_fc1(fused))).squeeze(-1)
+        hidden = F.silu(self.seg_fc1(fused))
+        logits = self.seg_fc2(hidden).squeeze(-1)
+        return logits, hidden
+
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        parent_leaf_probs: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """Return `(B, T)` unified split logits strictly blind to `input_ids[b, t]`."""
+        logits, _ = self.forward_with_hidden(input_ids, parent_leaf_probs, lengths)
+        return logits
 
 
 def apply_binary_split(
@@ -428,6 +444,57 @@ class MDLStructureTree:
                 hard=hard,
             )
         return probs
+
+    @property
+    def residual_dim(self) -> int:
+        """Total channel dimension returned by `encode_tree_residual` across all accepted splits."""
+        total = 0
+        for record in self.accepted_splits:
+            assert record.splitter is not None
+            total += record.splitter.d_model
+        return total
+
+    @torch.no_grad()
+    def encode_tree_residual(
+        self,
+        input_ids: torch.Tensor,
+        lengths: torch.Tensor,
+        *,
+        hard: bool = True,
+    ) -> torch.Tensor:
+        """Return concatenated penultimate segmentation hidden states `(B, T, residual_dim)`.
+
+        Padded positions (`j >= lengths[b]`) are zeroed. Returns shape `(B, T, 0)` when
+        the tree has no accepted splits.
+        """
+        batch_size, max_len = input_ids.shape
+        device = input_ids.device
+        valid = (
+            torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
+        ).to(dtype=torch.float32)
+        probs = valid.unsqueeze(-1)
+
+        if not self.accepted_splits:
+            return torch.zeros(
+                (batch_size, max_len, 0), device=device, dtype=torch.float32
+            )
+
+        hiddens: list[torch.Tensor] = []
+        for record in self.accepted_splits:
+            assert record.splitter is not None
+            record.splitter.eval()
+            logits, hidden = record.splitter.forward_with_hidden(
+                input_ids, probs, lengths
+            )
+            hiddens.append(hidden * valid.unsqueeze(-1))
+            probs = apply_binary_split(
+                probs,
+                logits,
+                split_leaf=record.parent_leaf,
+                lengths=lengths,
+                hard=hard,
+            )
+        return torch.cat(hiddens, dim=-1)
 
     @torch.no_grad()
     def encode_structure(

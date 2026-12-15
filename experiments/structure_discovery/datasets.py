@@ -315,17 +315,19 @@ def iter_successor_prefix_streams(
     offsets: Sequence[int] = (2,),
     include_offset: bool = False,
     x_length: int | Sequence[int] = 8,
-    symbol_pool_size: int = 10,
+    symbol_pool_size: int = 20,
     resample_alphabet: bool = True,
     output_corruption_rate: float = 0.9,
     output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
 ) -> Iterator[StructureExample]:
     """Unlabelled `successor` generation prefixes `[BOS] alphabet [SEP] [s_n [SEP]] x [SEP] o_0..o_{k-1}`.
 
-    Defaults match the `equipped-crawdad` pure `+2` setting (`B = 10`, `offset = 2`,
-    `pool = 10`, `x_length = 8`, `corrupt = 0.9`), sampling a uniform random rollout
-    step `k in 0..L` per example with no `[EOS]` token so a tree grown on this stream
-    matches every step of autoregressive generation identically.
+    Matches the `equipped-crawdad` pure `+2` layout (`B = 10`, `offset = 2`,
+    `x_length = 8`, `corrupt = 0.9`), sampling a uniform random rollout step
+    `k in 0..L` per example with no `[EOS]` token so a tree grown on this stream
+    matches every step of autoregressive generation identically. Uses `pool = 20`
+    (`pool > B`) by default so the resampled alphabet is not a deterministic full
+    permutation of `0..B-1` (which would otherwise let MDL invert the missing byte).
     """
     symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
     x_lengths = _normalize_int_choices(
@@ -626,12 +628,25 @@ def sample_ood_splits(
             )
         )
     elif dataset_name == DatasetName.SUCCESSOR_PREFIX:
-        # Clean (uncorrupted) free-running prefix distribution at the same ID config.
+        # Zero-shot transfer to clean (uncorrupted) free-running `equipped-crawdad`
+        # prefixes (`pool = 10`) at ID length and extrapolated OOD length `12`.
         splits["clean-prefix"] = list(
             itertools.islice(
                 iter_successor_prefix_streams(
                     seed=seed,
                     x_length=(5, 7, 9) if variable_lengths else 8,
+                    symbol_pool_size=10,
+                    output_corruption_rate=0.0,
+                ),
+                num_examples,
+            )
+        )
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_successor_prefix_streams(
+                    seed=seed + 100,
+                    x_length=12,
+                    symbol_pool_size=10,
                     output_corruption_rate=0.0,
                 ),
                 num_examples,
