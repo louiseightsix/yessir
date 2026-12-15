@@ -14,6 +14,7 @@ Each dataset yields `StructureExample(tokens, group_labels, group_names)` where 
 | `interleaved` | Periodic alternation + overlapping distributions | None | `n_pairs` (`8`) alternating pairs `[a_0, b_0, a_1, b_1, …]` where `a_k ~ Uniform(0..9)` and `b_k ~ Uniform(0..1)` (overlapping byte vocabularies, non-contiguous groups) | `stream_a`, `stream_b` |
 | `regime_blocks` | Local in-context distributional coherence | None | `num_groups` (`2`) contiguous blocks of variable lengths (`4..10` each), each drawn from a freshly resampled disjoint `4`-symbol subset of `0..23` per example | `regime_0`, `regime_1`, … |
 | `successor` | Delimiters + resampled alphabet + section transitions | `[BOS]`, `[SEP]`, `[EOS]` | Full `successor` traces `[BOS] s_0..s_{B-1} [SEP] s_n [SEP] x_0..x_{L-1} [SEP] o_0..o_{L-1} [EOS]` with `B in {8, 10, 12}`, `offsets in {0, 1, 2, 4, 5, 7}`, `L = 8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `offset`, `input`, `output` |
+| `successor_prefix` | Autoregressive prefix stream (`equipped-crawdad` config) | `[BOS]`, `[SEP]` | Random generation prefixes `[BOS] s_0..s_9 [SEP] x_0..x_7 [SEP] o_0..o_{k-1}` (`k ~ Uniform(0..8)`, `B = 10`, `offset = 2`, `pool = 10`, `corrupt = 0.9`, no `[EOS]`) matching every step of `ar` rollout | `bos`, `sep`, `alphabet`, `input`, `output` |
 | `addition` | Delimiters + resampled alphabet + interleaved `(sum, carry)` trace | `[BOS]`, `[SEP]`, `[EOS]` | Full `addition` `ar` traces `[BOS] s_0..s_{B-1} [SEP] a [SEP] b [SEP] o_0 c_1 o_1 c_2 … [EOS]` with `B in {4, 6, 8, 10}`, operand lengths `3..8`, `pool = 14`, resampled alphabets | `bos`, `sep`, `eos`, `alphabet`, `operand_a`, `operand_b`, `sum_digit`, `carry` |
 
 ## 2. Linear Per-Leaf Cross-Predictor (`predictor.py`)
@@ -46,4 +47,6 @@ For fixed `q_t`, the predictor has only `260 * M` parameters and is convex. Held
 - **`v_measure`**: returns `(homogeneity, completeness, v_measure)` (Rosenberg & Hirschberg, 2007).
 - **`leaf_purity`**: token-weighted majority-class fraction across discovered clusters.
 - **`within_group_ranks`**: cumulative count `rank(t) = count_{j < t}(label[j] == label[t])` within each discovered group.
+- **`contiguous_run_ids_and_ranks` / `contiguous_runs_from_leaf_ids`**: segments any leaf sequence into contiguous runs (incrementing `run_id` and resetting `run_rank = 0` whenever consecutive tokens change leaf).
+- **`save_tree` / `load_tree`**: persists and reloads frozen `MDLStructureTree` checkpoints for downstream Stage 2 use.
 - **`format_cluster_table`**: human-readable breakdown of every discovered cluster showing size, purity, and ground-truth group composition.

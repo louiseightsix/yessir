@@ -11,6 +11,7 @@ from experiments.structure_discovery.datasets import (
     iter_interleaved,
     iter_regime_blocks,
     iter_shuffled_bag,
+    iter_successor_prefix_streams,
     iter_successor_streams,
     iter_white_noise,
     sample_dataset,
@@ -19,6 +20,7 @@ from experiments.structure_discovery.datasets import (
 )
 from experiments.structure_discovery.metrics import (
     adjusted_rand_index,
+    contiguous_run_ids_and_ranks,
     format_cluster_table,
     leaf_purity,
     v_measure,
@@ -236,6 +238,36 @@ def test_clustering_metrics_permutation_invariance_and_edge_cases() -> None:
     assert v_measure(noise_true, [0] * 5 + [1] * 5) == (1.0, 0.0, 0.0)
 
 
+def test_successor_prefix_stream_invariants() -> None:
+    stream = iter_successor_prefix_streams(seed=23)
+    bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
+    k_values: set[int] = set()
+    corrupted_count = 0
+    total_out_tokens = 0
+    for _ in range(60):
+        ex = next(stream)
+        assert ex.tokens[0] == bos and ex.group_labels[0] == 0
+        assert eos not in ex.tokens
+        sep_pos = [i for i, tok in enumerate(ex.tokens) if tok == sep]
+        assert len(sep_pos) == 2
+        s1, s2 = sep_pos
+        alphabet = ex.tokens[1:s1]
+        x = ex.tokens[s1 + 1 : s2]
+        out_prefix = ex.tokens[s2 + 1 :]
+        assert len(alphabet) == 10 and len(set(alphabet)) == 10
+        assert len(x) == 8
+        assert 0 <= len(out_prefix) <= 8
+        k_values.add(len(out_prefix))
+        for j, tok in enumerate(out_prefix):
+            clean = reference_step(alphabet, x, j, offset=2)[0]
+            assert tok in alphabet
+            total_out_tokens += 1
+            if tok != clean:
+                corrupted_count += 1
+    assert k_values == set(range(9))
+    assert 0.75 < (corrupted_count / total_out_tokens) < 0.98
+
+
 def test_within_group_ranks_and_cluster_table() -> None:
     # Contiguous sections
     assert within_group_ranks([0, 0, 0, 1, 1]) == (0, 1, 2, 0, 1)
@@ -243,6 +275,11 @@ def test_within_group_ranks_and_cluster_table() -> None:
     assert within_group_ranks([0, 1, 0, 1, 0, 1]) == (0, 0, 1, 1, 2, 2)
     # Mixed-up bag
     assert within_group_ranks([2, 0, 2, 1, 0, 2]) == (0, 0, 1, 0, 1, 2)
+
+    runs, run_ranks = contiguous_run_ids_and_ranks([0, 1, 1, 1, 2, 3, 3, 2, 3, 3])
+    assert runs == (0, 1, 1, 1, 2, 3, 3, 4, 5, 5)
+    assert run_ranks == (0, 0, 1, 2, 0, 0, 1, 0, 0, 1)
+    assert contiguous_run_ids_and_ranks([]) == ((), ())
 
     table = format_cluster_table([0, 0, 1, 1], [10, 10, 20, 10], ("alpha", "beta"))
     assert "cluster 10 (n=3, purity=66.7%): alpha=2, beta=1" in table

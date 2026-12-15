@@ -24,6 +24,8 @@ import random
 from collections import deque
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import torch
 import torch.nn.functional as F
@@ -32,6 +34,7 @@ from torch import nn
 from experiments.structure_discovery.datasets import StructureExample
 from experiments.structure_discovery.metrics import (
     adjusted_rand_index,
+    contiguous_run_ids_and_ranks,
     format_cluster_table,
     leaf_purity,
     v_measure,
@@ -197,6 +200,9 @@ class DualContextSplitter(nn.Module):
             raise ValueError(f"num_parent_leaves must be >= 1, got {num_parent_leaves}")
         self.num_parent_leaves = num_parent_leaves
         self.d_model = d_model
+        self.n_heads = n_heads
+        self.n_layers = n_layers
+        self.d_ff = d_ff
 
         self.fwd_enc = _CausalContextEncoder(
             reverse=False,
@@ -788,4 +794,147 @@ def format_tree_report(
     if len(sample_ex.tokens) > 24:
         preview += " ..."
     lines.append(f"Sample ({split_label}, hex:Leaf#rank): {preview}")
+
+    sample_runs, sample_run_ranks = contiguous_run_ids_and_ranks(sample_pred)
+    run_preview = " ".join(
+        f"{tok:02x}:R{run}#{rank}"
+        for tok, run, rank in zip(
+            sample_ex.tokens[:24],
+            sample_runs[:24],
+            sample_run_ranks[:24],
+            strict=True,
+        )
+    )
+    if len(sample_ex.tokens) > 24:
+        run_preview += " ..."
+    max_runs = max(
+        (contiguous_run_ids_and_ranks(seq)[0][-1] + 1 for seq in pred_seqs if seq),
+        default=0,
+    )
+    lines.append(
+        f"Sample ({split_label}, hex:Run#rank, max_runs={max_runs}): {run_preview}"
+    )
     return "\n".join(lines)
+
+
+def contiguous_runs_from_leaf_ids(
+    leaf_ids: torch.Tensor,
+    lengths: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute batched `(run_ids, run_ranks)` tensors of shape `(B, T)` from hard `leaf_ids`.
+
+    Padded positions (`j >= lengths[b]`) are set to `0`.
+    """
+    batch_size, max_len = leaf_ids.shape
+    device = leaf_ids.device
+    run_ids = torch.zeros((batch_size, max_len), dtype=torch.long, device=device)
+    run_ranks = torch.zeros((batch_size, max_len), dtype=torch.long, device=device)
+    if max_len == 0:
+        return run_ids, run_ranks
+
+    valid = torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
+    # A new run starts wherever valid position j > 0 changes leaf id from j - 1.
+    changes = torch.zeros((batch_size, max_len), dtype=torch.long, device=device)
+    if max_len > 1:
+        changes[:, 1:] = (leaf_ids[:, 1:] != leaf_ids[:, :-1]).long()
+    run_ids = torch.cumsum(changes, dim=1) * valid.long()
+
+    # Within-run rank = position j minus the start index of j's current run.
+    positions = torch.arange(max_len, device=device).unsqueeze(0).expand(batch_size, -1)
+    is_run_start = torch.ones((batch_size, max_len), dtype=torch.bool, device=device)
+    if max_len > 1:
+        is_run_start[:, 1:] = leaf_ids[:, 1:] != leaf_ids[:, :-1]
+    start_markers = torch.where(is_run_start, positions, torch.zeros_like(positions))
+    run_starts = torch.cummax(start_markers, dim=1).values
+    run_ranks = (positions - run_starts) * valid.long()
+    return run_ids, run_ranks
+
+
+def save_tree(tree: MDLStructureTree, path: Path | str) -> Path:
+    """Persist a frozen `MDLStructureTree` (metadata and all accepted splitter weights) to `path`."""
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    splits_payload: list[dict[str, Any]] = []
+    for rec in tree.accepted_splits:
+        assert rec.splitter is not None
+        splits_payload.append(
+            {
+                "parent_leaf": rec.parent_leaf,
+                "left_leaf": rec.left_leaf,
+                "right_leaf": rec.right_leaf,
+                "depth": rec.depth,
+                "parent_bits": rec.parent_bits,
+                "child_bits": rec.child_bits,
+                "gain_bits": rec.gain_bits,
+                "bic_cost_bits": rec.bic_cost_bits,
+                "net_gain_bits": rec.net_gain_bits,
+                "z_score": rec.z_score,
+                "left_fraction": rec.left_fraction,
+                "right_fraction": rec.right_fraction,
+                "reason": rec.reason,
+                "splitter_cfg": {
+                    "num_parent_leaves": rec.splitter.num_parent_leaves,
+                    "d_model": rec.splitter.d_model,
+                    "n_heads": rec.splitter.n_heads,
+                    "n_layers": rec.splitter.n_layers,
+                    "d_ff": rec.splitter.d_ff,
+                },
+                "splitter_state": {
+                    k: v.detach().cpu() for k, v in rec.splitter.state_dict().items()
+                },
+            }
+        )
+    payload = {
+        "num_leaves": tree.num_leaves,
+        "leaf_depths": dict(tree.leaf_depths),
+        "root_bits": tree.root_bits,
+        "final_bits": tree.final_bits,
+        "accepted_splits": splits_payload,
+    }
+    torch.save(payload, out_path)
+    return out_path
+
+
+def load_tree(
+    path: Path | str,
+    *,
+    device: torch.device | str = "cpu",
+) -> MDLStructureTree:
+    """Load a persisted `MDLStructureTree` from `path` onto `device` in eval mode."""
+    payload = torch.load(Path(path), map_location=device, weights_only=True)
+    tree = MDLStructureTree()
+    tree.num_leaves = int(payload["num_leaves"])
+    tree.leaf_depths = {int(k): int(v) for k, v in payload["leaf_depths"].items()}
+    tree.root_bits = float(payload["root_bits"])
+    tree.final_bits = float(payload["final_bits"])
+    for item in payload["accepted_splits"]:
+        scfg = item["splitter_cfg"]
+        splitter = DualContextSplitter(
+            num_parent_leaves=int(scfg["num_parent_leaves"]),
+            d_model=int(scfg["d_model"]),
+            n_heads=int(scfg["n_heads"]),
+            n_layers=int(scfg["n_layers"]),
+            d_ff=int(scfg["d_ff"]),
+        ).to(device)
+        splitter.load_state_dict(item["splitter_state"])
+        splitter.eval()
+        rec = SplitRecord(
+            parent_leaf=int(item["parent_leaf"]),
+            left_leaf=int(item["left_leaf"]),
+            right_leaf=int(item["right_leaf"]),
+            depth=int(item["depth"]),
+            parent_bits=float(item["parent_bits"]),
+            child_bits=float(item["child_bits"]),
+            gain_bits=float(item["gain_bits"]),
+            bic_cost_bits=float(item["bic_cost_bits"]),
+            net_gain_bits=float(item["net_gain_bits"]),
+            z_score=float(item["z_score"]),
+            left_fraction=float(item["left_fraction"]),
+            right_fraction=float(item["right_fraction"]),
+            accepted=True,
+            reason=str(item["reason"]),
+            splitter=splitter,
+        )
+        tree.accepted_splits.append(rec)
+        tree.history.append(rec)
+    return tree

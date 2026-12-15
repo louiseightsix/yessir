@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import torch
 
 from experiments.structure_discovery.datasets import (
@@ -9,7 +11,10 @@ from experiments.structure_discovery.datasets import (
     iter_dataset,
     sample_dataset,
 )
-from experiments.structure_discovery.metrics import adjusted_rand_index
+from experiments.structure_discovery.metrics import (
+    adjusted_rand_index,
+    contiguous_run_ids_and_ranks,
+)
 from experiments.structure_discovery.predictor import (
     LeafCrossPredictor,
     collate_examples,
@@ -21,9 +26,12 @@ from experiments.structure_discovery.tree import (
     SplitRecord,
     TreeGrowthConfig,
     apply_binary_split,
+    contiguous_runs_from_leaf_ids,
     format_tree_report,
     grow_mdl_tree,
     leaf_bic_cost_bits,
+    load_tree,
+    save_tree,
 )
 
 
@@ -204,3 +212,77 @@ def test_leaf_bic_cost_bits_scales_as_expected() -> None:
     c_large_vocab = leaf_bic_cost_bits(active_vocab_size=30, num_eval_tokens=10_000)
     c_more_tokens = leaf_bic_cost_bits(active_vocab_size=10, num_eval_tokens=40_000)
     assert 0.0 < c_more_tokens < c_small < c_large_vocab
+
+
+def test_contiguous_runs_from_leaf_ids_matches_scalar_helper() -> None:
+    seqs = [
+        [0, 1, 1, 1, 2, 3, 3, 2, 3, 3],
+        [4, 4, 0, 0, 0],
+    ]
+    lengths = torch.tensor([len(s) for s in seqs])
+    leaf_ids = torch.zeros((2, 10), dtype=torch.long)
+    for b, seq in enumerate(seqs):
+        leaf_ids[b, : len(seq)] = torch.tensor(seq, dtype=torch.long)
+
+    run_ids, run_ranks = contiguous_runs_from_leaf_ids(leaf_ids, lengths)
+    for b, seq in enumerate(seqs):
+        exp_runs, exp_ranks = contiguous_run_ids_and_ranks(seq)
+        assert tuple(run_ids[b, : len(seq)].tolist()) == exp_runs
+        assert tuple(run_ranks[b, : len(seq)].tolist()) == exp_ranks
+    # Padded positions must be zeroed.
+    assert (run_ids[1, 5:] == 0).all()
+    assert (run_ranks[1, 5:] == 0).all()
+
+
+def test_save_and_load_tree_roundtrip(tmp_path: Path) -> None:
+    examples = sample_dataset(DatasetName.SUCCESSOR_PREFIX, 6, seed=9)
+    batch = collate_examples(examples)
+    torch.manual_seed(123)
+
+    tree = MDLStructureTree()
+    tree.root_bits = 3.5
+    tree.final_bits = 2.1
+    for depth, (num_parent, split_leaf) in enumerate([(1, 0), (2, 1)], start=1):
+        sp = DualContextSplitter(
+            num_parent_leaves=num_parent, d_model=32, n_heads=4, n_layers=2, d_ff=64
+        )
+        sp.eval()
+        tree.accepted_splits.append(
+            SplitRecord(
+                parent_leaf=split_leaf,
+                left_leaf=split_leaf,
+                right_leaf=num_parent,
+                depth=depth,
+                parent_bits=3.5 - 0.5 * (depth - 1),
+                child_bits=3.5 - 0.5 * depth,
+                gain_bits=0.5,
+                bic_cost_bits=0.01,
+                net_gain_bits=0.49,
+                z_score=15.0,
+                left_fraction=0.5,
+                right_fraction=0.5,
+                accepted=True,
+                reason="accepted",
+                splitter=sp,
+            )
+        )
+        tree.num_leaves += 1
+        tree.leaf_depths[split_leaf] = depth
+        tree.leaf_depths[num_parent] = depth
+
+    ckpt_path = save_tree(tree, tmp_path / "tree.pt")
+    loaded = load_tree(ckpt_path, device="cpu")
+
+    assert loaded.num_leaves == tree.num_leaves
+    assert loaded.leaf_depths == tree.leaf_depths
+    assert loaded.root_bits == tree.root_bits
+    assert loaded.final_bits == tree.final_bits
+    assert len(loaded.accepted_splits) == len(tree.accepted_splits)
+
+    with torch.no_grad():
+        probs_orig = tree.assign_leaf_probs(batch.input_ids, batch.lengths, hard=False)
+        probs_loaded = loaded.assign_leaf_probs(
+            batch.input_ids, batch.lengths, hard=False
+        )
+    assert torch.equal(probs_orig, probs_loaded)
+    assert loaded.predict_leaf_ids(examples) == tree.predict_leaf_ids(examples)

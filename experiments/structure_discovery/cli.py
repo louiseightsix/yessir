@@ -22,6 +22,7 @@ from experiments.structure_discovery.tree import (
     TreeGrowthConfig,
     format_tree_report,
     grow_mdl_tree,
+    save_tree,
 )
 
 
@@ -57,9 +58,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Vary bag sizes (`3,4,6`) and successor `x_length` (`4,6,8,10`) during training to separate fixed-length memorisation from extrapolation.",
     )
+    parser.add_argument(
+        "--save-tree",
+        default=None,
+        help="Optional path to save the grown MDLStructureTree checkpoint (requires a single --dataset).",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args(argv)
+
+    if args.save_tree is not None and args.dataset == "all":
+        parser.error("--save-tree requires a single --dataset (not 'all')")
 
     device = _select_device(args.device)
     mode_tag = "variable-lengths" if args.variable_lengths else "default"
@@ -116,6 +125,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             print(
                 format_tree_report(tree, ood_ex, device=device, split_label=split_label)
             )
+        if args.save_tree is not None:
+            saved_path = save_tree(tree, args.save_tree)
+            print(f"Saved tree checkpoint to {saved_path}")
         print(f"Elapsed: {time.perf_counter() - t0:.2f}s")
 
 

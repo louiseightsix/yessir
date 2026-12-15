@@ -120,6 +120,31 @@ def within_group_ranks(labels: Sequence[int]) -> tuple[int, ...]:
     return tuple(ranks)
 
 
+def contiguous_run_ids_and_ranks(
+    labels: Sequence[int],
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Segment `labels` into contiguous runs, returning `(run_ids, run_ranks)`.
+
+    Starts at `run_id = 0, rank = 0` for position `0`; whenever `labels[t] != labels[t - 1]`,
+    increments `run_id` and resets `rank = 0`, otherwise keeps `run_id` and increments `rank`.
+    """
+    if not labels:
+        return (), ()
+    run_ids: list[int] = [0]
+    run_ranks: list[int] = [0]
+    curr_run = 0
+    curr_rank = 0
+    for idx in range(1, len(labels)):
+        if labels[idx] == labels[idx - 1]:
+            curr_rank += 1
+        else:
+            curr_run += 1
+            curr_rank = 0
+        run_ids.append(curr_run)
+        run_ranks.append(curr_rank)
+    return tuple(run_ids), tuple(run_ranks)
+
+
 def format_cluster_table(
     true_labels: Sequence[int],
     pred_labels: Sequence[int],

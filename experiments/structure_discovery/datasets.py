@@ -17,7 +17,11 @@ from experiments.addition.inputs import StepOrder as AdditionStepOrder
 from experiments.addition.inputs import iter_problems as iter_addition_problems
 from experiments.addition.reference import _reference_add_trusted
 from experiments.addition.variants.ar.inputs import build_ar_trace_tokens
-from experiments.successor.inputs import iter_problems
+from experiments.successor.inputs import (
+    OutputCorruptionType,
+    corrupt_output_tokens,
+    iter_problems,
+)
 from experiments.successor.reference import reference_step
 from yessir.alphabet import SymbolSet
 from yessir.special_tokens import SpecialToken
@@ -33,6 +37,7 @@ class DatasetName(StrEnum):
     INTERLEAVED = "interleaved"
     REGIME_BLOCKS = "regime_blocks"
     SUCCESSOR = "successor"
+    SUCCESSOR_PREFIX = "successor_prefix"
     ADDITION = "addition"
 
 
@@ -303,6 +308,99 @@ def iter_successor_streams(
         yield StructureExample(tokens=tokens, group_labels=labels, group_names=names)
 
 
+def iter_successor_prefix_streams(
+    *,
+    seed: int = 0,
+    alphabet_sizes: Sequence[int] = (10,),
+    offsets: Sequence[int] = (2,),
+    include_offset: bool = False,
+    x_length: int | Sequence[int] = 8,
+    symbol_pool_size: int = 10,
+    resample_alphabet: bool = True,
+    output_corruption_rate: float = 0.9,
+    output_corruption_type: OutputCorruptionType = OutputCorruptionType.WRONG_IN_ALPHABET,
+) -> Iterator[StructureExample]:
+    """Unlabelled `successor` generation prefixes `[BOS] alphabet [SEP] [s_n [SEP]] x [SEP] o_0..o_{k-1}`.
+
+    Defaults match the `equipped-crawdad` pure `+2` setting (`B = 10`, `offset = 2`,
+    `pool = 10`, `x_length = 8`, `corrupt = 0.9`), sampling a uniform random rollout
+    step `k in 0..L` per example with no `[EOS]` token so a tree grown on this stream
+    matches every step of autoregressive generation identically.
+    """
+    symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
+    x_lengths = _normalize_int_choices(
+        x_length, field_name="x_length", min_value=1, max_value=128
+    )
+    max_x_len = max(x_lengths)
+    names = (
+        ("bos", "sep", "alphabet", "offset", "input", "output")
+        if include_offset
+        else ("bos", "sep", "alphabet", "input", "output")
+    )
+    bos, sep = int(SpecialToken.BOS), int(SpecialToken.SEP)
+    step_rng = random.Random(f"{seed}:prefix_step")
+    corrupt_rng = random.Random(f"{seed}:corrupt")
+
+    for problem in iter_problems(
+        alphabet_sizes=alphabet_sizes,
+        offsets=offsets,
+        x_length=max_x_len,
+        symbol_pool=symbol_pool,
+        seed=seed,
+        resample_alphabet=resample_alphabet,
+    ):
+        chosen_len = x_lengths[0] if len(x_lengths) == 1 else step_rng.choice(x_lengths)
+        x = problem.x[:chosen_len]
+        clean_out = tuple(
+            reference_step(problem.alphabet, x, j, offset=problem.offset)[0]
+            for j in range(chosen_len)
+        )
+        if output_corruption_rate > 0.0 and chosen_len >= 2:
+            out_tokens = corrupt_output_tokens(
+                clean_out,
+                problem.alphabet,
+                corruption_type=output_corruption_type,
+                symbol_pool=symbol_pool,
+                rate=output_corruption_rate,
+                rng=corrupt_rng,
+            )
+        else:
+            out_tokens = clean_out
+
+        k = step_rng.randint(0, chosen_len)
+        out_prefix = out_tokens[:k]
+
+        if include_offset:
+            offset_sym = problem.alphabet[problem.offset]
+            tokens = (
+                (bos,)
+                + problem.alphabet
+                + (sep, offset_sym, sep)
+                + x
+                + (sep,)
+                + out_prefix
+            )
+            labels = (
+                (0,)
+                + (2,) * len(problem.alphabet)
+                + (1, 3, 1)
+                + (4,) * chosen_len
+                + (1,)
+                + (5,) * k
+            )
+        else:
+            tokens = (bos,) + problem.alphabet + (sep,) + x + (sep,) + out_prefix
+            labels = (
+                (0,)
+                + (2,) * len(problem.alphabet)
+                + (1,)
+                + (3,) * chosen_len
+                + (1,)
+                + (4,) * k
+            )
+        yield StructureExample(tokens=tokens, group_labels=labels, group_names=names)
+
+
 def iter_addition_streams(
     *,
     seed: int = 0,
@@ -399,6 +497,11 @@ def iter_dataset(
         return iter_regime_blocks(seed=seed)
     if dataset_name == DatasetName.SUCCESSOR:
         return iter_successor_streams(
+            seed=seed,
+            x_length=(4, 6, 8, 10) if variable_lengths else 8,
+        )
+    if dataset_name == DatasetName.SUCCESSOR_PREFIX:
+        return iter_successor_prefix_streams(
             seed=seed,
             x_length=(4, 6, 8, 10) if variable_lengths else 8,
         )
@@ -518,6 +621,18 @@ def sample_ood_splits(
                     x_length=12,
                     symbol_pool_size=14,
                     resample_alphabet=True,
+                ),
+                num_examples,
+            )
+        )
+    elif dataset_name == DatasetName.SUCCESSOR_PREFIX:
+        # Clean (uncorrupted) free-running prefix distribution at the same ID config.
+        splits["clean-prefix"] = list(
+            itertools.islice(
+                iter_successor_prefix_streams(
+                    seed=seed,
+                    x_length=(5, 7, 9) if variable_lengths else 8,
+                    output_corruption_rate=0.0,
                 ),
                 num_examples,
             )
