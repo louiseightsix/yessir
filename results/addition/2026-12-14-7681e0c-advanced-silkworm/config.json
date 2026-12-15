@@ -1,9 +1,9 @@
 {
   "experiment": "addition",
   "variant": "ar",
-  "device": "auto",
-  "dtype": "auto",
-  "started_at": "2026-12-14T22:52:10.666741Z",
+  "device": "cuda",
+  "dtype": "bfloat16",
+  "started_at": "2026-12-14T22:57:35.697726Z",
   "git_commit_sha": "7681e0c9b7767b8003555ab299d61dca93e8f1a2",
   "git_short_sha": "7681e0c",
   "git_commit_date": "2026-12-14",
