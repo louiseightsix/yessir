@@ -11,6 +11,7 @@ from experiments.structure_discovery.stage2_successor import (
     BridgeMode,
     Stage2Config,
     StructurallyBridgedTransformer,
+    _oracle_successor_structure,
     collate_prefix_batch,
     evaluate_stage2_rollout,
     iter_prefix_examples,
@@ -69,7 +70,12 @@ def _make_stub_tree(d_model: int = 32) -> MDLStructureTree:
 def test_backbone_param_count_matches_equipped_crawdad_and_tree_is_frozen(
     bridge: BridgeMode,
 ) -> None:
-    tree = None if bridge == BridgeMode.NONE else _make_stub_tree()
+    needs_tree = bridge in (
+        BridgeMode.SCOPED_ROPE,
+        BridgeMode.SCOPED_PE,
+        BridgeMode.TREE_RESIDUAL,
+    )
+    tree = _make_stub_tree() if needs_tree else None
     model = StructurallyBridgedTransformer(bridge=bridge, tree=tree)
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     # Exact parameter count of the 6-layer, 8-head, d_model=512, d_ff=1376 `ar` Transformer.
@@ -79,7 +85,12 @@ def test_backbone_param_count_matches_equipped_crawdad_and_tree_is_frozen(
 
 @pytest.mark.parametrize("bridge", list(BridgeMode))
 def test_right_padding_does_not_affect_final_token_logits(bridge: BridgeMode) -> None:
-    tree = None if bridge == BridgeMode.NONE else _make_stub_tree()
+    needs_tree = bridge in (
+        BridgeMode.SCOPED_ROPE,
+        BridgeMode.SCOPED_PE,
+        BridgeMode.TREE_RESIDUAL,
+    )
+    tree = _make_stub_tree() if needs_tree else None
     torch.manual_seed(0)
     model = StructurallyBridgedTransformer(
         bridge=bridge, tree=tree, n_layers=2, n_heads=4, d_ff=128
@@ -98,6 +109,18 @@ def test_right_padding_does_not_affect_final_token_logits(bridge: BridgeMode) ->
 
     assert logits_tight.shape == (4, 256)
     assert torch.allclose(logits_tight, logits_padded, atol=1e-5)
+
+
+def test_oracle_successor_structure_sections_and_positions() -> None:
+    bos, sep = int(SpecialToken.BOS), int(SpecialToken.SEP)
+    seq = [bos, 1, 2, 3, sep, 2, 1, 3, 2, sep, 3, 2]
+    input_ids = torch.tensor([seq + [int(SpecialToken.PAD)] * 2], dtype=torch.long)
+    lengths = torch.tensor([len(seq)], dtype=torch.long)
+    sections, positions = _oracle_successor_structure(input_ids, lengths)
+    assert sections[0, : len(seq)].tolist() == [0, 1, 1, 1, 2, 3, 3, 3, 3, 4, 5, 5]
+    assert positions[0, : len(seq)].tolist() == [0, 0, 1, 2, 0, 0, 1, 2, 3, 0, 0, 1]
+    assert sections[0, len(seq) :].tolist() == [0, 0]
+    assert positions[0, len(seq) :].tolist() == [0, 0]
 
 
 def test_tree_residual_embedding_layout_and_unit_norms() -> None:
@@ -130,7 +153,12 @@ def test_tree_residual_embedding_layout_and_unit_norms() -> None:
 
 @pytest.mark.parametrize("bridge", list(BridgeMode))
 def test_stage2_smoke_train_and_rollout_eval_id_and_ood(bridge: BridgeMode) -> None:
-    tree = None if bridge == BridgeMode.NONE else _make_stub_tree()
+    needs_tree = bridge in (
+        BridgeMode.SCOPED_ROPE,
+        BridgeMode.SCOPED_PE,
+        BridgeMode.TREE_RESIDUAL,
+    )
+    tree = _make_stub_tree() if needs_tree else None
     config = Stage2Config(
         bridge=bridge,
         n_layers=1,
@@ -142,7 +170,7 @@ def test_stage2_smoke_train_and_rollout_eval_id_and_ood(bridge: BridgeMode) -> N
         log_every=2,
         num_eval_problems=4,
         eval_batch_size=4,
-        x_length=6,
+        x_lengths=(6, 8),
         ood_x_length=10,
         seed=42,
     )
@@ -160,7 +188,7 @@ def test_stage2_smoke_train_and_rollout_eval_id_and_ood(bridge: BridgeMode) -> N
         model,
         alphabet_size=config.alphabet_size,
         offset=config.offset,
-        x_length=config.x_length,
+        x_length=8,
         symbol_pool_size=config.symbol_pool_size,
         num_problems=4,
         eval_batch_size=4,

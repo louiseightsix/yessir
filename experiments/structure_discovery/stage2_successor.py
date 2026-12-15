@@ -74,8 +74,15 @@ class BridgeMode(StrEnum):
 
     SCOPED_ROPE = "scoped_rope"
     SCOPED_PE = "scoped_pe"
+    ORACLE_ROPE = "oracle_rope"
+    ORACLE_PE = "oracle_pe"
     TREE_RESIDUAL = "tree_residual"
     NONE = "none"
+
+
+_TREE_BRIDGES = frozenset(
+    {BridgeMode.SCOPED_ROPE, BridgeMode.SCOPED_PE, BridgeMode.TREE_RESIDUAL}
+)
 
 
 @dataclass(frozen=True)
@@ -87,7 +94,7 @@ class Stage2Config:
     delimiter_max_bits: float = DEFAULT_DELIMITER_MAX_BITS
     alphabet_size: int = 10
     offset: int = 2
-    x_length: int = 8
+    x_lengths: tuple[int, ...] = (8,)
     ood_x_length: int = 12
     symbol_pool_size: int = 10
     resample_alphabet: bool = True
@@ -104,9 +111,9 @@ class Stage2Config:
     warmup_steps: int = 50
     min_lr_ratio: float = 0.1
     max_grad_norm: float = 1.0
-    max_steps: int = 5000
-    eval_every: int = 500
-    log_every: int = 100
+    max_steps: int = 20000
+    eval_every: int = 1000
+    log_every: int = 200
     num_eval_problems: int = 200
     eval_batch_size: int = 64
     eval_seed: int = 999
@@ -141,7 +148,7 @@ def iter_prefix_examples(
     *,
     alphabet_size: int = 10,
     offset: int = 2,
-    x_length: int = 8,
+    x_length: int | Sequence[int] = 8,
     symbol_pool_size: int = 10,
     resample_alphabet: bool = True,
     output_corruption_rate: float = 0.9,
@@ -152,6 +159,8 @@ def iter_prefix_examples(
 ) -> Iterator[PrefixExample]:
     """Yield infinite `(prefix_tokens, next_target)` examples matching `ar` rollout steps."""
     symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
+    x_lengths = (x_length,) if isinstance(x_length, int) else tuple(x_length)
+    max_x_len = max(x_lengths)
     bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
     step_rng = random.Random(f"{seed}:stage2_step")
     corrupt_rng = random.Random(f"{seed}:stage2_corrupt")
@@ -159,16 +168,18 @@ def iter_prefix_examples(
     for problem in iter_problems(
         alphabet_sizes=(alphabet_size,),
         offsets=(offset,),
-        x_length=x_length,
+        x_length=max_x_len,
         symbol_pool=symbol_pool,
         seed=seed,
         resample_alphabet=resample_alphabet,
     ):
+        chosen_len = x_lengths[0] if len(x_lengths) == 1 else step_rng.choice(x_lengths)
+        x = problem.x[:chosen_len]
         clean_out = tuple(
-            reference_step(problem.alphabet, problem.x, j, offset=problem.offset)[0]
-            for j in range(x_length)
+            reference_step(problem.alphabet, x, j, offset=problem.offset)[0]
+            for j in range(chosen_len)
         )
-        if output_corruption_rate > 0.0 and x_length >= 2:
+        if output_corruption_rate > 0.0 and chosen_len >= 2:
             corrupted_out = corrupt_output_tokens(
                 clean_out,
                 problem.alphabet,
@@ -180,11 +191,9 @@ def iter_prefix_examples(
         else:
             corrupted_out = clean_out
 
-        k = step_rng.randint(0, x_length)
-        prefix = (
-            (bos,) + problem.alphabet + (sep,) + problem.x + (sep,) + corrupted_out[:k]
-        )
-        target = clean_out[k] if k < x_length else eos
+        k = step_rng.randint(0, chosen_len)
+        prefix = (bos,) + problem.alphabet + (sep,) + x + (sep,) + corrupted_out[:k]
+        target = clean_out[k] if k < chosen_len else eos
         yield PrefixExample(tokens=prefix, target=target)
 
 
@@ -226,6 +235,40 @@ def _run_block_with_custom_rope(
     return x
 
 
+def _oracle_successor_structure(
+    input_ids: torch.Tensor,
+    lengths: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Ground-truth `(section_ids, within_section_positions)` for `[BOS] alpha [SEP] x [SEP] o`."""
+    _, max_len = input_ids.shape
+    device = input_ids.device
+    valid = torch.arange(max_len, device=device).unsqueeze(0) < lengths.unsqueeze(1)
+    valid_long = valid.long()
+
+    is_bos = (input_ids == int(SpecialToken.BOS)) & valid
+    is_sep = (input_ids == int(SpecialToken.SEP)) & valid
+    chunk_ids = torch.cumsum(is_sep.long(), dim=1) * valid_long
+
+    # Assign 6 canonical section IDs: 0=BOS, 1=alphabet, 2=[SEP]_1, 3=input, 4=[SEP]_2, 5=output.
+    section_ids = (
+        torch.where(
+            is_bos,
+            torch.zeros_like(chunk_ids),
+            torch.where(is_sep, chunk_ids * 2, chunk_ids * 2 + 1),
+        )
+        * valid_long
+    )
+    num_sections = int(section_ids.max().item()) + 1
+    one_hot = F.one_hot(section_ids, num_classes=num_sections).to(
+        dtype=torch.long
+    ) * valid_long.unsqueeze(-1)
+    cum = torch.cumsum(one_hot, dim=1)
+    positions = (
+        cum.gather(dim=2, index=section_ids.unsqueeze(-1)).squeeze(-1) - 1
+    ) * valid_long
+    return section_ids, positions
+
+
 class StructurallyBridgedTransformer(nn.Module):
     """Standard `yessir.model.Transformer` backbone bridged to a frozen `MDLStructureTree`.
 
@@ -247,7 +290,7 @@ class StructurallyBridgedTransformer(nn.Module):
         super().__init__()
         self.bridge = BridgeMode(bridge)
         self.delimiter_max_bits = delimiter_max_bits
-        if self.bridge != BridgeMode.NONE and tree is None:
+        if self.bridge in _TREE_BRIDGES and tree is None:
             raise ValueError(f"bridge={self.bridge.value!r} requires a loaded tree")
         if self.bridge == BridgeMode.TREE_RESIDUAL:
             assert tree is not None
@@ -260,9 +303,9 @@ class StructurallyBridgedTransformer(nn.Module):
         # gradients or weight decay and never alters backbone parameter counts.
         self._frozen_tree: MDLStructureTree | None = tree
 
-        if self.bridge == BridgeMode.SCOPED_PE:
+        if self.bridge in (BridgeMode.SCOPED_PE, BridgeMode.ORACLE_PE):
             use_token_type, d_position, d_scratch = True, 32, 208
-        elif self.bridge == BridgeMode.SCOPED_ROPE:
+        elif self.bridge in (BridgeMode.SCOPED_ROPE, BridgeMode.ORACLE_ROPE):
             use_token_type, d_position, d_scratch = True, 0, 240
         else:
             use_token_type, d_position, d_scratch = False, 0, 256
@@ -286,6 +329,19 @@ class StructurallyBridgedTransformer(nn.Module):
         """Return `(x0, custom_rope_positions)` for the configured bridge mode."""
         if self.bridge == BridgeMode.NONE:
             return self.backbone.embedding(input_ids), None
+
+        if self.bridge in (BridgeMode.ORACLE_PE, BridgeMode.ORACLE_ROPE):
+            groups, positions = _oracle_successor_structure(input_ids, lengths)
+            clamped_groups = groups.clamp(0, MAX_TOKEN_TYPES - 1)
+            if self.bridge == BridgeMode.ORACLE_PE:
+                x0 = self.backbone.embedding(
+                    input_ids,
+                    token_type_ids=clamped_groups,
+                    position_ids=positions,
+                )
+                return x0, None
+            x0 = self.backbone.embedding(input_ids, token_type_ids=clamped_groups)
+            return x0, positions
 
         assert self._frozen_tree is not None
         if self.bridge == BridgeMode.TREE_RESIDUAL:
@@ -478,7 +534,7 @@ def train_stage2(
     seed_everything(config.seed)
 
     loaded_tree = tree
-    if config.bridge != BridgeMode.NONE and loaded_tree is None:
+    if config.bridge in _TREE_BRIDGES and loaded_tree is None:
         if config.tree_ckpt is None:
             raise ValueError(
                 f"--tree-ckpt is required for --bridge {config.bridge.value}"
@@ -509,14 +565,14 @@ def train_stage2(
             else "none"
         )
         print(
-            f"Stage 2 successor | bridge={config.bridge.value} | device={dev} | "
-            f"dtype={compute_dtype} | trainable_params={n_params:,} | tree=({tree_info})"
+            f"Stage 2 successor | bridge={config.bridge.value} | x_lengths={config.x_lengths} | "
+            f"device={dev} | dtype={compute_dtype} | trainable_params={n_params:,} | tree=({tree_info})"
         )
 
     stream = iter_prefix_examples(
         alphabet_size=config.alphabet_size,
         offset=config.offset,
-        x_length=config.x_length,
+        x_length=config.x_lengths,
         symbol_pool_size=config.symbol_pool_size,
         resample_alphabet=config.resample_alphabet,
         output_corruption_rate=config.output_corruption_rate,
@@ -524,13 +580,15 @@ def train_stage2(
         seed=config.seed,
     )
 
+    id_eval_len = 8 if 8 in config.x_lengths else config.x_lengths[0]
+
     def _run_evals(step_label: str) -> dict[str, EvalMetrics]:
         results: dict[str, EvalMetrics] = {}
         id_metrics = evaluate_stage2_rollout(
             model,
             alphabet_size=config.alphabet_size,
             offset=config.offset,
-            x_length=config.x_length,
+            x_length=id_eval_len,
             symbol_pool_size=config.symbol_pool_size,
             resample_alphabet=config.resample_alphabet,
             num_problems=config.num_eval_problems,
@@ -566,7 +624,7 @@ def train_stage2(
                 else "n/a"
             )
             print(
-                f"  [eval {step_label}] ID(L={config.x_length}): "
+                f"  [eval {step_label}] ID(L={id_eval_len}): "
                 f"EM={id_metrics.exact_match:.1%} step={id_metrics.step_accuracy:.1%} "
                 f"halt={id_metrics.halt_accuracy:.1%} wrap={id_wrap} | "
                 f"OOD(L={config.ood_x_length}): "
@@ -622,18 +680,22 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--tree-ckpt",
         default=None,
-        help="Path to a saved MDLStructureTree checkpoint (required unless --bridge none).",
+        help="Path to a saved MDLStructureTree checkpoint (required for scoped_rope/scoped_pe/tree_residual).",
     )
     parser.add_argument(
         "--delimiter-max-bits", type=float, default=DEFAULT_DELIMITER_MAX_BITS
     )
-    parser.add_argument("--max-steps", type=int, default=5000)
-    parser.add_argument("--eval-every", type=int, default=500)
-    parser.add_argument("--log-every", type=int, default=100)
+    parser.add_argument("--max-steps", type=int, default=20000)
+    parser.add_argument("--eval-every", type=int, default=1000)
+    parser.add_argument("--log-every", type=int, default=200)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--weight-decay", type=float, default=0.1)
-    parser.add_argument("--x-length", type=int, default=8)
+    parser.add_argument(
+        "--x-lengths",
+        default="8",
+        help="Comma-separated training x_lengths (default: '8'; e.g. '6,8,10' for variable-length training).",
+    )
     parser.add_argument("--ood-x-length", type=int, default=12)
     parser.add_argument("--num-eval-problems", type=int, default=200)
     parser.add_argument("--seed", type=int, default=123)
@@ -643,12 +705,15 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     if args.tree_ckpt is not None and not Path(args.tree_ckpt).exists():
         parser.error(f"--tree-ckpt not found: {args.tree_ckpt}")
+    x_lengths = tuple(int(p.strip()) for p in args.x_lengths.split(",") if p.strip())
+    if not x_lengths or any(v < 1 for v in x_lengths):
+        parser.error(f"invalid --x-lengths: {args.x_lengths!r}")
 
     config = Stage2Config(
         bridge=BridgeMode(args.bridge),
         tree_ckpt=args.tree_ckpt,
         delimiter_max_bits=args.delimiter_max_bits,
-        x_length=args.x_length,
+        x_lengths=x_lengths,
         ood_x_length=args.ood_x_length,
         batch_size=args.batch_size,
         lr=args.lr,
