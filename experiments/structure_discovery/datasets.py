@@ -86,28 +86,53 @@ def iter_white_noise(
         yield StructureExample(tokens=tokens, group_labels=labels, group_names=names)
 
 
+def _normalize_int_choices(
+    value: int | Sequence[int], *, field_name: str, min_value: int, max_value: int
+) -> tuple[int, ...]:
+    if isinstance(value, int) and not isinstance(value, bool):
+        choices = (value,)
+    elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        if not value:
+            raise ValueError(f"{field_name} must be non-empty")
+        choices = tuple(value)
+    else:
+        raise TypeError(
+            f"{field_name} must be an int or sequence of ints, got {type(value).__name__}"
+        )
+    for item in choices:
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise TypeError(f"each value in {field_name} must be an int, got {item!r}")
+        if not (min_value <= item <= max_value):
+            raise ValueError(
+                f"{field_name} values must be in {min_value}..{max_value}, got {item}"
+            )
+    return choices
+
+
 def iter_shuffled_bag(
     *,
     seed: int = 0,
     num_groups: int = 2,
     group_vocab_size: int = 10,
-    items_per_group: int = 5,
+    items_per_group: int | Sequence[int] = 5,
 ) -> Iterator[StructureExample]:
     """Mixed-up bag of hidden disjoint groups with no delimiters and no order.
 
-    Every example draws `items_per_group` distinct symbols without replacement
-    from each of `num_groups` disjoint byte sets and randomly shuffles all
-    drawn items into a single list. Marginal byte frequencies are identical
-    across all groups; only within-bag co-occurrence separates them.
+    Every example samples `m` from `items_per_group`, draws `m` distinct symbols
+    without replacement from each of `num_groups` disjoint byte sets, and randomly
+    shuffles all drawn items into a single list. Marginal byte frequencies are
+    identical across all groups; only within-bag co-occurrence separates them.
     """
     if num_groups < 2:
         raise ValueError(f"num_groups must be >= 2, got {num_groups}")
     if group_vocab_size < 2:
         raise ValueError(f"group_vocab_size must be >= 2, got {group_vocab_size}")
-    if not (1 <= items_per_group < group_vocab_size):
-        raise ValueError(
-            f"items_per_group must be in 1..{group_vocab_size - 1}, got {items_per_group}"
-        )
+    count_choices = _normalize_int_choices(
+        items_per_group,
+        field_name="items_per_group",
+        min_value=1,
+        max_value=group_vocab_size - 1,
+    )
     total_vocab = num_groups * group_vocab_size
     if total_vocab > len(SymbolSet.ALL):
         raise ValueError(
@@ -121,9 +146,12 @@ def iter_shuffled_bag(
     names = tuple(f"group_{g}" for g in range(num_groups))
     rng = random.Random(seed)
     while True:
+        count = (
+            count_choices[0] if len(count_choices) == 1 else rng.choice(count_choices)
+        )
         pairs: list[tuple[int, int]] = []
         for group_id, pool in enumerate(pools):
-            for tok in rng.sample(pool, items_per_group):
+            for tok in rng.sample(pool, count):
                 pairs.append((tok, group_id))
         rng.shuffle(pairs)
         tokens = tuple(tok for tok, _ in pairs)
@@ -225,33 +253,40 @@ def iter_successor_streams(
     seed: int = 0,
     alphabet_sizes: Sequence[int] = (8, 10, 12),
     offsets: Sequence[int] = (0, 1, 2, 4, 5, 7),
-    x_length: int = 8,
+    x_length: int | Sequence[int] = 8,
     symbol_pool_size: int = 14,
     resample_alphabet: bool = True,
 ) -> Iterator[StructureExample]:
     """Unlabelled full `successor` traces `[BOS] alphabet [SEP] s_n [SEP] x [SEP] o [EOS]`."""
     symbol_pool = tuple(SymbolSet.ALL[:symbol_pool_size])
+    x_lengths = _normalize_int_choices(
+        x_length, field_name="x_length", min_value=1, max_value=128
+    )
+    max_x_len = max(x_lengths)
     names = ("bos", "sep", "eos", "alphabet", "offset", "input", "output")
     bos, sep, eos = int(SpecialToken.BOS), int(SpecialToken.SEP), int(SpecialToken.EOS)
+    len_rng = random.Random(f"{seed}:x_length")
 
     for problem in iter_problems(
         alphabet_sizes=alphabet_sizes,
         offsets=offsets,
-        x_length=x_length,
+        x_length=max_x_len,
         symbol_pool=symbol_pool,
         seed=seed,
         resample_alphabet=resample_alphabet,
     ):
+        chosen_len = x_lengths[0] if len(x_lengths) == 1 else len_rng.choice(x_lengths)
+        x = problem.x[:chosen_len]
         offset_sym = problem.alphabet[problem.offset]
         outputs = tuple(
-            reference_step(problem.alphabet, problem.x, k, offset=problem.offset)[0]
-            for k in range(len(problem.x))
+            reference_step(problem.alphabet, x, k, offset=problem.offset)[0]
+            for k in range(chosen_len)
         )
         tokens = (
             (bos,)
             + problem.alphabet
             + (sep, offset_sym, sep)
-            + problem.x
+            + x
             + (sep,)
             + outputs
             + (eos,)
@@ -260,9 +295,9 @@ def iter_successor_streams(
             (0,)
             + (3,) * len(problem.alphabet)
             + (1, 4, 1)
-            + (5,) * len(problem.x)
+            + (5,) * chosen_len
             + (1,)
-            + (6,) * len(outputs)
+            + (6,) * chosen_len
             + (2,)
         )
         yield StructureExample(tokens=tokens, group_labels=labels, group_names=names)
@@ -333,23 +368,40 @@ def iter_dataset(
     name: DatasetName | str,
     *,
     seed: int = 0,
+    variable_lengths: bool = False,
 ) -> Iterator[StructureExample]:
-    """Return an infinite deterministic stream for a named dataset."""
+    """Return an infinite deterministic stream for a named dataset.
+
+    When `variable_lengths=True`, datasets that otherwise use a fixed count/length
+    (`shuffled_bag`, `shuffled_bag_3`, `successor`) vary that length per example
+    (holding out interior values for OOD interpolation checks):
+    - `shuffled_bag` / `shuffled_bag_3`: `items_per_group in (3, 4, 6)` (holds out `5`).
+    - `successor`: `x_length in (4, 6, 8, 10)` (holds out odd `5, 7, 9`).
+    """
     dataset_name = DatasetName(name)
     if dataset_name == DatasetName.WHITE_NOISE:
         return iter_white_noise(seed=seed)
     if dataset_name == DatasetName.SHUFFLED_BAG:
-        return iter_shuffled_bag(seed=seed)
+        return iter_shuffled_bag(
+            seed=seed,
+            items_per_group=(3, 4, 6) if variable_lengths else 5,
+        )
     if dataset_name == DatasetName.SHUFFLED_BAG_3:
         return iter_shuffled_bag(
-            seed=seed, num_groups=3, group_vocab_size=10, items_per_group=5
+            seed=seed,
+            num_groups=3,
+            group_vocab_size=10,
+            items_per_group=(3, 4, 6) if variable_lengths else 5,
         )
     if dataset_name == DatasetName.INTERLEAVED:
         return iter_interleaved(seed=seed)
     if dataset_name == DatasetName.REGIME_BLOCKS:
         return iter_regime_blocks(seed=seed)
     if dataset_name == DatasetName.SUCCESSOR:
-        return iter_successor_streams(seed=seed)
+        return iter_successor_streams(
+            seed=seed,
+            x_length=(4, 6, 8, 10) if variable_lengths else 8,
+        )
     if dataset_name == DatasetName.ADDITION:
         return iter_addition_streams(seed=seed)
     raise ValueError(f"unsupported dataset: {dataset_name}")
@@ -360,11 +412,144 @@ def sample_dataset(
     num_examples: int,
     *,
     seed: int = 0,
+    variable_lengths: bool = False,
 ) -> list[StructureExample]:
     """Sample a deterministic list of `num_examples` examples from a named dataset."""
     if num_examples < 1:
         raise ValueError(f"num_examples must be >= 1, got {num_examples}")
-    return list(itertools.islice(iter_dataset(name, seed=seed), num_examples))
+    return list(
+        itertools.islice(
+            iter_dataset(name, seed=seed, variable_lengths=variable_lengths),
+            num_examples,
+        )
+    )
+
+
+def sample_ood_splits(
+    name: DatasetName | str,
+    num_examples: int,
+    *,
+    seed: int = 0,
+    variable_lengths: bool = False,
+) -> dict[str, list[StructureExample]]:
+    """Sample zero-shot OOD evaluation splits (`OOD-interp` and/or `OOD-extrap`) for a dataset."""
+    if num_examples < 1:
+        raise ValueError(f"num_examples must be >= 1, got {num_examples}")
+    dataset_name = DatasetName(name)
+    splits: dict[str, list[StructureExample]] = {}
+
+    if dataset_name == DatasetName.WHITE_NOISE:
+        return splits
+    if dataset_name == DatasetName.SHUFFLED_BAG:
+        if variable_lengths:
+            splits["OOD-interp"] = list(
+                itertools.islice(
+                    iter_shuffled_bag(seed=seed, items_per_group=5), num_examples
+                )
+            )
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_shuffled_bag(seed=seed + 100, items_per_group=7), num_examples
+            )
+        )
+    elif dataset_name == DatasetName.SHUFFLED_BAG_3:
+        if variable_lengths:
+            splits["OOD-interp"] = list(
+                itertools.islice(
+                    iter_shuffled_bag(
+                        seed=seed, num_groups=3, group_vocab_size=10, items_per_group=5
+                    ),
+                    num_examples,
+                )
+            )
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_shuffled_bag(
+                    seed=seed + 100,
+                    num_groups=3,
+                    group_vocab_size=10,
+                    items_per_group=7,
+                ),
+                num_examples,
+            )
+        )
+    elif dataset_name == DatasetName.INTERLEAVED:
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_interleaved(seed=seed, n_pairs=16, vocab_a=10, vocab_b=2),
+                num_examples,
+            )
+        )
+    elif dataset_name == DatasetName.REGIME_BLOCKS:
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_regime_blocks(
+                    seed=seed,
+                    num_groups=2,
+                    min_block_len=12,
+                    max_block_len=18,
+                    subset_size=4,
+                    pool_size=24,
+                ),
+                num_examples,
+            )
+        )
+    elif dataset_name == DatasetName.SUCCESSOR:
+        if variable_lengths:
+            splits["OOD-interp"] = list(
+                itertools.islice(
+                    iter_successor_streams(
+                        seed=seed,
+                        alphabet_sizes=(9, 11),
+                        offsets=(0, 1, 2, 4, 5, 7),
+                        x_length=(5, 7, 9),
+                        symbol_pool_size=14,
+                        resample_alphabet=True,
+                    ),
+                    num_examples,
+                )
+            )
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_successor_streams(
+                    seed=seed + 100,
+                    alphabet_sizes=(7, 9, 14),
+                    offsets=(0, 1, 2, 4, 5, 6),
+                    x_length=12,
+                    symbol_pool_size=14,
+                    resample_alphabet=True,
+                ),
+                num_examples,
+            )
+        )
+    elif dataset_name == DatasetName.ADDITION:
+        splits["OOD-interp"] = list(
+            itertools.islice(
+                iter_addition_streams(
+                    seed=seed,
+                    bases=(5, 7, 9),
+                    min_length=3,
+                    max_length=8,
+                    symbol_pool_size=14,
+                ),
+                num_examples,
+            )
+        )
+        splits["OOD-extrap"] = list(
+            itertools.islice(
+                iter_addition_streams(
+                    seed=seed + 100,
+                    bases=(5, 7, 12),
+                    min_length=9,
+                    max_length=12,
+                    symbol_pool_size=14,
+                ),
+                num_examples,
+            )
+        )
+    else:
+        raise ValueError(f"unsupported dataset: {dataset_name}")
+    return splits
 
 
 def sample_ood_dataset(
@@ -373,55 +558,6 @@ def sample_ood_dataset(
     *,
     seed: int = 0,
 ) -> list[StructureExample] | None:
-    """Sample unseen OOD length/size evaluation examples for a named dataset (or `None` for `white_noise`)."""
-    if num_examples < 1:
-        raise ValueError(f"num_examples must be >= 1, got {num_examples}")
-    dataset_name = DatasetName(name)
-    stream: Iterator[StructureExample]
-    if dataset_name == DatasetName.WHITE_NOISE:
-        return None
-    if dataset_name == DatasetName.SHUFFLED_BAG:
-        # Unseen larger bag size (7 per group instead of 5; total length 14 vs 10).
-        stream = iter_shuffled_bag(
-            seed=seed, num_groups=2, group_vocab_size=10, items_per_group=7
-        )
-    elif dataset_name == DatasetName.SHUFFLED_BAG_3:
-        # Unseen larger 3-group bag size (7 per group instead of 5; total length 21 vs 15).
-        stream = iter_shuffled_bag(
-            seed=seed, num_groups=3, group_vocab_size=10, items_per_group=7
-        )
-    elif dataset_name == DatasetName.INTERLEAVED:
-        # 2x unseen sequence length (16 pairs = length 32 vs 16).
-        stream = iter_interleaved(seed=seed, n_pairs=16, vocab_a=10, vocab_b=2)
-    elif dataset_name == DatasetName.REGIME_BLOCKS:
-        # Strictly longer unseen block lengths (12..18 each vs 4..10).
-        stream = iter_regime_blocks(
-            seed=seed,
-            num_groups=2,
-            min_block_len=12,
-            max_block_len=18,
-            subset_size=4,
-            pool_size=24,
-        )
-    elif dataset_name == DatasetName.SUCCESSOR:
-        # Unseen alphabet sizes (7, 9, 14) AND unseen longer x_length (12 vs 8).
-        stream = iter_successor_streams(
-            seed=seed,
-            alphabet_sizes=(7, 9, 14),
-            offsets=(0, 1, 2, 4, 5, 6),
-            x_length=12,
-            symbol_pool_size=14,
-            resample_alphabet=True,
-        )
-    elif dataset_name == DatasetName.ADDITION:
-        # Unseen bases (5, 7, 12) AND unseen longer operands (9..12 vs 3..8).
-        stream = iter_addition_streams(
-            seed=seed,
-            bases=(5, 7, 12),
-            min_length=9,
-            max_length=12,
-            symbol_pool_size=14,
-        )
-    else:
-        raise ValueError(f"unsupported dataset: {dataset_name}")
-    return list(itertools.islice(stream, num_examples))
+    """Return the primary extrapolation OOD split for `name` (or `None` for `white_noise`)."""
+    splits = sample_ood_splits(name, num_examples, seed=seed, variable_lengths=False)
+    return splits.get("OOD-extrap")

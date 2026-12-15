@@ -16,7 +16,7 @@ from experiments.structure_discovery.datasets import (
     DatasetName,
     iter_dataset,
     sample_dataset,
-    sample_ood_dataset,
+    sample_ood_splits,
 )
 from experiments.structure_discovery.tree import (
     TreeGrowthConfig,
@@ -52,12 +52,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--max-depth", type=int, default=6)
     parser.add_argument("--max-leaves", type=int, default=16)
     parser.add_argument("--min-z-score", type=float, default=3.0)
+    parser.add_argument(
+        "--variable-lengths",
+        action="store_true",
+        help="Vary bag sizes (`3,4,6`) and successor `x_length` (`4,6,8,10`) during training to separate fixed-length memorisation from extrapolation.",
+    )
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--device", default="auto")
     args = parser.parse_args(argv)
 
     device = _select_device(args.device)
-    print(f"Running structure_discovery (dual-context unified) on device={device}")
+    mode_tag = "variable-lengths" if args.variable_lengths else "default"
+    print(
+        f"Running structure_discovery (dual-context unified, {mode_tag}) on device={device}"
+    )
 
     datasets = (
         list(DatasetName) if args.dataset == "all" else [DatasetName(args.dataset)]
@@ -73,10 +81,22 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     for ds in datasets:
         t0 = time.perf_counter()
-        print(f"\n=== {ds.value} ===")
-        train_ex = sample_dataset(ds, args.train_examples, seed=args.seed + 1)
-        val_ex = sample_dataset(ds, args.val_examples, seed=args.seed + 2)
-        stream = iter_dataset(ds, seed=args.seed + 10_000)
+        print(f"\n=== {ds.value} ({mode_tag}) ===")
+        train_ex = sample_dataset(
+            ds,
+            args.train_examples,
+            seed=args.seed + 1,
+            variable_lengths=args.variable_lengths,
+        )
+        val_ex = sample_dataset(
+            ds,
+            args.val_examples,
+            seed=args.seed + 2,
+            variable_lengths=args.variable_lengths,
+        )
+        stream = iter_dataset(
+            ds, seed=args.seed + 10_000, variable_lengths=args.variable_lengths
+        )
         tree = grow_mdl_tree(
             train_ex,
             val_ex,
@@ -86,9 +106,16 @@ def main(argv: Sequence[str] | None = None) -> None:
             verbose=True,
         )
         print(format_tree_report(tree, val_ex, device=device, split_label="ID"))
-        ood_ex = sample_ood_dataset(ds, args.val_examples, seed=args.seed + 3)
-        if ood_ex is not None:
-            print(format_tree_report(tree, ood_ex, device=device, split_label="OOD"))
+        ood_splits = sample_ood_splits(
+            ds,
+            args.val_examples,
+            seed=args.seed + 3,
+            variable_lengths=args.variable_lengths,
+        )
+        for split_label, ood_ex in ood_splits.items():
+            print(
+                format_tree_report(tree, ood_ex, device=device, split_label=split_label)
+            )
         print(f"Elapsed: {time.perf_counter() - t0:.2f}s")
 
 

@@ -15,6 +15,7 @@ from experiments.structure_discovery.datasets import (
     iter_white_noise,
     sample_dataset,
     sample_ood_dataset,
+    sample_ood_splits,
 )
 from experiments.structure_discovery.metrics import (
     adjusted_rand_index,
@@ -172,6 +173,37 @@ def test_sample_ood_dataset_splits() -> None:
         ood = sample_ood_dataset(name, 5, seed=2)
         assert ood is not None and len(ood) == 5
         assert all(len(ex.tokens) >= min_expected_len for ex in ood)
+
+    # Variable-length training varies lengths across examples and provides OOD-interp + OOD-extrap.
+    var_bag = sample_dataset(
+        DatasetName.SHUFFLED_BAG, 30, seed=3, variable_lengths=True
+    )
+    assert {len(ex.tokens) for ex in var_bag} == {6, 8, 12}
+    bag_splits = sample_ood_splits(
+        DatasetName.SHUFFLED_BAG, 5, seed=4, variable_lengths=True
+    )
+    assert set(bag_splits) == {"OOD-interp", "OOD-extrap"}
+    assert all(len(ex.tokens) == 10 for ex in bag_splits["OOD-interp"])
+    assert all(len(ex.tokens) == 14 for ex in bag_splits["OOD-extrap"])
+
+    var_succ = sample_dataset(DatasetName.SUCCESSOR, 40, seed=5, variable_lengths=True)
+    x_lens = {sum(1 for g in ex.group_labels if g == 5) for ex in var_succ}
+    assert x_lens == {4, 6, 8, 10}
+    succ_splits = sample_ood_splits(
+        DatasetName.SUCCESSOR, 10, seed=6, variable_lengths=True
+    )
+    assert set(succ_splits) == {"OOD-interp", "OOD-extrap"}
+    assert all(
+        sum(1 for g in ex.group_labels if g == 5) in {5, 7, 9}
+        for ex in succ_splits["OOD-interp"]
+    )
+    assert all(
+        sum(1 for g in ex.group_labels if g == 5) == 12
+        for ex in succ_splits["OOD-extrap"]
+    )
+
+    add_splits = sample_ood_splits(DatasetName.ADDITION, 5, seed=7)
+    assert set(add_splits) == {"OOD-interp", "OOD-extrap"}
 
 
 def test_clustering_metrics_permutation_invariance_and_edge_cases() -> None:
