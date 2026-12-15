@@ -8,12 +8,15 @@ import pytest
 import torch
 
 from experiments.structure_discovery.stage2_successor import (
+    AttentionMaskMode,
     BridgeMode,
+    HeadMode,
     RopeHeadFraction,
     RopeLayerSchedule,
     Stage2Config,
     StructurallyBridgedTransformer,
     SupervisionMode,
+    _build_prefix_lm_attention_mask,
     _layer_uses_rope,
     _oracle_successor_structure,
     _run_block_with_custom_rope,
@@ -323,3 +326,95 @@ def test_hybrid_rope_layers_and_half_heads_behaviour() -> None:
                 logits = m(batch.input_ids, batch.lengths)
             assert logits.shape == (3, 256)
             assert torch.isfinite(logits).all()
+
+
+def test_prefix_lm_mask_is_bidirectional_on_prompt_and_strictly_causal_on_outputs() -> (
+    None
+):
+    bos, sep = int(SpecialToken.BOS), int(SpecialToken.SEP)
+    # Prompt: [BOS] s0 s1 [SEP]_1 x0 x1 x2 [SEP]_2  (indices 0..7, prompt_end = 7)
+    # Outputs: o0 o1 o2                             (indices 8..10)
+    seq = [bos, 1, 2, sep, 2, 1, 2, sep, 3, 4, 5]
+    pad = int(SpecialToken.PAD)
+    input_ids = torch.tensor([seq + [pad, pad]], dtype=torch.long)
+    lengths = torch.tensor([len(seq)], dtype=torch.long)
+
+    mask = _build_prefix_lm_attention_mask(input_ids, lengths)[0, 0]  # (13, 13)
+    # Prompt tokens 0..7 all attend to each other bidirectionally.
+    assert mask[:8, :8].all()
+    # Prompt tokens NEVER attend to outputs (8..10) or padding (11..12).
+    assert (~mask[:8, 8:]).all()
+    # Output tokens 8..10 attend strictly causally (k <= q) and never to padding.
+    for q in range(8, 11):
+        assert mask[q, : q + 1].all()
+        assert (~mask[q, q + 1 :]).all()
+
+    # Verify future-output mutation never changes earlier output logits under prefix_lm!
+    torch.manual_seed(0)
+    model = StructurallyBridgedTransformer(
+        bridge=BridgeMode.ORACLE_ROPE,
+        attention_mask=AttentionMaskMode.PREFIX_LM,
+        rope_layers=RopeLayerSchedule.FIRST,
+        n_layers=2,
+        n_heads=4,
+        d_ff=128,
+    )
+    model.eval()
+    mutated = input_ids.clone()
+    mutated[0, 10] = 9  # Mutate final output token o2
+    with torch.no_grad():
+        logits_base = model.forward_all_positions(input_ids, lengths)
+        logits_mut = model.forward_all_positions(mutated, lengths)
+    # Positions 0..9 (prompt + o0, o1) are completely unaffected by mutating o2!
+    assert torch.allclose(logits_base[0, :10], logits_mut[0, :10], atol=1e-5)
+
+
+def test_output_pos_start_coupling_and_cls_head_smoke() -> None:
+    bos, sep = int(SpecialToken.BOS), int(SpecialToken.SEP)
+    seq = [bos, 1, 2, 3, sep, 2, 1, 3, 2, sep, 3, 2]
+    input_ids = torch.tensor([seq], dtype=torch.long)
+    lengths = torch.tensor([len(seq)], dtype=torch.long)
+    _, pos_0 = _oracle_successor_structure(input_ids, lengths, output_pos_start=0)
+    _, pos_1 = _oracle_successor_structure(input_ids, lengths, output_pos_start=1)
+    assert pos_0[0].tolist() == [0, 0, 1, 2, 0, 0, 1, 2, 3, 0, 0, 1]
+    assert pos_1[0].tolist() == [0, 0, 1, 2, 0, 0, 1, 2, 3, 0, 1, 2]
+
+    # CLS head exact parameter count matches novel-mink (19,111,424 = 18,978,816 + 512 + 512*256 + 512*2).
+    cls_full = StructurallyBridgedTransformer(
+        bridge=BridgeMode.ORACLE_PE,
+        head=HeadMode.CLS,
+        output_pos_start=1,
+    )
+    assert sum(p.numel() for p in cls_full.parameters()) == 19_111_424
+
+    # Smoke train + rollout with CLS head + prefix_lm + output_pos_start=1 + min_lr_ratio=1.0.
+    tree = _make_stub_tree()
+    for bridge in (BridgeMode.ORACLE_PE, BridgeMode.SCOPED_ROPE):
+        cfg = Stage2Config(
+            bridge=bridge,
+            head=HeadMode.CLS,
+            attention_mask=AttentionMaskMode.PREFIX_LM,
+            output_pos_start=1,
+            rope_layers=RopeLayerSchedule.FIRST,
+            min_lr_ratio=1.0,
+            n_layers=1,
+            n_heads=4,
+            d_ff=128,
+            batch_size=4,
+            max_steps=2,
+            eval_every=2,
+            log_every=2,
+            num_eval_problems=4,
+            eval_batch_size=4,
+            x_lengths=(6, 8),
+            ood_x_length=10,
+            seed=7,
+        )
+        _, evals = train_stage2(
+            cfg,
+            tree=tree if bridge == BridgeMode.SCOPED_ROPE else None,
+            device="cpu",
+            dtype="float32",
+            verbose=False,
+        )
+        assert set(evals) == {"id", "ood_len_10"}
